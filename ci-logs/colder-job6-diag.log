@@ -1,0 +1,235 @@
+﻿2026-12-11T03:35:48.3329540Z Current runner version: '2.338.2'
+2026-12-11T03:35:48.3373840Z ##[group]Runner Image Provisioner
+2026-12-11T03:35:48.3375450Z Hosted Compute Agent
+2026-12-11T03:35:48.3376480Z Version: 20261207.648
+2026-12-11T03:35:48.3377720Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-11T03:35:48.3379140Z Build Date: 2026-12-07T12:11:09Z
+2026-12-11T03:35:48.3380370Z Worker ID: {ac53101c-838d-4e9b-9e60-4a3f9f3d35c7}
+2026-12-11T03:35:48.3381740Z Region: westus
+2026-12-11T03:35:48.3382660Z Cloud: MacCloud
+2026-12-11T03:35:48.3383540Z ##[endgroup]
+2026-12-11T03:35:48.3386760Z ##[group]Operating System
+2026-12-11T03:35:48.3387890Z macOS
+2026-12-11T03:35:48.3388720Z 26.7.3
+2026-12-11T03:35:48.3389550Z 25G342
+2026-12-11T03:35:48.3390410Z ##[endgroup]
+2026-12-11T03:35:48.3391530Z ##[group]Runner Image
+2026-12-11T03:35:48.3392560Z Image: macos-26
+2026-12-11T03:35:48.3393480Z Version: 20261208.0923.1
+2026-12-11T03:35:48.3395850Z Included Software: https://github.com/actions/runner-images/blob/macos-26/20261208.0923/images/macos/macos-26-Readme.md
+2026-12-11T03:35:48.3399100Z Image Release: https://github.com/actions/runner-images/releases/tag/macos-26%2F20261208.0923
+2026-12-11T03:35:48.3401600Z ##[endgroup]
+2026-12-11T03:35:48.3403880Z ##[group]GITHUB_TOKEN Permissions
+2026-12-11T03:35:48.3409330Z Contents: read
+2026-12-11T03:35:48.3410310Z Metadata: read
+2026-12-11T03:35:48.3411360Z ##[endgroup]
+2026-12-11T03:35:48.3415370Z Secret source: Actions
+2026-12-11T03:35:48.3416900Z Cache mode: write
+2026-12-11T03:35:48.3419250Z Prepare workflow directory
+2026-12-11T03:35:48.4091450Z Prepare all required actions
+2026-12-11T03:35:48.4248120Z Getting action download info
+2026-12-11T03:35:49.0315250Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-11T03:35:49.7698850Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-11T03:35:50.6162570Z Complete job name: ipa
+2026-12-11T03:35:50.7773660Z ##[group]Run actions/checkout@v4
+2026-12-11T03:35:50.7775990Z with:
+2026-12-11T03:35:50.7776940Z   repository: kun-5201/colder-ios
+2026-12-11T03:35:50.7785330Z   token: ***
+2026-12-11T03:35:50.7786230Z   ssh-strict: true
+2026-12-11T03:35:50.7787130Z   ssh-user: git
+2026-12-11T03:35:50.7788070Z   persist-credentials: true
+2026-12-11T03:35:50.7789090Z   clean: true
+2026-12-11T03:35:50.7790020Z   sparse-checkout-cone-mode: true
+2026-12-11T03:35:50.7791130Z   fetch-depth: 1
+2026-12-11T03:35:50.7792030Z   fetch-tags: false
+2026-12-11T03:35:50.7793000Z   show-progress: true
+2026-12-11T03:35:50.7793980Z   lfs: false
+2026-12-11T03:35:50.7794870Z   submodules: false
+2026-12-11T03:35:50.7795850Z   set-safe-directory: true
+2026-12-11T03:35:50.7796950Z   allow-unsafe-pr-checkout: false
+2026-12-11T03:35:50.7799070Z ##[endgroup]
+2026-12-11T03:35:51.5072100Z Syncing repository: kun-5201/colder-ios
+2026-12-11T03:35:51.5143390Z ##[group]Getting Git version info
+2026-12-11T03:35:51.5147930Z Working directory is '/Users/runner/work/colder-ios/colder-ios'
+2026-12-11T03:35:51.5157180Z [command]/usr/local/bin/git version
+2026-12-11T03:35:51.5859860Z git version 2.55.0
+2026-12-11T03:35:51.5976540Z ##[endgroup]
+2026-12-11T03:35:51.6024190Z Copying '/Users/runner/.gitconfig' to '/Users/runner/work/_temp/7684b0a2-2c49-4344-9fc8-29b3d88c2245/.gitconfig'
+2026-12-11T03:35:51.6034050Z Temporarily overriding HOME='/Users/runner/work/_temp/7684b0a2-2c49-4344-9fc8-29b3d88c2245' before making global git config changes
+2026-12-11T03:35:51.6045030Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-11T03:35:51.6053830Z [command]/usr/local/bin/git config --global --add safe.directory /Users/runner/work/colder-ios/colder-ios
+2026-12-11T03:35:51.6075480Z Deleting the contents of '/Users/runner/work/colder-ios/colder-ios'
+2026-12-11T03:35:51.6084440Z ##[group]Initializing the repository
+2026-12-11T03:35:51.6097660Z [command]/usr/local/bin/git init /Users/runner/work/colder-ios/colder-ios
+2026-12-11T03:35:51.6632140Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T03:35:51.6673710Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T03:35:51.6713460Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T03:35:51.6739430Z hint: call:
+2026-12-11T03:35:51.6745090Z hint:
+2026-12-11T03:35:51.6911290Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T03:35:51.6932100Z hint:
+2026-12-11T03:35:51.6968530Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T03:35:51.6980230Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T03:35:51.6987900Z hint:
+2026-12-11T03:35:51.6998150Z hint: 	git branch -m <name>
+2026-12-11T03:35:51.7005100Z hint:
+2026-12-11T03:35:51.7011420Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T03:35:51.7021900Z Initialized empty Git repository in /Users/runner/work/colder-ios/colder-ios/.git/
+2026-12-11T03:35:51.7070620Z [command]/usr/local/bin/git remote add origin https://github.com/kun-5201/colder-ios
+2026-12-11T03:35:51.7088340Z ##[endgroup]
+2026-12-11T03:35:51.7094500Z ##[group]Disabling automatic garbage collection
+2026-12-11T03:35:51.7099280Z [command]/usr/local/bin/git config --local gc.auto 0
+2026-12-11T03:35:51.7180130Z ##[endgroup]
+2026-12-11T03:35:51.7198230Z ##[group]Setting up auth
+2026-12-11T03:35:51.7218250Z [command]/usr/local/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-11T03:35:51.7438400Z [command]/usr/local/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-11T03:35:52.1641790Z [command]/usr/local/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-11T03:35:52.1941730Z [command]/usr/local/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-11T03:35:52.5193020Z [command]/usr/local/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-11T03:35:52.6149710Z [command]/usr/local/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-11T03:35:52.8743310Z [command]/usr/local/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-11T03:35:52.8983750Z ##[endgroup]
+2026-12-11T03:35:52.8994230Z ##[group]Fetching the repository
+2026-12-11T03:35:52.9056830Z [command]/usr/local/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +0a141789ddccd2c448767fe3a8af5215293fd4e8:refs/remotes/origin/main
+2026-12-11T03:35:53.6255770Z From https://github.com/kun-5201/colder-ios
+2026-12-11T03:35:53.6274330Z  * [new ref]         0a141789ddccd2c448767fe3a8af5215293fd4e8 -> origin/main
+2026-12-11T03:35:53.6701980Z ##[endgroup]
+2026-12-11T03:35:53.6707960Z ##[group]Determining the checkout info
+2026-12-11T03:35:53.6714270Z ##[endgroup]
+2026-12-11T03:35:53.6717970Z [command]/usr/local/bin/git sparse-checkout disable
+2026-12-11T03:35:53.6729750Z [command]/usr/local/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-11T03:35:53.6859270Z ##[group]Checking out the ref
+2026-12-11T03:35:53.6880950Z [command]/usr/local/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-12-11T03:35:53.7655530Z Switched to a new branch 'main'
+2026-12-11T03:35:53.7681080Z branch 'main' set up to track 'origin/main'.
+2026-12-11T03:35:53.7694850Z ##[endgroup]
+2026-12-11T03:35:53.7954820Z [command]/usr/local/bin/git log -1 --format=%H
+2026-12-11T03:35:53.8232170Z 0a141789ddccd2c448767fe3a8af5215293fd4e8
+2026-12-11T03:35:53.8927070Z ##[group]Run brew install xcodegen
+2026-12-11T03:35:53.8931770Z [36;1mbrew install xcodegen[0m
+2026-12-11T03:35:53.8935940Z [36;1mcd ios[0m
+2026-12-11T03:35:53.8941410Z [36;1mxcodegen generate[0m
+2026-12-11T03:35:53.9103820Z shell: /bin/bash -e {0}
+2026-12-11T03:35:53.9106340Z ##[endgroup]
+2026-12-11T03:36:00.0906800Z ##[warning]You are using macOS on Intel x86_64.
+We do not provide support for this platform (as-of September 2026, announced August 2025).
+
+Apple have dropped Intel x86_64 support in macOS Golden Gate (27).
+GitHub Actions are dropping macOS Intel x86_64 runners in 2027.
+Homebrew is a non-profit project run entirely by volunteers, not employees.
+If the biggest companies in the world cannot support macOS Intel x86_64
+any longer, sadly neither can we.
+
+Homebrew no longer builds bottles for this configuration.
+Existing bottles may still work, but updated formulae may build from source.
+2026-12-11T03:36:00.0937530Z 
+2026-12-11T03:36:02.2880090Z [34m==>[0m [1mDownloading https://raw.githubusercontent.com/Homebrew/homebrew-core/78be471e76fd08fda249cd6d800d265d04eb631e/Formula/x/xcodegen.rb[0m
+2026-12-11T03:36:02.2886100Z Already downloaded: /Users/runner/Library/Caches/Homebrew/downloads/007544a8be3771ecef26f8ba886577dab279d769342e6d47178240914688a402--xcodegen.rb
+2026-12-11T03:36:02.8126220Z [32m==>[0m [1mFetching downloads for: [32mxcodegen[39m[0m
+2026-12-11T03:36:02.8305600Z ✔︎ API Source xcodegen.rb
+2026-12-11T03:36:03.1365900Z ✔︎ Formula xcodegen (2.49.0)
+2026-12-11T03:36:12.9140570Z [34m==>[0m [1mswift package resolve --disable-sandbox[0m
+2026-12-11T03:37:38.0351970Z [34m==>[0m [1mswift build --disable-sandbox --configuration release --jobs 4[0m
+2026-12-11T03:43:32.8730120Z 🍺  /usr/local/Cellar/xcodegen/2.49.0: 38 files, 10MB, built in 7 minutes
+2026-12-11T03:43:32.8742930Z 
+2026-12-11T03:43:32.8743520Z This is a Tier 3 configuration:
+2026-12-11T03:43:32.8744910Z   [4mhttps://docs.brew.sh/Support-Tiers#tier-3[24m
+2026-12-11T03:43:32.8746950Z Please do not file Homebrew issues for problems specific to Tier 3.
+2026-12-11T03:43:32.8752460Z Ask the community on Homebrew Discussions:
+2026-12-11T03:43:32.8755350Z   [4mhttps://github.com/orgs/Homebrew/discussions[24m
+2026-12-11T03:43:32.9456210Z ⚙️  Generating plists...
+2026-12-11T03:43:32.9476290Z ⚙️  Generating project...
+2026-12-11T03:43:32.9792250Z ⚙️  Writing project...
+2026-12-11T03:43:33.0010230Z Created project at /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:43:33.0268780Z ##[group]Run echo "--- resolved build settings (Release) ---"
+2026-12-11T03:43:33.0270390Z [36;1mecho "--- resolved build settings (Release) ---"[0m
+2026-12-11T03:43:33.0274790Z [36;1mxcodebuild -showBuildSettings -project ios/Colder.xcodeproj -scheme Colder -configuration Release -destination 'generic/platform=iOS' | grep -E "PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST_FILE|GENERATE_INFOPLIST_FILE|PRODUCT_NAME|TARGETED_DEVICE_FAMILY|SDKROOT|SUPPORTED_PLATFORMS|CODE_SIGNING_ALLOWED|DEVELOPMENT_TEAM|FULL_PRODUCT_NAME|WRAPPER_NAME|EXECUTABLE_NAME" || true[0m
+2026-12-11T03:43:33.0279180Z [36;1mecho "--- generated Info.plist ---"[0m
+2026-12-11T03:43:33.0280500Z [36;1mcat ios/Sources/Colder/Info.plist[0m
+2026-12-11T03:43:33.0281670Z [36;1mecho "--- scheme ArchiveAction ---"[0m
+2026-12-11T03:43:33.0288910Z [36;1mgrep -B2 -A8 "ArchiveAction" ios/Colder.xcodeproj/xcshareddata/xcschemes/Colder.xcscheme[0m
+2026-12-11T03:43:33.2370070Z shell: /bin/bash -e {0}
+2026-12-11T03:43:33.2371380Z ##[endgroup]
+2026-12-11T03:43:33.2696560Z --- resolved build settings (Release) ---
+2026-12-11T03:43:53.3390260Z 2026-12-11 03:43:53.308 xcodebuild[30912:78252] [MT] IDERunDestination: Supported platforms for the buildables in the current scheme is empty.
+2026-12-11T03:43:57.6524030Z 2026-12-11 03:43:57.651 xcodebuild[30912:78675]  IDEDownloadableMetalToolchainCoordinator: Failed to remount the Metal Toolchain: Mount failed because of dissent: Mount is still un use. Reason: a device is (already) in use (kDAReturnBusy)
+2026-12-11T03:43:57.9621590Z     AD_HOC_CODE_SIGNING_ALLOWED = NO
+2026-12-11T03:43:57.9627890Z     CODE_SIGNING_ALLOWED = NO
+2026-12-11T03:43:57.9629210Z     DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO
+2026-12-11T03:43:57.9631740Z     DONT_GENERATE_INFOPLIST_FILE = NO
+2026-12-11T03:43:57.9632710Z     EXECUTABLE_NAME = colder
+2026-12-11T03:43:57.9639310Z     FULL_PRODUCT_NAME = colder.app
+2026-12-11T03:43:57.9640580Z     GENERATE_INFOPLIST_FILE = NO
+2026-12-11T03:43:57.9643000Z     INFOPLIST_FILE = Sources/Colder/Info.plist
+2026-12-11T03:43:57.9643930Z     PRODUCT_BUNDLE_IDENTIFIER = com.kun5201.colder
+2026-12-11T03:43:57.9645040Z     PRODUCT_NAME = colder
+2026-12-11T03:43:57.9651160Z     SDKROOT = /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk
+2026-12-11T03:43:57.9653120Z     SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+2026-12-11T03:43:57.9654320Z     TARGETED_DEVICE_FAMILY = 1,2
+2026-12-11T03:43:57.9655370Z     WRAPPER_NAME = colder.app
+2026-12-11T03:43:57.9656720Z --- generated Info.plist ---
+2026-12-11T03:43:57.9978630Z <?xml version="1.0" encoding="UTF-8"?>
+2026-12-11T03:43:57.9989840Z <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+2026-12-11T03:43:57.9992020Z <plist version="1.0">
+2026-12-11T03:43:57.9992700Z <dict>
+2026-12-11T03:43:57.9993260Z 	<key>CFBundleDevelopmentRegion</key>
+2026-12-11T03:43:57.9994470Z 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+2026-12-11T03:43:57.9995750Z 	<key>CFBundleDisplayName</key>
+2026-12-11T03:43:58.0001420Z 	<string>colder</string>
+2026-12-11T03:43:58.0002320Z 	<key>CFBundleExecutable</key>
+2026-12-11T03:43:58.0003530Z 	<string>$(EXECUTABLE_NAME)</string>
+2026-12-11T03:43:58.0004300Z 	<key>CFBundleIdentifier</key>
+2026-12-11T03:43:58.0005120Z 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+2026-12-11T03:43:58.0006590Z 	<key>CFBundleInfoDictionaryVersion</key>
+2026-12-11T03:43:58.0007710Z 	<string>6.0</string>
+2026-12-11T03:43:58.0008610Z 	<key>CFBundleName</key>
+2026-12-11T03:43:58.0009380Z 	<string>$(PRODUCT_NAME)</string>
+2026-12-11T03:43:58.0010120Z 	<key>CFBundlePackageType</key>
+2026-12-11T03:43:58.0010820Z 	<string>APPL</string>
+2026-12-11T03:43:58.0358560Z 	<key>CFBundleShortVersionString</key>
+2026-12-11T03:43:58.0359630Z 	<string>$(MARKETING_VERSION)</string>
+2026-12-11T03:43:58.0360430Z 	<key>CFBundleVersion</key>
+2026-12-11T03:43:58.0361390Z 	<string>$(CURRENT_PROJECT_VERSION)</string>
+2026-12-11T03:43:58.0363020Z 	<key>ITSAppUsesNonExemptEncryption</key>
+2026-12-11T03:43:58.0363700Z 	<false/>
+2026-12-11T03:43:58.0364150Z 	<key>UIApplicationSceneManifest</key>
+2026-12-11T03:43:58.0364850Z 	<dict>
+2026-12-11T03:43:58.0365620Z 		<key>UIApplicationSupportsMultipleScenes</key>
+2026-12-11T03:43:58.0367510Z 		<false/>
+2026-12-11T03:43:58.0374190Z 	</dict>
+2026-12-11T03:43:58.0374900Z 	<key>UIBackgroundModes</key>
+2026-12-11T03:43:58.0375490Z 	<array>
+2026-12-11T03:43:58.0375960Z 		<string>audio</string>
+2026-12-11T03:43:58.0377670Z 	</array>
+2026-12-11T03:43:58.0380150Z grep: ios/Colder.xcodeproj/xcshareddata/xcschemes/Colder.xcscheme: No such file or directory
+2026-12-11T03:43:58.0382300Z 	<key>UILaunchStoryboardName</key>
+2026-12-11T03:43:58.0383680Z 	<string></string>
+2026-12-11T03:43:58.0384860Z 	<key>UIRequiredDeviceCapabilities</key>
+2026-12-11T03:43:58.0386140Z 	<array>
+2026-12-11T03:43:58.0386940Z 		<string>armv7</string>
+2026-12-11T03:43:58.0387690Z 	</array>
+2026-12-11T03:43:58.0388350Z 	<key>UISupportedInterfaceOrientations</key>
+2026-12-11T03:43:58.0389510Z 	<array>
+2026-12-11T03:43:58.0390660Z 		<string>UIInterfaceOrientationPortrait</string>
+2026-12-11T03:43:58.0391670Z 	</array>
+2026-12-11T03:43:58.0392290Z </dict>
+2026-12-11T03:43:58.0393120Z </plist>
+2026-12-11T03:43:58.0393760Z --- scheme ArchiveAction ---
+2026-12-11T03:43:58.0402470Z ##[error]Process completed with exit code 2.
+2026-12-11T03:43:58.0800270Z Post job cleanup.
+2026-12-11T03:43:58.4068600Z [command]/usr/local/bin/git version
+2026-12-11T03:43:58.4785050Z git version 2.55.0
+2026-12-11T03:43:58.4818380Z Copying '/Users/runner/.gitconfig' to '/Users/runner/work/_temp/5ffab27c-a8c0-4100-97cb-49fdc92960ea/.gitconfig'
+2026-12-11T03:43:58.4840140Z Temporarily overriding HOME='/Users/runner/work/_temp/5ffab27c-a8c0-4100-97cb-49fdc92960ea' before making global git config changes
+2026-12-11T03:43:58.4843090Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-11T03:43:58.4853650Z [command]/usr/local/bin/git config --global --add safe.directory /Users/runner/work/colder-ios/colder-ios
+2026-12-11T03:43:58.5049410Z [command]/usr/local/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-11T03:43:58.5234150Z [command]/usr/local/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-11T03:43:58.7193040Z [command]/usr/local/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-11T03:43:58.7313140Z http.https://github.com/.extraheader
+2026-12-11T03:43:58.7338830Z [command]/usr/local/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-11T03:43:58.7506030Z [command]/usr/local/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-11T03:43:58.9357320Z [command]/usr/local/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-11T03:43:58.9498260Z [command]/usr/local/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-11T03:43:59.1956060Z Cleaning up orphan processes
+2026-12-11T03:43:59.5227930Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

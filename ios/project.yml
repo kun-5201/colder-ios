@@ -45,3 +45,17 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
+
+# 显式 scheme：XcodeGen 默认应自动生成共享 scheme，但实测磁盘上没有
+# Colder.xcscheme（诊断 run 48706966669 的 grep 已证实），xcodebuild 只能
+# 用自动创建的 scheme 归档，导致 Archive Missing Bundle Identifier。
+# 这里显式声明，保证共享 scheme 与 Archive 动作（Release）一定生成。
+schemes:
+  Colder:
+    build:
+      targets:
+        Colder: all
+    run:
+      config: Debug
+    archive:
+      config: Release

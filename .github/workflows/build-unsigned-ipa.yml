@@ -24,15 +24,19 @@ jobs:
           xcodegen generate
 
       # 临时诊断（归档报 Archive Missing Bundle Identifier 才加的，找到原因就删）：
-      # 打印解析后的关键 build settings、生成的 Info.plist、scheme 的 ArchiveAction。
+      # 打印解析后的关键 build settings、生成的 Info.plist、scheme 文件与 ArchiveAction。
+      # 诊断本身不许失败（|| true），不能掩盖 Archive 的结果。
       - name: Diagnose archive inputs
         run: |
           echo "--- resolved build settings (Release) ---"
           xcodebuild -showBuildSettings -project ios/Colder.xcodeproj -scheme Colder -configuration Release -destination 'generic/platform=iOS' | grep -E "PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST_FILE|GENERATE_INFOPLIST_FILE|PRODUCT_NAME|TARGETED_DEVICE_FAMILY|SDKROOT|SUPPORTED_PLATFORMS|CODE_SIGNING_ALLOWED|DEVELOPMENT_TEAM|FULL_PRODUCT_NAME|WRAPPER_NAME|EXECUTABLE_NAME" || true
           echo "--- generated Info.plist ---"
-          cat ios/Sources/Colder/Info.plist
+          cat ios/Sources/Colder/Info.plist || echo "NO GENERATED PLIST"
+          echo "--- scheme files on disk ---"
+          find ios/Colder.xcodeproj -name "*.xcscheme" || true
+          ls ios/Colder.xcodeproj/xcshareddata/xcschemes/ || echo "no xcshareddata/xcschemes"
           echo "--- scheme ArchiveAction ---"
-          grep -B2 -A8 "ArchiveAction" ios/Colder.xcodeproj/xcshareddata/xcschemes/Colder.xcscheme
+          grep -B2 -A8 "ArchiveAction" ios/Colder.xcodeproj/xcshareddata/xcschemes/Colder.xcscheme || echo "NO SCHEME FILE"
 
       - name: Archive the iOS app (unsigned)
         run: |
