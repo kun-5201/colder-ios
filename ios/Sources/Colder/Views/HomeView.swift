@@ -63,20 +63,6 @@ struct HomeView: View {
                             .padding(.top, 12)
                     }
 
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color(white: 0.35))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                        .frame(maxWidth: .infinity)
-                        .colderGlass(cornerRadius: 24)
-                        // 整条搜索框都是点击区域：点任意位置进搜索页，
-                        // 不只点图标/文字附近（Spacer 区域默认不吃点击）。
-                        .contentShape(RoundedRectangle(cornerRadius: 24))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-                    }
 
                     // 动态壁纸横幅（平台切换器）
                     WallpaperBannerView()
