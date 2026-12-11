@@ -36,8 +36,7 @@ struct SearchView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(Color(.secondarySystemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .colderGlass(cornerRadius: 12)
             .padding(.horizontal, 16)
             .padding(.top, 8)
 

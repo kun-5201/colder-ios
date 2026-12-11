@@ -45,8 +45,7 @@ struct HomeView: View {
                         .foregroundStyle(Color(white: 0.82))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
-                        .background(Color(red: 0.078, green: 0.094, blue: 0.157))
-                        .clipShape(Capsule())
+                        .colderGlass(cornerRadius: 24, dark: true)
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 20)

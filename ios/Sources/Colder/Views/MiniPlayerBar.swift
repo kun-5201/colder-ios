@@ -32,8 +32,7 @@ struct MiniPlayerBar: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(Color(.systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .colderGlass(cornerRadius: 14)
             .shadow(color: .black.opacity(0.12), radius: 8, x: 0, y: 2)
             .padding(.horizontal, 16)
             .padding(.bottom, 8)

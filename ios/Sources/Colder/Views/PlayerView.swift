@@ -117,7 +117,7 @@ private struct PlayerContentView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .colderGlassCircle(dark: true)
             }
             .accessibilityLabel("关闭播放器")
             Spacer()
@@ -130,7 +130,7 @@ private struct PlayerContentView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .frame(height: 36)
-                .background(.ultraThinMaterial, in: Capsule())
+                .colderGlass(cornerRadius: 18, dark: true)
             }
             .accessibilityLabel("选择舞台")
             Button { showQueue.toggle() } label: {
@@ -138,7 +138,7 @@ private struct PlayerContentView: View {
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .colderGlassCircle(dark: true)
             }
             .accessibilityLabel("播放队列")
         }

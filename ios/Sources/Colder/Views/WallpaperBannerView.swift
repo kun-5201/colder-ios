@@ -328,8 +328,7 @@ struct WallpaperBannerView: View {
                 .font(.system(size: 22))
                 .foregroundStyle(Color(white: 0.13))
                 .frame(width: 64, height: 64)
-                .background(.white.opacity(0.92))
-                .clipShape(Circle())
+                .colderGlassCircle()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .topLeading) {
@@ -338,8 +337,7 @@ struct WallpaperBannerView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
-                .background(Color.black.opacity(0.45))
-                .clipShape(Capsule())
+                .colderGlass(cornerRadius: 12, dark: true)
                 .padding(.leading, 14)
                 .padding(.top, 12)
         }
