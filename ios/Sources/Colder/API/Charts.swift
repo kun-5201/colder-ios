@@ -79,12 +79,21 @@ enum Charts {
     private static func kugouBoards() async throws -> [ChartBoard] {
         let html = try await fetchText("https://www.kugou.com/yy/html/rank.html")
         // <a title="酷狗TOP500" ... href="https://www.kugou.com/yy/rank/home/1-8888.html?from=rank">
-        let pattern = #"title="([^"]+)"[^>]*href="https://www\.kugou\.com/yy/rank/home/1-(\d+)\.html\?from=rank""#
+        // 榜单封面在链接内的 span background-image 里，一并解析，
+        // 榜单卡和榜内歌曲卡（cover 兜底）都有封面。
+        let pattern = #"title="([^"]+)"[^>]*href="https://www\.kugou\.com/yy/rank/home/1-(\d+)\.html\?from=rank"[^>]*>\s*<span style="background-image:url\((https://imge\.kugou\.com/[^)]+)\)"#
         var boards: [ChartBoard] = []
         var seen = Set<String>()
-        for m in matches(pattern, in: html) where m.count == 3 {
+        for m in matches(pattern, in: html) where m.count == 4 {
             guard seen.insert(m[2]).inserted else { continue }
-            boards.append(ChartBoard(sid: m[2], platform: .kugou, name: m[1], coverURL: nil))
+            boards.append(ChartBoard(sid: m[2], platform: .kugou, name: m[1], coverURL: URL(string: m[3])))
+        }
+        if boards.isEmpty {
+            let fallback = #"title="([^"]+)"[^>]*href="https://www\.kugou\.com/yy/rank/home/1-(\d+)\.html\?from=rank""#
+            for m in matches(fallback, in: html) where m.count == 3 {
+                guard seen.insert(m[2]).inserted else { continue }
+                boards.append(ChartBoard(sid: m[2], platform: .kugou, name: m[1], coverURL: nil))
+            }
         }
         AppLog.info("排行榜", "酷狗榜单目录 \(boards.count) 个")
         if boards.isEmpty { throw colderError("酷狗排行榜目录拉取失败") }
@@ -92,21 +101,31 @@ enum Charts {
     }
 
     private static func kugouTracks(rankId: String, cover: URL?) async throws -> [Track] {
-        let html = try await fetchText("https://www.kugou.com/yy/rank/home/1-\(rankId).html?from=rank")
-        // pc_temp_songname title="歌手 - 歌名"；网页无 hash/封面，
-        // sid 留空，点歌时页面先用酷狗搜索补 hash 再播。
-        let pattern = #"pc_temp_songname"[^>]*title="([^"]+)""#
+        // 网页榜单每页 22 首、总数可达 500（TOP500 真机只出 22 首根因）：
+        // 逐页拉 rank/home/{page}-{rankId}.html 直到空页/达到总数，
+        // 日志记每页条数与总数。封面用榜单封面兜底。
         var tracks: [Track] = []
-        for m in matches(pattern, in: html) where m.count == 2 {
-            let full = m[1].replacingOccurrences(of: "&amp;", with: "&")
-            let parts = full.components(separatedBy: " - ")
-            let artist = parts.first ?? ""
-            let title = parts.dropFirst().joined(separator: " - ")
-            guard !title.isEmpty else { continue }
-            tracks.append(Track(sid: "", platform: .kugou, title: title,
-                                artist: artist, coverURL: cover))
+        var total = Int.max
+        for page in 1...23 {
+            let html = try await fetchText("https://www.kugou.com/yy/rank/home/\(page)-\(rankId).html?from=rank")
+            if page == 1, let m = matches(#"total: '(\d+)'"#, in: html).first, m.count == 2 {
+                total = Int(m[1]) ?? Int.max
+            }
+            let pattern = #"pc_temp_songname"[^>]*title="([^"]+)""#
+            var pageCount = 0
+            for m in matches(pattern, in: html) where m.count == 2 {
+                let full = m[1].replacingOccurrences(of: "&amp;", with: "&")
+                let parts = full.components(separatedBy: " - ")
+                let artist = parts.first ?? ""
+                let title = parts.dropFirst().joined(separator: " - ")
+                guard !title.isEmpty else { continue }
+                tracks.append(Track(sid: "", platform: .kugou, title: title,
+                                    artist: artist, coverURL: cover))
+                pageCount += 1
+            }
+            AppLog.info("排行榜", "酷狗榜单 \(rankId) 第\(page)页 \(pageCount)首 累计\(tracks.count)/总数\(total == Int.max ? -1 : total)")
+            if pageCount == 0 || tracks.count >= total { break }
         }
-        AppLog.info("排行榜", "酷狗榜单 \(rankId) 歌曲 \(tracks.count) 首（网页目录，点歌搜索补 hash）")
         if tracks.isEmpty { throw colderError("酷狗榜单歌曲拉取失败") }
         return tracks
     }
