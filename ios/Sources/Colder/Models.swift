@@ -112,7 +112,7 @@ extension PlatformService {
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] { [] }
 }
 
-// MARK: - 壁纸视频（哲风壁纸）
+// MARK: - 壁纸视频（动态壁纸）
 struct WallpaperVideo: Identifiable, Hashable {
     var id: String { url.absoluteString }
     var url: URL
@@ -126,6 +126,6 @@ struct WallpaperVideo: Identifiable, Hashable {
     var height: Int = 0
     /// K 档（列表 rlevel：4=4K 原图、3=2K 级、2=1080、1=720 级）。
     var rlevel: Int = 0
-    /// 哲风条目 id，登录后 getCompleteUrl 拿原画质用。
+    /// 条目 id。
     var wtId: String = 
 }

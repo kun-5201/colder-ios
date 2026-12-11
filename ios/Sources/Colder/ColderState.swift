@@ -116,7 +116,7 @@ final class ColderState: ObservableObject {
         player.play(track, queue: q)
     }
 
-    /// 进播放器页：只有点顶部哲风视频壁纸才调（卡片点一下只播歌，不进播放器页）
+    /// 进播放器页：只有点顶部动态壁纸才调（卡片点一下只播歌，不进播放器页）
     func openPlayer() {
         showPlayer = true
     }

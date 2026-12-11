@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 首页（按确认图 mockup.png 1:1 做）：
 /// - 顶部品牌名 colder 大标题（44pt 粗体，左对齐），顶部不显示时间
-/// - 全宽搜索栏（深色圆角，placeholder“点击搜索歌曲”，无红色四宫格按钮），点一下进搜索页
+/// - 全宽搜索栏（深色圆角，placeholder“搜索歌曲、歌手、歌单”，无红色四宫格按钮），点一下进搜索页
 /// - 动态壁纸横幅 190pt、圆角 20（平台切换器，见 WallpaperBannerView）
 /// - “推荐”栏目：推荐歌曲（不是专辑），每张显示歌曲封面、歌名、歌手；
 ///   首屏 9 张，每行 3 张、共 3 行，卡片之间留间距；下滑继续加载更多推荐歌曲
@@ -46,7 +46,7 @@ struct HomeView: View {
                     Button { showSearch = true } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass")
-                            Text("点击搜索歌曲")
+                            Text("搜索歌曲、歌手、歌单")
                             Spacer()
                         }
                         .font(.system(size: 15))

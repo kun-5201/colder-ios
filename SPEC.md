@@ -137,3 +137,4 @@
 - Looksets 接入（2026-12-12 03:59-04:01）：looksets.com feed/desktop + phone 列表，详情页 /media/dh/files/*.mp4 真直链（实测 native 3840x2160、Range 206；preview 960x540 不用）；2K/4K/8K 都收、低于 2K 不选；开幕按屏幕方向选竖/横池、aspectFill 铺满、每次启动换一条，Looksets 与哲风互为兜底，日志记来源+分辨率。
 - 音质全档（2026-12-12 04:02）：7 档 标准128/高品质192/极高320/无损FLAC/高解析Hi-Res/臻品母带/全景声；网易 jymaster>jyeffect>hires>lossless>exhigh>higher>standard，QQ master>atmos>hires>flac>320>128，酷狗 high(蝰蛇)>flac>320>128，汽水/波点按接口实际档降档；实际档显示真实档名。
 - 横竖屏适配（2026-12-12 04:05-04:06，效果图为准）：卡片网格 adaptive 最小宽 110（竖屏 3 列、横屏约 6 列），首页/发现/歌单/搜索同改；迷你播放器+tab 栏固定底部。
+- 壁纸源最终（2026-12-12 04:09-04:11）：删除旧壁纸源整个，登录/cookies 导入取消，只用 Looksets 2K/4K/8K；界面/日志无来源标签；横屏迷你播放器收窄靠右与 tab 栏同排，竖屏单独一条。
