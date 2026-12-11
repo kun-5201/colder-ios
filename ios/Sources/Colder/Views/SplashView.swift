@@ -89,7 +89,39 @@ struct SplashView: View {
         .statusBar(hidden: true)
     }
 
+    /// 旧源缓存清理：只认 looksets.com 的视频，旧缓存里残留的
+    /// 其他源 URL（播放无权限失败）一律清掉不用。
+    private func purgeStaleCache() {
+        let defaults = UserDefaults.standard
+        for key in [Self.cacheKey, Self.lastKey] {
+            if let v = defaults.string(forKey: key),
+               URL(string: v)?.host?.hasSuffix("looksets.com") != true {
+                defaults.removeObject(forKey: key)
+                AppLog.info("开幕", "清掉旧源缓存 \(key)")
+            }
+        }
+        if let raw = defaults.string(forKey: Self.poolKey),
+           let data = raw.data(using: .utf8),
+           let urls = try? JSONDecoder().decode([String].self, from: data) {
+            let kept = urls.filter { URL(string: $0)?.host?.hasSuffix("looksets.com") == true }
+            if kept.count != urls.count {
+                AppLog.info("开幕", "缓存池清掉旧源 \(urls.count - kept.count) 条，剩 \(kept.count) 条")
+                if kept.isEmpty {
+                    defaults.removeObject(forKey: Self.poolKey)
+                } else if let d = try? JSONEncoder().encode(kept),
+                          let r = String(data: d, encoding: .utf8) {
+                    defaults.set(r, forKey: Self.poolKey)
+                }
+            }
+        }
+        if let poster = defaults.string(forKey: Self.posterKey),
+           URL(string: poster)?.host?.hasSuffix("looksets.com") != true {
+            defaults.removeObject(forKey: Self.posterKey)
+        }
+    }
+
     private func run(isLandscape: Bool) async {
+        purgeStaleCache()
         // 每次启动从缓存池里换一条与上次不同的立即出画面；
         // 池为空才退单条缓存。后台拉新池只更新缓存，不中途换画面。
         if let picked = pickFromPool() {
@@ -179,6 +211,7 @@ struct SplashView: View {
 
     private func savePool(_ videos: [WallpaperVideo]) {
         let urls = videos.map { $0.url.absoluteString }
+            .filter { URL(string: $0)?.host?.hasSuffix("looksets.com") == true }
         if let data = try? JSONEncoder().encode(urls),
            let raw = String(data: data, encoding: .utf8) {
             UserDefaults.standard.set(raw, forKey: Self.poolKey)

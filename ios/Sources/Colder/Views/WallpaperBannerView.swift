@@ -15,13 +15,44 @@ actor WallpaperService {
             return look
         }
         AppLog.warn("壁纸", "壁纸池拉取失败，退缓存 \(cached.count) 条")
-        return cached
+        if !cached.isEmpty { return cached }
+        AppLog.warn("壁纸", "缓存为空，用内置种子池 \(Self.seedVideos(landscape: true).count) 条兜底")
+        return Self.seedVideos(landscape: true)
     }
 
     func fetchSplashVideos(landscape: Bool) async -> [WallpaperVideo] {
         let look = await looksetsVideos(landscape: landscape)
         AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")池 \(look.count) 条")
-        return look
+        if !look.isEmpty { return look }
+        AppLog.warn("开幕", "拉取失败，用内置种子池兜底")
+        return Self.seedVideos(landscape: landscape)
+    }
+
+    /// 内置种子池：2026-12-12 本地实测可播的直链（横屏 3840x2160、
+    /// 竖屏 phone live），在线池拉取失败时兜底，横幅/开幕永不空。
+    static func seedVideos(landscape: Bool) -> [WallpaperVideo] {
+        let wide: [(String, Int, Int)] = [
+            ("/media/dh/files/1669906255-1669906255-mitsuri-kanroji-sakura-4k-live-wallpaper.mp4", 3840, 2160),
+            ("/media/dh/files/1669906247-1669906247-yelan-4k-live-wallpaper.mp4", 3840, 2160),
+            ("/media/dh/files/1669906490-1669906490-tengen-uzui-4k-live-wallpaper.mp4", 3840, 2160),
+            ("/media/dh/files/1669907041-1669907041-puss-in-boots-4k-live-wallpaper.mp4", 3840, 2160),
+            ("/media/dh/files/1669905946-1669905946-viper-4k-live-wallpaper.mp4", 3840, 2160),
+            ("/media/dh/files/1669906899-1669906899-obanai-iguro-4k-live-wallpaper.mp4", 3840, 2160),
+            ("/media/dh/files/1669906912-1669906912-cat-robot-4k-live-wallpaper.mp4", 3840, 2160),
+            ("/media/dh/files/1669906839-1669906839-forger-4k-live-wallpaper.mp4", 3840, 2160),
+        ]
+        let tall: [(String, Int, Int)] = [
+            ("/media/dh/files/1689936883-1689936883-star-guardian-live-wallpaper-for-phone.mp4", 2160, 3840),
+            ("/media/dh/files/1674102511-1674102511-silence-short-1130x2000.mp4", 2160, 3840),
+            ("/media/dh/files/tn2JIcPRys-wallpaper.mp4", 2160, 3840),
+        ]
+        let platforms = Platform.allCases
+        return (landscape ? wide : tall).enumerated().compactMap { i, item in
+            guard let url = URL(string: "https://www.looksets.com" + item.0) else { return nil }
+            return WallpaperVideo(url: url, posterURL: nil, title: "seed",
+                                  platform: platforms[i % platforms.count],
+                                  width: item.1, height: item.2, rlevel: 4)
+        }
     }
 
     nonisolated static func pickSplashVideo(from videos: [WallpaperVideo], landscape: Bool) -> WallpaperVideo? {
@@ -38,8 +69,21 @@ actor WallpaperService {
     func looksetsVideos(landscape: Bool) async -> [WallpaperVideo] {
         var slugs: [(slug: String, w: Int, h: Int)] = []
         if landscape {
-            guard let html = await Self.fetchText("https://www.looksets.com/api/feed?device=desktop")
+            guard let raw = await Self.fetchText("https://www.looksets.com/api/feed?device=desktop")
             else { return [] }
+            // feed 回的是 JSON（{"html":"<div class=\"card\" ... https:\/\/..."})，
+            // 斜杠全转义，直接拿原文匹配 /wallpaper/ 永远匹配不到 slug，
+            // 池子恒空（2026-12-12 真机日志壁纸池拉取失败退缓存 0 条根因）。
+            // 先解 JSON 取 html 字段，解不出再退回反转义原文。
+            let html: String
+            if let data = raw.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let field = obj["html"] as? String {
+                html = field
+            } else {
+                html = raw.replacingOccurrences(of: "\\/", with: "/")
+                    .replacingOccurrences(of: "\\\"", with: "\"")
+            }
             for card in html.components(separatedBy: "class=\\\"card\\\"") {
                 guard card.contains("data-preview"),
                       let w = Self.intAttr(card, "data-w"), let h = Self.intAttr(card, "data-h"),
@@ -84,10 +128,23 @@ actor WallpaperService {
     private static func fetchText(_ urlString: String) async -> String? {
         guard let url = URL(string: urlString) else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 20)
-        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return String(data: data, encoding: .utf8)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+                     forHTTPHeaderField: "User-Agent")
+        req.setValue("text/html,application/json", forHTTPHeaderField: "Accept")
+        req.setValue("https://www.looksets.com/", forHTTPHeaderField: "Referer")
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 else {
+                AppLog.warn("壁纸", "拉取失败 http=\(code) \(AppLog.safeURL(url))")
+                return nil
+            }
+            AppLog.debug("壁纸", "拉取成功 字节=\(data.count) \(AppLog.safeURL(url))")
+            return String(data: data, encoding: .utf8)
+        } catch {
+            AppLog.warn("壁纸", "拉取失败 \(error.localizedDescription) \(AppLog.safeURL(url))")
+            return nil
+        }
     }
 
     private static func intAttr(_ text: String, _ name: String) -> Int? {

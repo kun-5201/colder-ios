@@ -292,7 +292,7 @@ func colderZlibInflate(_ data: Data) -> Data? {
     guard !data.isEmpty else { return nil }
     if let out = colderRawInflate(data) { return out }
     if data.count > 6, data[0] == 0x78 {
-        return colderRawInflate(data.dropFirst(2).dropLast(4))
+        return colderRawInflate(Data(data.dropFirst(2).dropLast(4)))
     }
     return nil
 }

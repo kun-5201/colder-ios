@@ -302,6 +302,12 @@ final class MembershipStore: ObservableObject {
               !cred.token.isEmpty, !cred.userid.isEmpty else {
             throw AuthError.invalidResponse("没有酷狗登录凭证")
         }
+        // dfid 未注册时会员接口必拒 20017：先注册设备再查（注册走
+        // detached 不被页面取消连带，见 KugouAPI.registerDevice）。
+        if KugouDevice.current().dfid == "-" {
+            AppLog.info("会员", "酷狗 dfid 未注册，先注册设备再查会员")
+            _ = await KugouAPIService().registerDeviceAfterLogin()
+        }
         let device = KugouDevice.current()
         let clienttime = String(Int(Date().timeIntervalSince1970))
         var params: [String: String] = [

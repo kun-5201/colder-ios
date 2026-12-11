@@ -253,6 +253,7 @@ final class KugouAPIService: PlatformService {
             headers["Content-Type"] = "application/json"
         }
         AppLog.debug("酷狗", "网关请求 \(method) \(path) 参数名=\(allParams.keys.sorted().joined(separator: ","))")
+        AppLog.debug("酷狗", "网关 fetch 开始 \(path)")
         do {
             let (data, http) = try await ColderHTTP.fetch(url: url, headers: headers, method: method, body: bodyData, timeout: 20)
             let json = ColderHTTP.jsonObject(data)
@@ -323,8 +324,19 @@ final class KugouAPIService: PlatformService {
     }
 
     private func registerDevice() async -> Bool {
+        // 注册不能被调用方任务取消连带杀掉：歌单页 .task 随页面/平台
+        // 切换取消时，注册请求被 cancelled 且被记成失败、10 分钟内不再
+        // 重试，dfid 一直 "-"，会员/歌单全 20017（2026-12-12 真机日志）。
+        // 放 detached 任务跑完，取消只影响等待方。
+        return await Task.detached { [self] in
+            await registerDeviceUncancellable()
+        }.value
+    }
+
+    private func registerDeviceUncancellable() async -> Bool {
         if let last = Self.lastRegisterFailureAt,
            Date().timeIntervalSince(last) < 600 {
+            AppLog.debug("酷狗", "注册设备在失败冷却期内，跳过")
             return false
         }
         let dev = device
@@ -361,12 +373,20 @@ final class KugouAPIService: PlatformService {
             guard let plain = Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key),
                   Self.upstreamStatus(plain) == 1,
                   let dfid = cdDict(plain, "data")["dfid"] as? String, !dfid.isEmpty else {
+                AppLog.warn("酷狗", "注册设备回包异常 http=\(res.httpStatus) 字节=\(res.raw.count) 解密=\(Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key) != nil)")
                 Self.lastRegisterFailureAt = Date()
                 return false
             }
             saveDfid(dfid)
+            AppLog.info("酷狗", "注册设备成功，dfid 已保存")
             return true
         } catch {
+            // 取消不是失败：不进 10 分钟冷却，下次立即能重试。
+            if (error as? URLError)?.code == .cancelled || error is CancellationError {
+                AppLog.warn("酷狗", "注册设备请求被取消（不记失败冷却）")
+                return false
+            }
+            AppLog.warn("酷狗", "注册设备失败：\(error.localizedDescription)")
             Self.lastRegisterFailureAt = Date()
             return false
         }
@@ -774,7 +794,12 @@ final class KugouAPIService: PlatformService {
     /// KRC 解码：base64 → 跳过 krc1 头 4 字节 → XOR 16 字节密钥 → zlib 解压。
     private static func krcDecode(_ base64: String) -> String? {
         guard var bytes = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { return nil }
-        if bytes.count >= 4, bytes.prefix(4) == Data("krc1".utf8) { bytes = bytes.dropFirst(4) }
+        // Data.dropFirst 是切片、startIndex 仍是 4，下面按 0..<count
+        // 下标读 bytes[i] 会越界 trap（SIGTRAP signal=5）：酷狗点歌后
+        // 歌词并行下载解码，约 200ms 后崩，日志看似崩在 /v5/url 请求后，
+        // 实为这里（2026-12-12 真机日志四次崩溃同型）。必须重基成新 Data。
+        if bytes.count >= 4, bytes.prefix(4) == Data("krc1".utf8) { bytes = Data(bytes.dropFirst(4)) }
+        AppLog.debug("歌词", "KRC 解码开始 字节=\(bytes.count)")
         var out = Data(count: bytes.count)
         for i in 0..<bytes.count {
             out[i] = bytes[i] ^ krcKey[i % krcKey.count]
@@ -792,7 +817,9 @@ final class KugouAPIService: PlatformService {
                 "lrctxt": "1", "man": "no",
                 "hash": hash, "keyword": "\(track.artist) \(track.title)",
             ]
+            AppLog.debug("歌词", "酷狗歌词搜索开始")
             let search = try await lyricRequest(path: "/v1/search", params: searchParams)
+            AppLog.debug("歌词", "酷狗歌词搜索完成")
             var candidates = (search["candidates"] as? [[String: Any]]) ?? []
             if candidates.isEmpty, let d = search["data"] as? [String: Any] {
                 candidates = (d["candidates"] as? [[String: Any]]) ?? []
@@ -801,6 +828,7 @@ final class KugouAPIService: PlatformService {
             let id = cdStrOrNum(first, "id")
             let accesskey = cdStr(first, "accesskey")
             guard !id.isEmpty, !accesskey.isEmpty else { return [] }
+            AppLog.debug("歌词", "酷狗歌词下载开始")
             let download = try await lyricRequest(path: "/download", params: [
                 "ver": "1", "client": "mobi", "id": id, "accesskey": accesskey,
                 "fmt": "krc", "charset": "utf8",
@@ -818,7 +846,11 @@ final class KugouAPIService: PlatformService {
                 guard let text = String(data: bytes, encoding: .utf8), !text.isEmpty else { return [] }
                 return parseLRC(text)
             }
-            guard let decoded = Self.krcDecode(content) else { return [] }
+            guard let decoded = Self.krcDecode(content) else {
+                AppLog.warn("歌词", "KRC 解码失败，歌词留空")
+                return []
+            }
+            AppLog.debug("歌词", "KRC 解码完成")
             return parseLRC(krcToLrc(decoded))
         } catch {
             return []
@@ -915,6 +947,11 @@ final class KugouAPIService: PlatformService {
     /// 网络层抛错（无 http/业务码）：同样带接口名记日志+存界面原因。
     private func playlistNetworkFailure(_ interface: String, kind: ColderLoadErrors.Kind,
                                         error: Error) -> NSError {
+        // 任务取消（切平台/离页）不是失败：不记界面错误、不报失败。
+        if (error as? URLError)?.code == .cancelled || error is CancellationError {
+            AppLog.debug("酷狗歌单", "请求已取消（接口 \(interface)），不报失败")
+            return colderError("cancelled", code: NSURLErrorCancelled)
+        }
         let text = "酷狗歌单请求失败（接口 \(interface)）：\(error.localizedDescription)"
         AppLog.error("酷狗歌单", text)
         ColderLoadErrors.record(text, platform: .kugou, kind: kind)
