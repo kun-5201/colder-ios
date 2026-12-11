@@ -106,27 +106,7 @@ struct HomeView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
                                 ForEach(Platform.allCases) { platform in
-                                    Button { state.selectPlatform(platform) } label: {
-                                        HStack(spacing: 6) {
-                                            Circle()
-                                                .fill(platformColor(platform))
-                                                .frame(width: 8, height: 8)
-                                            Text(platform.displayName)
-                                                .font(.system(size: 14))
-                                        }
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .background(
-                                            state.currentPlatform == platform
-                                                ? Color.accentColor.opacity(0.12)
-                                                : Color(.secondarySystemBackground)
-                                        )
-                                        .foregroundStyle(
-                                            state.currentPlatform == platform ? .accentColor : .primary
-                                        )
-                                        .clipShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
+                                    platformChip(platform)
                                 }
                             }
                         }
@@ -190,6 +170,32 @@ struct HomeView: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)
+    }
+
+
+    /// 平台切换 chip（从 body 里抽出来：整段放 body 里编译器推断超时）。
+    private func platformChip(_ platform: Platform) -> some View {
+        Button { state.selectPlatform(platform) } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(platformColor(platform))
+                    .frame(width: 8, height: 8)
+                Text(platform.displayName)
+                    .font(.system(size: 14))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                state.currentPlatform == platform
+                    ? Color.accentColor.opacity(0.12)
+                    : Color(.secondarySystemBackground)
+            )
+            .foregroundStyle(
+                state.currentPlatform == platform ? Color.accentColor : Color.primary
+            )
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func reload() async {

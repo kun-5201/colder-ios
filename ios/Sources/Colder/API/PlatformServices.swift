@@ -6,7 +6,7 @@ import Compression
 
 /// 把 6 个平台服务全部注册进注册表。
 enum PlatformServices {
-    static func registerAll(into registry: PlatformRegistry) {
+    @MainActor static func registerAll(into registry: PlatformRegistry) {
         registry.register(NeteaseAPIService())
         registry.register(QQMusicAPIService())
         registry.register(KugouAPIService())

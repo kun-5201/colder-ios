@@ -63,7 +63,7 @@ struct SearchView: View {
                                     : Color(.secondarySystemBackground)
                             )
                             .foregroundStyle(
-                                state.searchPlatform == platform ? .accentColor : .primary
+                                state.searchPlatform == platform ? Color.accentColor : Color.primary
                             )
                             .clipShape(Capsule())
                         }

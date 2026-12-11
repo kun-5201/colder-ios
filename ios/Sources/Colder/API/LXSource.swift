@@ -93,7 +93,7 @@ enum LXResolver {
 
 // MARK: - 元数据与存储
 
-struct LXSourceMeta: Codable {
+struct LXSourceMeta: Codable, Identifiable {
     var id: String
     var name: String
     var description: String

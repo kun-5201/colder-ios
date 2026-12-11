@@ -152,7 +152,7 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             platform: .kugou,
             nickname: credential.nickname,
             avatarURL: URL(string: avatar),
-            vipLabel: vipLabel(for: vipType)
+            vipLabel: Self.vipLabel(for: vipType)
         )
         auth.setAccount(account)
         return account
@@ -179,7 +179,7 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
 
     /// Cookie 头（API 组取链时用）：userid / token / KUGOU_API_MID / dfid，
     /// vipType > 0 时追加 vipType。
-    static func cookieHeader() -> String {
+    nonisolated static func cookieHeader() -> String {
         guard let cred: Credential = ColderKeychain.load(Credential.self, for: .kugou) else { return "" }
         var parts = [
             "userid=\(cred.userid)",

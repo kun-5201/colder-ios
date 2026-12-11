@@ -53,10 +53,10 @@ struct LXSourceManageView: View {
                         .labelsHidden()
                     }
                 }
+                }
                 .onDelete { indexSet in
                     for i in indexSet { LXSourceRegistry.shared.delete(id: sources[i].id) }
                     reload()
-                }
                 }
             } header: {
                 Text("已加的源（\(sources.count)/20）")

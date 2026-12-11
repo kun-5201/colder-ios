@@ -181,7 +181,7 @@ private func exchangeCode(authCode: String) async throws -> Credential {
 let deviceId = Self.deviceId()
 let qStr = "\(Self.publicBase)/access/code/get/?\(qishuiParams(deviceId: deviceId))&auth_code=\(AuthHTTP.percentEncode(authCode))"
 guard let url = URL(string: qStr) else { throw AuthError.invalidResponse("取 access_code 地址构造失败")}
-let (data, resp) = try await AuthHTTP.raw(url: url, headers: ["user-agent": Self.ua])
+let (data, _, _) = try await AuthHTTP.raw(url: url, headers: ["user-agent": Self.ua])
 guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
 throw AuthError.invalidResponse("取 access_code 返回无法解析")
 }
@@ -289,7 +289,7 @@ let auth = QishuiAuth()
 do {
 let qStr = "\(publicBase)/access/code/refresh/?\(auth.qishuiParams(deviceId: cred.deviceId))&access_code=\(AuthHTTP.percentEncode(cred.accessCode))"
 guard let url = URL(string: qStr) else { return false}
-let (data, _) = try await AuthHTTP.raw(url: url, headers: ["user-agent": ua])
+let (data, _, _) = try await AuthHTTP.raw(url: url, headers: ["user-agent": ua])
 guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false}
 try checkResponse(obj)
 let cd = jsonDict(obj["data"])

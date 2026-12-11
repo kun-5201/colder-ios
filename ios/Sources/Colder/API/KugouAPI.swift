@@ -264,7 +264,7 @@ final class KugouAPIService: PlatformService {
             "User-Agent": Self.gatewayUA,
         ]
         if let xRouter { headers["x-router"] = xRouter }
-        if let cookie = webCookieHeader(), !cookie.isEmpty { headers["Cookie"] = cookie }
+        if let cookie = webCookieHeader, !cookie.isEmpty { headers["Cookie"] = cookie }
         if method.uppercased() != "GET", body != nil, headers["Content-Type"] == nil {
             headers["Content-Type"] = "application/json"
         }
