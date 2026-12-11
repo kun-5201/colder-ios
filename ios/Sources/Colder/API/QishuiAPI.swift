@@ -24,7 +24,11 @@ import CryptoKit
 //   _timestamp/_nonce 重试一次，仍缺则报搜索暂不可用。
 // - 推荐：POST /feed/song-tab/（游客可用），body played_media/is_first_request/
 //   with_client_cache/is_did_first_request/count/feed_preference → items。
-// - 取链：无独立端点，先 POST /media/mget/ 取 track_entity，再 resolveAudio：
+// - 取链：recommend/search/playlistTracks 解析时把 track_entity 的
+//   player_info 按 sid 缓存进实例（会话内，url_player_info 是签名 URL 有
+//   时效）；streamURL 先查缓存走 resolveAudio，缓存失效/失败再回落
+//   POST /media/mget/ 取 track_entity（游客态 mget 的 track_entity 没有
+//   player_info，靠缓存才能播；登录态 mget 应有）。resolveAudio：
 //   player_info.full 再 preview；video_model 的 video_list 逐项（跳过加密项、
 //   空 main_url），档位映射 medium→standard、higher/highest→high、
 //   lossless→lossless、hi_res→hires；无 video_model 时取 url_player_info 再拉
@@ -63,6 +67,13 @@ final class QishuiAPIService: PlatformService {
     // MARK: 设备与会话
 
     private var clientTokenCache: String?
+
+    /// player_info 会话内缓存（sid → player_info）：推荐/搜索/歌单的原始
+    /// payload 里 track_entity 带 player_info，游客态重新拉 /media/mget/
+    /// 却没有，游客取链只能靠这里。url_player_info 是签名 URL 有时效，
+    /// 不落盘、不过期清理；失效时 streamURL 回落 mget，mget 拿到新的
+    /// player_info 会覆盖这里。
+    private var playerInfoCache: [String: [String: Any]] = [:]
 
     private func deviceId() -> String {
         ColderDevice.persistedID(key: "colder.qishui.deviceId") {
@@ -254,6 +265,12 @@ final class QishuiAPIService: PlatformService {
         guard cover.hasPrefix("https://"), URL(string: cover) != nil else { return nil }
         let id = cdStr(base, "id").isEmpty ? cdStr(track, "id") : cdStr(base, "id")
         guard !id.isEmpty else { return nil }
+        // 缓存 player_info 供 streamURL 取链（游客态 mget 没有 player_info）。
+        // 只在带 player_info 时覆盖；不带时保留旧缓存，不清掉还能播的。
+        if let player = (track["player_info"] as? [String: Any])
+            ?? (raw["player_info"] as? [String: Any]), !player.isEmpty {
+            playerInfoCache[id] = player
+        }
         return Track(
             sid: id, platform: .qishui,
             title: cdStr(base, "name"),
@@ -322,6 +339,11 @@ final class QishuiAPIService: PlatformService {
             guard let track = item["track_entity"] as? [String: Any] else {
                 throw colderError("汽水歌曲不可播")
             }
+            // mget 拿到 player_info 时刷新缓存（登录态回落取链后，
+            // 下次先走新缓存；游客态 mget 没有，不动旧缓存）。
+            if let player = track["player_info"] as? [String: Any], !player.isEmpty {
+                playerInfoCache[id] = player
+            }
             return track
         }
         throw colderError("汽水未找到该歌曲")
@@ -389,13 +411,37 @@ final class QishuiAPIService: PlatformService {
     }
 
     func streamURL(for track: Track) async throws -> StreamInfo {
-        let detail = try await songDetail(id: track.sid)
         let req: String
         switch track.quality?.lowercased() {
         case "flac", "lossless", "hires": req = "lossless"
         case "320k", "high": req = "high"
         default: req = "lossless" // 请求 lossless 即取最佳可用档（rank ≤ 请求档的最高档）
         }
+        // 先查 player_info 缓存（游客态只有这条路）；缓存里的签名 URL
+        // 失效或仅试听/全加密时回落 mget（登录态 mget 应有 player_info，
+        // 拿到新的会刷新缓存）。不删旧缓存：游客态 mget 给不出新的，
+        // 删了重试就再没机会；登录态回落成功时 songDetail 已覆盖。
+        if let cached = playerInfoCache[track.sid] {
+            do {
+                return try await resolveAudio(track: ["player_info": cached], requested: req)
+            } catch let cacheError {
+                do {
+                    let detail = try await songDetail(id: track.sid)
+                    return try await resolveAudio(track: detail, requested: req)
+                } catch {
+                    // 两路都失败：缓存是确定性结论（仅试听/全加密/地址
+                    // 不在白名单）时报缓存的错，保住「仅试听」语义；
+                    // 其余（签名 URL 失效等）报 mget 的错。
+                    let msg = cacheError.localizedDescription
+                    if msg.contains("仅提供试听") || msg.contains("只返回了加密")
+                        || msg.contains("不在白名单") {
+                        throw cacheError
+                    }
+                    throw error
+                }
+            }
+        }
+        let detail = try await songDetail(id: track.sid)
         return try await resolveAudio(track: detail, requested: req)
     }
 
