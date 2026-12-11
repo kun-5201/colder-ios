@@ -10,18 +10,24 @@ import SwiftUI
 enum AudioQuality: String, CaseIterable, Identifiable {
     case standard
     case high
+    case exhigh
     case lossless
     case hires
+    case master
+    case atmos
 
     var id: String { rawValue }
 
     /// 中文名（选择列表、菜单、当前档显示都用这个）。
     var displayName: String {
         switch self {
-        case .standard: return "标准"
-        case .high: return "高品质"
-        case .lossless: return "无损"
-        case .hires: return "高解析"
+        case .standard: return "标准 128K"
+        case .high: return "高品质 192K"
+        case .exhigh: return "极高 320K"
+        case .lossless: return "无损 FLAC"
+        case .hires: return "高解析 Hi-Res"
+        case .master: return "臻品母带"
+        case .atmos: return "全景声"
         }
     }
 
@@ -31,8 +37,11 @@ enum AudioQuality: String, CaseIterable, Identifiable {
         switch self {
         case .standard: return "省流量"
         case .high: return "均衡，默认档"
+        case .exhigh: return "极高品质"
         case .lossless: return "无损音质"
-        case .hires: return "最高规格"
+        case .hires: return "高解析无损"
+        case .master: return "母带级（网易 jymaster/QQ 臻品/酷狗蝰蛇，平台没有自动降档）"
+        case .atmos: return "全景声（QQ 杜比/空间音频，平台没有自动降档）"
         }
     }
 

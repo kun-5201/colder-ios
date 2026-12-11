@@ -125,7 +125,7 @@ struct SearchView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.secondary)
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                columns: [GridItem(.adaptive(minimum: 110), spacing: 10)],
                 spacing: 10
             ) {
                 ForEach(hotKeywords, id: \.self) { keyword in

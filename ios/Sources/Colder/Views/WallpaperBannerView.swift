@@ -372,7 +372,7 @@ private struct WallpaperListItem: Decodable {
 
     /// 列表里没有单独的标题字段，标题用标签拼。
     var title: String {
-        labelList.isEmpty ? "哲风壁纸" : labelList.joined(separator: " · ")
+        labelList.isEmpty ? "" : labelList.joined(separator: " · ")
     }
 }
 
@@ -504,6 +504,7 @@ struct LoopingVideoView: UIViewRepresentable {
 // 切歌时 state.wallpaperIndex +1（歌播完、或手动上一首/下一首），当前页的视频换成下一个。
 struct WallpaperBannerView: View {
     @EnvironmentObject private var state: ColderState
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var pageIndex = 0
     /// 播放失败的视频地址（退回封面图，不再重试建播放器）。
     @State private var failedVideoURLs: Set<URL> = []
@@ -527,7 +528,7 @@ struct WallpaperBannerView: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .frame(height: 190)
+        .frame(height: verticalSizeClass == .compact ? 150 : 190)
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .onAppear {
             pageIndex = platforms.firstIndex(of: state.currentPlatform) ?? 0

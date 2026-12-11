@@ -311,6 +311,8 @@ final class QQMusicAPIService: PlatformService {
         let start: Int
         if let q = track.quality?.lowercased() {
             switch q {
+            case "atmos": start = 1
+            case "master": start = 0
             case "hires": start = ladder.firstIndex(of: "hires") ?? 3
             case "flac": start = ladder.firstIndex(of: "flac") ?? 4
             case "320k": start = ladder.firstIndex(of: "320") ?? 5
@@ -366,8 +368,9 @@ final class QQMusicAPIService: PlatformService {
 
     private func qualityLabel(_ tier: String) -> String {
         switch tier {
-        case "master", "atmos51", "atmos20": return "flac"
-        case "hires": return "flac"
+        case "master": return "臻品母带"
+        case "atmos51", "atmos20": return "全景声"
+        case "hires": return "Hi-Res"
         case "flac": return "flac"
         case "320": return "320k"
         default: return "128k"

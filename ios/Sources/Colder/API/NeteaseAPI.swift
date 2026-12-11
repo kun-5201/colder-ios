@@ -362,15 +362,16 @@ final class NeteaseAPIService: PlatformService {
             AppLog.error("取链-网易", "歌曲 id 无效（非数字） sid长度=\(track.sid.count)")
             throw colderError("网易歌曲 id 无效")
         }
-        let ladder = ["hires", "lossless", "exhigh", "higher", "standard"]
+        let ladder = ["jymaster", "jyeffect", "hires", "lossless", "exhigh", "higher", "standard"]
         let startIdx: Int
         switch track.quality?.lowercased() {
-        case "hires": startIdx = 0
-        case "flac", "lossless": startIdx = 1
-        case "320k", "exhigh": startIdx = 2
-        case "192k", "higher": startIdx = 3
-        case "128k", "standard": startIdx = 4
-        default: startIdx = 0
+        case "jymaster", "master", "atmos": startIdx = 0
+        case "hires": startIdx = 2
+        case "flac", "lossless": startIdx = 3
+        case "320k", "exhigh": startIdx = 4
+        case "192k", "higher": startIdx = 5
+        case "128k", "standard": startIdx = 6
+        default: startIdx = 2
         }
         var lastError: Error?
         for i in startIdx..<ladder.count {

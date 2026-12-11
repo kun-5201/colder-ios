@@ -158,7 +158,7 @@ struct SplashView: View {
               let url = URL(string: s) else { return nil }
         let poster = UserDefaults.standard.string(forKey: Self.posterKey)
             .flatMap { URL(string: $0) }
-        return WallpaperVideo(url: url, posterURL: poster, title: "哲风壁纸",
+        return WallpaperVideo(url: url, posterURL: poster, title: "",
                               platform: .netease)
     }
 
@@ -173,7 +173,7 @@ struct SplashView: View {
         let candidates = urls.filter { $0 != last }
         guard let pick = candidates.randomElement(),
               let url = URL(string: pick) else { return nil }
-        return WallpaperVideo(url: url, posterURL: nil, title: "哲风壁纸",
+        return WallpaperVideo(url: url, posterURL: nil, title: "",
                               platform: .netease)
     }
 

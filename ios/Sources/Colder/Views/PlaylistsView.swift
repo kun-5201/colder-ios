@@ -393,7 +393,7 @@ struct PlaylistDetailView: View {
                             .padding(.horizontal, 20)
                             .padding(.top, 12)
                         LazyVGrid(
-                            columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                            columns: [GridItem(.adaptive(minimum: 110), spacing: 14)],
                             spacing: 20
                         ) {
                             ForEach(tracks) { track in

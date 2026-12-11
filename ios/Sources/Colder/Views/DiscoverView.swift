@@ -60,7 +60,7 @@ struct DiscoverView: View {
                     } else {
                         // 卡片网格：前 9 张，每行 3 张，留间距
                         LazyVGrid(
-                            columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                            columns: [GridItem(.adaptive(minimum: 110), spacing: 14)],
                             spacing: 20
                         ) {
                             ForEach(Array(tracks.prefix(9))) { track in
@@ -82,7 +82,7 @@ struct DiscoverView: View {
                             // 全部推荐也全卡片（用户 2026-12-12 定）：和新歌推荐
                             // 一样的 3 个一排卡片网格，不留列表行。
                             LazyVGrid(
-                                columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                                columns: [GridItem(.adaptive(minimum: 110), spacing: 14)],
                                 spacing: 20
                             ) {
                                 ForEach(Array(tracks.dropFirst(9))) { track in
@@ -155,7 +155,7 @@ struct DiscoverView: View {
                     .foregroundStyle(.secondary)
             }
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                columns: [GridItem(.adaptive(minimum: 110), spacing: 14)],
                 spacing: 20
             ) {
                 ForEach(0..<9, id: \.self) { _ in

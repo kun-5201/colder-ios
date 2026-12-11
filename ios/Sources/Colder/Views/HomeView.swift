@@ -97,7 +97,7 @@ struct HomeView: View {
                         .buttonStyle(.plain)
                     } else {
                         LazyVGrid(
-                            columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                            columns: [GridItem(.adaptive(minimum: 110), spacing: 14)],
                             spacing: 20
                         ) {
                             ForEach(visibleTracks) { track in
@@ -150,7 +150,7 @@ struct HomeView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                columns: [GridItem(.adaptive(minimum: 110), spacing: 14)],
                 spacing: 20
             ) {
                 ForEach(0..<9, id: \.self) { _ in

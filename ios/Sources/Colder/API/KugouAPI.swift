@@ -579,7 +579,8 @@ final class KugouAPIService: PlatformService {
         switch (q ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
         case "128", "128k", "standard": return ["128"]
         case "320", "320k", "higher", "exhigh": return ["320", "128"]
-        case "flac", "lossless", "master": return ["flac", "320", "128"]
+        case "master", "atmos": return ["high", "flac", "320", "128"]
+        case "flac", "lossless": return ["flac", "320", "128"]
         case "high", "hires": return ["high", "flac", "320", "128"]
         default: return ["flac", "320", "128"]
         }

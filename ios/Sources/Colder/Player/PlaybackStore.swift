@@ -451,13 +451,18 @@ final class PlaybackStore: ObservableObject {
         let selected = AudioQuality.current
         switch (track.platform, selected) {
         case (.netease, .standard): t.quality = "standard"
-        case (.netease, .high): t.quality = "exhigh"
+        case (.netease, .high): t.quality = "higher"
+        case (.netease, .exhigh): t.quality = "exhigh"
         case (.netease, .lossless): t.quality = "lossless"
         case (.netease, .hires): t.quality = "hires"
+        case (.netease, .master), (.netease, .atmos): t.quality = "jymaster"
         case (_, .standard): t.quality = "128k"
-        case (_, .high): t.quality = "320k"
+        case (_, .high): t.quality = "192k"
+        case (_, .exhigh): t.quality = "320k"
         case (_, .lossless): t.quality = "flac"
         case (_, .hires): t.quality = track.platform == .lx ? "flac24bit" : "hires"
+        case (_, .master): t.quality = "master"
+        case (_, .atmos): t.quality = "atmos"
         }
         return t
     }
