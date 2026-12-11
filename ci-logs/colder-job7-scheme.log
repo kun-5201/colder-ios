@@ -1,0 +1,705 @@
+﻿2026-12-11T03:50:05.8055630Z Current runner version: '2.338.2'
+2026-12-11T03:50:05.8084210Z ##[group]Runner Image Provisioner
+2026-12-11T03:50:05.8085280Z Hosted Compute Agent
+2026-12-11T03:50:05.8086040Z Version: 20261207.648
+2026-12-11T03:50:05.8086850Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-11T03:50:05.8087830Z Build Date: 2026-12-07T12:11:09Z
+2026-12-11T03:50:05.8088730Z Worker ID: {3e4c224f-a250-4a5f-83a8-84592d505a75}
+2026-12-11T03:50:05.8089680Z Region: westus
+2026-12-11T03:50:05.8090370Z Cloud: MacCloud
+2026-12-11T03:50:05.8091070Z ##[endgroup]
+2026-12-11T03:50:05.8093180Z ##[group]Operating System
+2026-12-11T03:50:05.8093970Z macOS
+2026-12-11T03:50:05.8094610Z 26.7.3
+2026-12-11T03:50:05.8095240Z 25G342
+2026-12-11T03:50:05.8095890Z ##[endgroup]
+2026-12-11T03:50:05.8096580Z ##[group]Runner Image
+2026-12-11T03:50:05.8097320Z Image: macos-26
+2026-12-11T03:50:05.8098020Z Version: 20261208.0923.1
+2026-12-11T03:50:05.8099720Z Included Software: https://github.com/actions/runner-images/blob/macos-26/20261208.0923/images/macos/macos-26-Readme.md
+2026-12-11T03:50:05.8102010Z Image Release: https://github.com/actions/runner-images/releases/tag/macos-26%2F20261208.0923
+2026-12-11T03:50:05.8103460Z ##[endgroup]
+2026-12-11T03:50:05.8105010Z ##[group]GITHUB_TOKEN Permissions
+2026-12-11T03:50:05.8107220Z Contents: read
+2026-12-11T03:50:05.8107950Z Metadata: read
+2026-12-11T03:50:05.8108660Z ##[endgroup]
+2026-12-11T03:50:05.8111750Z Secret source: Actions
+2026-12-11T03:50:05.8112930Z Cache mode: write
+2026-12-11T03:50:05.8113820Z Prepare workflow directory
+2026-12-11T03:50:05.8572470Z Prepare all required actions
+2026-12-11T03:50:05.8666250Z Getting action download info
+2026-12-11T03:50:06.4139740Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-11T03:50:06.7211920Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-11T03:50:07.0999700Z Complete job name: ipa
+2026-12-11T03:50:07.2167610Z ##[group]Run actions/checkout@v4
+2026-12-11T03:50:07.2169310Z with:
+2026-12-11T03:50:07.2170130Z   repository: kun-5201/colder-ios
+2026-12-11T03:50:07.2177550Z   token: ***
+2026-12-11T03:50:07.2178340Z   ssh-strict: true
+2026-12-11T03:50:07.2179130Z   ssh-user: git
+2026-12-11T03:50:07.2179940Z   persist-credentials: true
+2026-12-11T03:50:07.2180810Z   clean: true
+2026-12-11T03:50:07.2181610Z   sparse-checkout-cone-mode: true
+2026-12-11T03:50:07.2182560Z   fetch-depth: 1
+2026-12-11T03:50:07.2183340Z   fetch-tags: false
+2026-12-11T03:50:07.2184160Z   show-progress: true
+2026-12-11T03:50:07.2184980Z   lfs: false
+2026-12-11T03:50:07.2185740Z   submodules: false
+2026-12-11T03:50:07.2186560Z   set-safe-directory: true
+2026-12-11T03:50:07.2187490Z   allow-unsafe-pr-checkout: false
+2026-12-11T03:50:07.2188890Z ##[endgroup]
+2026-12-11T03:50:07.5351840Z Syncing repository: kun-5201/colder-ios
+2026-12-11T03:50:07.5355000Z ##[group]Getting Git version info
+2026-12-11T03:50:07.5357660Z Working directory is '/Users/runner/work/colder-ios/colder-ios'
+2026-12-11T03:50:07.5359920Z [command]/usr/local/bin/git version
+2026-12-11T03:50:07.5684940Z git version 2.55.0
+2026-12-11T03:50:07.5710570Z ##[endgroup]
+2026-12-11T03:50:07.5724780Z Copying '/Users/runner/.gitconfig' to '/Users/runner/work/_temp/55bcc9bf-490b-4161-9cb2-c1ac454833a5/.gitconfig'
+2026-12-11T03:50:07.5741410Z Temporarily overriding HOME='/Users/runner/work/_temp/55bcc9bf-490b-4161-9cb2-c1ac454833a5' before making global git config changes
+2026-12-11T03:50:07.5744250Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-11T03:50:07.5747030Z [command]/usr/local/bin/git config --global --add safe.directory /Users/runner/work/colder-ios/colder-ios
+2026-12-11T03:50:07.5884890Z Deleting the contents of '/Users/runner/work/colder-ios/colder-ios'
+2026-12-11T03:50:07.5890720Z ##[group]Initializing the repository
+2026-12-11T03:50:07.5896910Z [command]/usr/local/bin/git init /Users/runner/work/colder-ios/colder-ios
+2026-12-11T03:50:07.6242320Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T03:50:07.6245810Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T03:50:07.6247640Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T03:50:07.6249180Z hint: call:
+2026-12-11T03:50:07.6249970Z hint:
+2026-12-11T03:50:07.6250990Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T03:50:07.6252270Z hint:
+2026-12-11T03:50:07.6253470Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T03:50:07.6255290Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T03:50:07.6256710Z hint:
+2026-12-11T03:50:07.6257540Z hint: 	git branch -m <name>
+2026-12-11T03:50:07.6258480Z hint:
+2026-12-11T03:50:07.6259670Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T03:50:07.6261670Z Initialized empty Git repository in /Users/runner/work/colder-ios/colder-ios/.git/
+2026-12-11T03:50:07.6265020Z [command]/usr/local/bin/git remote add origin https://github.com/kun-5201/colder-ios
+2026-12-11T03:50:07.6391570Z ##[endgroup]
+2026-12-11T03:50:07.6393150Z ##[group]Disabling automatic garbage collection
+2026-12-11T03:50:07.6395630Z [command]/usr/local/bin/git config --local gc.auto 0
+2026-12-11T03:50:07.6510320Z ##[endgroup]
+2026-12-11T03:50:07.6511740Z ##[group]Setting up auth
+2026-12-11T03:50:07.6519370Z [command]/usr/local/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-11T03:50:07.6627210Z [command]/usr/local/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-11T03:50:07.8061970Z [command]/usr/local/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-11T03:50:07.8168620Z [command]/usr/local/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-11T03:50:08.0211060Z [command]/usr/local/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-11T03:50:08.0270160Z [command]/usr/local/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-11T03:50:08.1458180Z [command]/usr/local/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-11T03:50:08.1579730Z ##[endgroup]
+2026-12-11T03:50:08.1581220Z ##[group]Fetching the repository
+2026-12-11T03:50:08.1590150Z [command]/usr/local/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +d5b9105ce6cc75a5d01a4e64e81297f308db51c9:refs/remotes/origin/main
+2026-12-11T03:50:08.7752210Z From https://github.com/kun-5201/colder-ios
+2026-12-11T03:50:08.7755870Z  * [new ref]         d5b9105ce6cc75a5d01a4e64e81297f308db51c9 -> origin/main
+2026-12-11T03:50:08.7760920Z ##[endgroup]
+2026-12-11T03:50:08.7762650Z ##[group]Determining the checkout info
+2026-12-11T03:50:08.7764600Z ##[endgroup]
+2026-12-11T03:50:08.7769060Z [command]/usr/local/bin/git sparse-checkout disable
+2026-12-11T03:50:08.7898130Z [command]/usr/local/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-11T03:50:08.8007500Z ##[group]Checking out the ref
+2026-12-11T03:50:08.8012820Z [command]/usr/local/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-12-11T03:50:08.8416900Z Switched to a new branch 'main'
+2026-12-11T03:50:08.8426410Z branch 'main' set up to track 'origin/main'.
+2026-12-11T03:50:08.8435640Z ##[endgroup]
+2026-12-11T03:50:08.8581250Z [command]/usr/local/bin/git log -1 --format=%H
+2026-12-11T03:50:08.8697530Z d5b9105ce6cc75a5d01a4e64e81297f308db51c9
+2026-12-11T03:50:08.9091120Z ##[group]Run brew install xcodegen
+2026-12-11T03:50:08.9093490Z [36;1mbrew install xcodegen[0m
+2026-12-11T03:50:08.9095540Z [36;1mcd ios[0m
+2026-12-11T03:50:08.9097840Z [36;1mxcodegen generate[0m
+2026-12-11T03:50:08.9173320Z shell: /bin/bash -e {0}
+2026-12-11T03:50:08.9175260Z ##[endgroup]
+2026-12-11T03:50:12.8503990Z ##[warning]You are using macOS on Intel x86_64.
+We do not provide support for this platform (as-of September 2026, announced August 2025).
+
+Apple have dropped Intel x86_64 support in macOS Golden Gate (27).
+GitHub Actions are dropping macOS Intel x86_64 runners in 2027.
+Homebrew is a non-profit project run entirely by volunteers, not employees.
+If the biggest companies in the world cannot support macOS Intel x86_64
+any longer, sadly neither can we.
+
+Homebrew no longer builds bottles for this configuration.
+Existing bottles may still work, but updated formulae may build from source.
+2026-12-11T03:50:12.9072830Z 
+2026-12-11T03:50:14.8080980Z [34m==>[0m [1mDownloading https://raw.githubusercontent.com/Homebrew/homebrew-core/78be471e76fd08fda249cd6d800d265d04eb631e/Formula/x/xcodegen.rb[0m
+2026-12-11T03:50:14.8148960Z Already downloaded: /Users/runner/Library/Caches/Homebrew/downloads/007544a8be3771ecef26f8ba886577dab279d769342e6d47178240914688a402--xcodegen.rb
+2026-12-11T03:50:15.1393890Z [32m==>[0m [1mFetching downloads for: [32mxcodegen[39m[0m
+2026-12-11T03:50:15.1395130Z ✔︎ API Source xcodegen.rb
+2026-12-11T03:50:15.4622530Z ✔︎ Formula xcodegen (2.49.0)
+2026-12-11T03:50:21.8288600Z [34m==>[0m [1mswift package resolve --disable-sandbox[0m
+2026-12-11T03:51:34.4153290Z [34m==>[0m [1mswift build --disable-sandbox --configuration release --jobs 4[0m
+2026-12-11T03:55:41.8158540Z 🍺  /usr/local/Cellar/xcodegen/2.49.0: 38 files, 10MB, built in 5 minutes
+2026-12-11T03:55:41.8172120Z 
+2026-12-11T03:55:41.8175420Z This is a Tier 3 configuration:
+2026-12-11T03:55:41.8177530Z   [4mhttps://docs.brew.sh/Support-Tiers#tier-3[24m
+2026-12-11T03:55:41.8179970Z Please do not file Homebrew issues for problems specific to Tier 3.
+2026-12-11T03:55:41.8181770Z Ask the community on Homebrew Discussions:
+2026-12-11T03:55:41.8183140Z   [4mhttps://github.com/orgs/Homebrew/discussions[24m
+2026-12-11T03:55:41.8610050Z ⚙️  Generating plists...
+2026-12-11T03:55:41.8621510Z ⚙️  Generating project...
+2026-12-11T03:55:41.8830740Z ⚙️  Writing project...
+2026-12-11T03:55:41.8943160Z Created project at /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:55:41.9096610Z ##[group]Run echo "--- resolved build settings (Release) ---"
+2026-12-11T03:55:41.9097740Z [36;1mecho "--- resolved build settings (Release) ---"[0m
+2026-12-11T03:55:41.9102280Z [36;1mxcodebuild -showBuildSettings -project ios/Colder.xcodeproj -scheme Colder -configuration Release -destination 'generic/platform=iOS' | grep -E "PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST_FILE|GENERATE_INFOPLIST_FILE|PRODUCT_NAME|TARGETED_DEVICE_FAMILY|SDKROOT|SUPPORTED_PLATFORMS|CODE_SIGNING_ALLOWED|DEVELOPMENT_TEAM|FULL_PRODUCT_NAME|WRAPPER_NAME|EXECUTABLE_NAME" || true[0m
+2026-12-11T03:55:41.9105740Z [36;1mecho "--- generated Info.plist ---"[0m
+2026-12-11T03:55:41.9107060Z [36;1mcat ios/Sources/Colder/Info.plist || echo "NO GENERATED PLIST"[0m
+2026-12-11T03:55:41.9107960Z [36;1mecho "--- scheme files on disk ---"[0m
+2026-12-11T03:55:41.9109650Z [36;1mfind ios/Colder.xcodeproj -name "*.xcscheme" || true[0m
+2026-12-11T03:55:41.9110920Z [36;1mls ios/Colder.xcodeproj/xcshareddata/xcschemes/ || echo "no xcshareddata/xcschemes"[0m
+2026-12-11T03:55:41.9112360Z [36;1mecho "--- scheme ArchiveAction ---"[0m
+2026-12-11T03:55:41.9114040Z [36;1mgrep -B2 -A8 "ArchiveAction" ios/Colder.xcodeproj/xcshareddata/xcschemes/Colder.xcscheme || echo "NO SCHEME FILE"[0m
+2026-12-11T03:55:41.9203230Z shell: /bin/bash -e {0}
+2026-12-11T03:55:41.9204090Z ##[endgroup]
+2026-12-11T03:55:41.9446470Z --- resolved build settings (Release) ---
+2026-12-11T03:56:03.8653640Z     AD_HOC_CODE_SIGNING_ALLOWED = NO
+2026-12-11T03:56:03.8705310Z     CODE_SIGNING_ALLOWED = NO
+2026-12-11T03:56:03.8711080Z     DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO
+2026-12-11T03:56:03.8720430Z     DONT_GENERATE_INFOPLIST_FILE = NO
+2026-12-11T03:56:03.8723320Z     EXECUTABLE_NAME = colder
+2026-12-11T03:56:03.8725660Z     FULL_PRODUCT_NAME = colder.app
+2026-12-11T03:56:03.8727440Z     GENERATE_INFOPLIST_FILE = NO
+2026-12-11T03:56:03.8729230Z     INFOPLIST_FILE = Sources/Colder/Info.plist
+2026-12-11T03:56:03.8731530Z     PRODUCT_BUNDLE_IDENTIFIER = com.kun5201.colder
+2026-12-11T03:56:03.8733340Z     PRODUCT_NAME = colder
+2026-12-11T03:56:03.8736050Z     SDKROOT = /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk
+2026-12-11T03:56:03.8738740Z     SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+2026-12-11T03:56:03.8744140Z     TARGETED_DEVICE_FAMILY = 1,2
+2026-12-11T03:56:03.8746250Z     WRAPPER_NAME = colder.app
+2026-12-11T03:56:03.8748050Z --- generated Info.plist ---
+2026-12-11T03:56:03.9485360Z <?xml version="1.0" encoding="UTF-8"?>
+2026-12-11T03:56:03.9487150Z <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+2026-12-11T03:56:03.9488600Z <plist version="1.0">
+2026-12-11T03:56:03.9489200Z <dict>
+2026-12-11T03:56:03.9490520Z 	<key>CFBundleDevelopmentRegion</key>
+2026-12-11T03:56:03.9491410Z 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+2026-12-11T03:56:03.9492690Z 	<key>CFBundleDisplayName</key>
+2026-12-11T03:56:03.9493960Z 	<string>colder</string>
+2026-12-11T03:56:03.9494570Z 	<key>CFBundleExecutable</key>
+2026-12-11T03:56:03.9495300Z 	<string>$(EXECUTABLE_NAME)</string>
+2026-12-11T03:56:03.9496130Z 	<key>CFBundleIdentifier</key>
+2026-12-11T03:56:03.9497010Z 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+2026-12-11T03:56:03.9497820Z 	<key>CFBundleInfoDictionaryVersion</key>
+2026-12-11T03:56:03.9499150Z 	<string>6.0</string>
+2026-12-11T03:56:03.9500160Z 	<key>CFBundleName</key>
+2026-12-11T03:56:03.9501100Z 	<string>$(PRODUCT_NAME)</string>
+2026-12-11T03:56:03.9502430Z 	<key>CFBundlePackageType</key>
+2026-12-11T03:56:03.9503730Z 	<string>APPL</string>
+2026-12-11T03:56:03.9504920Z 	<key>CFBundleShortVersionString</key>
+2026-12-11T03:56:03.9505800Z 	<string>$(MARKETING_VERSION)</string>
+2026-12-11T03:56:03.9507650Z 	<key>CFBundleVersion</key>
+2026-12-11T03:56:03.9508730Z 	<string>$(CURRENT_PROJECT_VERSION)</string>
+2026-12-11T03:56:03.9510010Z 	<key>ITSAppUsesNonExemptEncryption</key>
+2026-12-11T03:56:03.9511110Z 	<false/>
+2026-12-11T03:56:03.9513670Z 	<key>UIApplicationSceneManifest</key>
+2026-12-11T03:56:03.9514610Z 	<dict>
+2026-12-11T03:56:03.9515720Z 		<key>UIApplicationSupportsMultipleScenes</key>
+2026-12-11T03:56:03.9516520Z 		<false/>
+2026-12-11T03:56:03.9516930Z 	</dict>
+2026-12-11T03:56:03.9517780Z 	<key>UIBackgroundModes</key>
+2026-12-11T03:56:03.9518770Z 	<array>
+2026-12-11T03:56:03.9519330Z 		<string>audio</string>
+2026-12-11T03:56:03.9519970Z 	</array>
+2026-12-11T03:56:03.9520570Z 	<key>UILaunchStoryboardName</key>
+2026-12-11T03:56:03.9521200Z 	<string></string>
+2026-12-11T03:56:03.9521910Z 	<key>UIRequiredDeviceCapabilities</key>
+2026-12-11T03:56:03.9522690Z 	<array>
+2026-12-11T03:56:03.9524000Z 		<string>armv7</string>
+2026-12-11T03:56:03.9524590Z 	</array>
+2026-12-11T03:56:03.9525090Z 	<key>UISupportedInterfaceOrientations</key>
+2026-12-11T03:56:03.9525780Z 	<array>
+2026-12-11T03:56:03.9526730Z 		<string>UIInterfaceOrientationPortrait</string>
+2026-12-11T03:56:03.9528880Z 	</array>
+2026-12-11T03:56:03.9529390Z </dict>
+2026-12-11T03:56:03.9530280Z </plist>
+2026-12-11T03:56:03.9531150Z --- scheme files on disk ---
+2026-12-11T03:56:03.9693570Z ios/Colder.xcodeproj/xcshareddata/xcschemes/Colder.xcscheme
+2026-12-11T03:56:03.9760160Z Colder.xcscheme
+2026-12-11T03:56:03.9777830Z --- scheme ArchiveAction ---
+2026-12-11T03:56:03.9848580Z       buildConfiguration = "Debug">
+2026-12-11T03:56:03.9862760Z    </AnalyzeAction>
+2026-12-11T03:56:03.9867010Z    <ArchiveAction
+2026-12-11T03:56:03.9869280Z       buildConfiguration = "Release"
+2026-12-11T03:56:03.9875670Z       revealArchiveInOrganizer = "YES">
+2026-12-11T03:56:03.9879120Z    </ArchiveAction>
+2026-12-11T03:56:03.9881250Z </Scheme>
+2026-12-11T03:56:04.0092670Z ##[group]Run mkdir -p .build
+2026-12-11T03:56:04.0093840Z [36;1mmkdir -p .build[0m
+2026-12-11T03:56:04.0094550Z [36;1mxcodebuild archive \[0m
+2026-12-11T03:56:04.0095190Z [36;1m  -project ios/Colder.xcodeproj \[0m
+2026-12-11T03:56:04.0095930Z [36;1m  -scheme Colder \[0m
+2026-12-11T03:56:04.0096520Z [36;1m  -configuration Release \[0m
+2026-12-11T03:56:04.0097220Z [36;1m  -destination 'generic/platform=iOS' \[0m
+2026-12-11T03:56:04.0098170Z [36;1m  -archivePath .build/Colder.xcarchive \[0m
+2026-12-11T03:56:04.0099100Z [36;1m  CODE_SIGNING_ALLOWED=NO \[0m
+2026-12-11T03:56:04.0099870Z [36;1m  CODE_SIGNING_REQUIRED=NO \[0m
+2026-12-11T03:56:04.0100610Z [36;1m  CODE_SIGN_IDENTITY="" \[0m
+2026-12-11T03:56:04.0101500Z [36;1m  CODE_SIGN_ENTITLEMENTS="" || {[0m
+2026-12-11T03:56:04.0102310Z [36;1m  echo "=== ARCHIVE FAILED: built app Info.plist ==="[0m
+2026-12-11T03:56:04.0104990Z [36;1m  APP="$(find $HOME/Library/Developer/Xcode/DerivedData/Colder-*/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications -maxdepth 1 -name '*.app' -print -quit)"[0m
+2026-12-11T03:56:04.0107550Z [36;1m  echo "app: $APP"[0m
+2026-12-11T03:56:04.0108870Z [36;1m  /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist" || echo "CFBundleIdentifier READ FAILED"[0m
+2026-12-11T03:56:04.0110410Z [36;1m  /usr/libexec/PlistBuddy -c "Print" "$APP/Info.plist"[0m
+2026-12-11T03:56:04.0111210Z [36;1m  exit 1[0m
+2026-12-11T03:56:04.0111670Z [36;1m}[0m
+2026-12-11T03:56:04.0497540Z shell: /bin/bash -e {0}
+2026-12-11T03:56:04.0498140Z ##[endgroup]
+2026-12-11T03:56:06.5065860Z Command line invocation:
+2026-12-11T03:56:06.5084000Z     /Applications/Xcode_26.6.app/Contents/Developer/usr/bin/xcodebuild archive -project ios/Colder.xcodeproj -scheme Colder -configuration Release -destination generic/platform=iOS -archivePath .build/Colder.xcarchive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= CODE_SIGN_ENTITLEMENTS=
+2026-12-11T03:56:06.5095250Z 
+2026-12-11T03:56:06.5152440Z Build settings from command line:
+2026-12-11T03:56:06.5163680Z     CODE_SIGN_ENTITLEMENTS = 
+2026-12-11T03:56:06.5167240Z     CODE_SIGN_IDENTITY = 
+2026-12-11T03:56:06.5170210Z     CODE_SIGNING_ALLOWED = NO
+2026-12-11T03:56:06.5173700Z     CODE_SIGNING_REQUIRED = NO
+2026-12-11T03:56:06.5176810Z 
+2026-12-11T03:56:09.2955620Z note: Using codesigning identity override: 
+2026-12-11T03:56:10.6042770Z ComputePackagePrebuildTargetDependencyGraph
+2026-12-11T03:56:10.7581870Z 
+2026-12-11T03:56:10.8107990Z Prepare packages
+2026-12-11T03:56:10.8150660Z 
+2026-12-11T03:56:10.8154440Z CreateBuildRequest
+2026-12-11T03:56:10.8156250Z 
+2026-12-11T03:56:10.8158100Z SendProjectDescription
+2026-12-11T03:56:10.8160660Z 
+2026-12-11T03:56:10.8162110Z CreateBuildOperation
+2026-12-11T03:56:10.8164200Z 
+2026-12-11T03:56:10.8165620Z ComputeTargetDependencyGraph
+2026-12-11T03:56:10.8343840Z note: Building targets in dependency order
+2026-12-11T03:56:10.8362240Z note: Target dependency graph (1 target)
+2026-12-11T03:56:10.8364060Z     Target 'Colder' in project 'Colder' (no dependencies)
+2026-12-11T03:56:10.8365470Z 
+2026-12-11T03:56:10.8366530Z GatherProvisioningInputs
+2026-12-11T03:56:10.8367680Z 
+2026-12-11T03:56:10.9333420Z CreateBuildDescription
+2026-12-11T03:56:11.2656390Z 
+2026-12-11T03:56:11.2837260Z ExecuteExternalTool /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc --version
+2026-12-11T03:56:11.8197460Z 
+2026-12-11T03:56:11.8227680Z ExecuteExternalTool /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -v -E -dM -isysroot /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk -x c -c /dev/null
+2026-12-11T03:56:11.8230450Z 
+2026-12-11T03:56:12.3680080Z ExecuteExternalTool /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld -version_details
+2026-12-11T03:56:12.3819560Z 
+2026-12-11T03:56:12.3998140Z Build description signature: 99f0604c97fef3f071c5fb916c09815f
+2026-12-11T03:56:12.4004410Z Build description path: /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/XCBuildData/99f0604c97fef3f071c5fb916c09815f.xcbuilddata
+2026-12-11T03:56:12.5791150Z CreateBuildDirectory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation
+2026-12-11T03:56:12.5794050Z     cd /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:56:12.5797380Z     builtin-create-build-directory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation
+2026-12-11T03:56:12.5825260Z 
+2026-12-11T03:56:12.5829890Z ClangStatCache /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk /Users/runner/Library/Developer/Xcode/DerivedData/SDKStatCaches.noindex/iphoneos26.5-23F81a-688ef53f1462e2c8f657fdc38a81448fee66e23052a0157c865c76b268046726.sdkstatcache
+2026-12-11T03:56:12.5835200Z     cd /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:56:12.5840500Z     /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk -o /Users/runner/Library/Developer/Xcode/DerivedData/SDKStatCaches.noindex/iphoneos26.5-23F81a-688ef53f1462e2c8f657fdc38a81448fee66e23052a0157c865c76b268046726.sdkstatcache
+2026-12-11T03:56:14.4692980Z 
+2026-12-11T03:56:14.4695630Z CreateBuildDirectory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath
+2026-12-11T03:56:14.4698800Z     cd /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:56:14.4701120Z     builtin-create-build-directory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath
+2026-12-11T03:56:14.4703080Z 
+2026-12-11T03:56:14.4704560Z CreateBuildDirectory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath
+2026-12-11T03:56:14.4706700Z     cd /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:56:14.4708880Z     builtin-create-build-directory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath
+2026-12-11T03:56:14.4710710Z 
+2026-12-11T03:56:14.4712650Z CreateBuildDirectory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/SwiftExplicitPrecompiledModules
+2026-12-11T03:56:14.4715170Z     cd /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:56:14.4717780Z     builtin-create-build-directory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/SwiftExplicitPrecompiledModules
+2026-12-11T03:56:14.4720110Z 
+2026-12-11T03:56:14.4722730Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder-5f57ec2f5a4ccc82bcfa49e2871826c4-VFS-iphoneos/all-product-headers.yaml
+2026-12-11T03:56:14.4726890Z     cd /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:56:14.4730710Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder-5f57ec2f5a4ccc82bcfa49e2871826c4-VFS-iphoneos/all-product-headers.yaml
+2026-12-11T03:56:14.4733610Z 
+2026-12-11T03:56:14.4735460Z CreateBuildDirectory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/ExplicitPrecompiledModules
+2026-12-11T03:56:14.4738260Z     cd /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:56:14.4741010Z     builtin-create-build-directory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/ExplicitPrecompiledModules
+2026-12-11T03:56:14.4743210Z 
+2026-12-11T03:56:14.4745140Z CreateBuildDirectory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/EagerLinkingTBDs/Release-iphoneos
+2026-12-11T03:56:14.4747660Z     cd /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:56:14.4750260Z     builtin-create-build-directory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/EagerLinkingTBDs/Release-iphoneos
+2026-12-11T03:56:14.4752540Z 
+2026-12-11T03:56:14.4754220Z CreateBuildDirectory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos
+2026-12-11T03:56:14.4756490Z     cd /Users/runner/work/colder-ios/colder-ios/ios/Colder.xcodeproj
+2026-12-11T03:56:14.4758840Z     builtin-create-build-directory /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos
+2026-12-11T03:56:14.4760870Z 
+2026-12-11T03:56:14.4763330Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder.hmap (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4766280Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4768800Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder.hmap
+2026-12-11T03:56:14.4771050Z 
+2026-12-11T03:56:14.4773820Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder.DependencyStaticMetadataFileList (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4777070Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4780020Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder.DependencyStaticMetadataFileList
+2026-12-11T03:56:14.4782590Z 
+2026-12-11T03:56:14.4785290Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder.DependencyMetadataFileList (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4789410Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4792760Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder.DependencyMetadataFileList
+2026-12-11T03:56:14.4795250Z 
+2026-12-11T03:56:14.4797880Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-project-headers.hmap (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4801010Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4803680Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-project-headers.hmap
+2026-12-11T03:56:14.4806100Z 
+2026-12-11T03:56:14.4808790Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-own-target-headers.hmap (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4811950Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4814640Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-own-target-headers.hmap
+2026-12-11T03:56:14.4817120Z 
+2026-12-11T03:56:14.4819770Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-generated-files.hmap (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4822900Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4825560Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-generated-files.hmap
+2026-12-11T03:56:14.4827990Z 
+2026-12-11T03:56:14.4830630Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-all-target-headers.hmap (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4833800Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4836460Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-all-target-headers.hmap
+2026-12-11T03:56:14.4838900Z 
+2026-12-11T03:56:14.4841710Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-all-non-framework-target-headers.hmap (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4844990Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4847800Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-all-non-framework-target-headers.hmap
+2026-12-11T03:56:14.4850380Z 
+2026-12-11T03:56:14.4853830Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.SwiftFileList (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4858370Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4861130Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.SwiftFileList
+2026-12-11T03:56:14.4863700Z 
+2026-12-11T03:56:14.4866570Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.SwiftConstValuesFileList (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4869960Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4872830Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.SwiftConstValuesFileList
+2026-12-11T03:56:14.4875480Z 
+2026-12-11T03:56:14.4878220Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.LinkFileList (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4881440Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4884230Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.LinkFileList
+2026-12-11T03:56:14.4886840Z 
+2026-12-11T03:56:14.4889730Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/Colder_const_extract_protocols.json (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4893120Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4896000Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/Colder_const_extract_protocols.json
+2026-12-11T03:56:14.4898680Z 
+2026-12-11T03:56:14.4901550Z WriteAuxiliaryFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/Colder-OutputFileMap.json (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4905470Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4908290Z     write-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/Colder-OutputFileMap.json
+2026-12-11T03:56:14.4910950Z 
+2026-12-11T03:56:14.4913980Z SymLink /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/colder.app ../../InstallationBuildProductsLocation/Applications/colder.app (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4917190Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4920250Z     /bin/ln -sfh ../../InstallationBuildProductsLocation/Applications/colder.app /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/colder.app
+2026-12-11T03:56:14.4922770Z 
+2026-12-11T03:56:14.4924920Z MkDir /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4927550Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4929820Z     /bin/mkdir -p /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app
+2026-12-11T03:56:14.4931900Z 
+2026-12-11T03:56:14.4934810Z CpResource /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/Resources /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Resources (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4938190Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4941870Z     builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Resources /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app
+2026-12-11T03:56:14.4945330Z 
+2026-12-11T03:56:14.4948350Z ProcessInfoPlistFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/Info.plist /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Info.plist (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4951860Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.4958370Z     builtin-infoPlistUtility /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Info.plist -producttype com.apple.product-type.application -genpkginfo /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/PkgInfo -expandbuildsettings -format binary -platform iphoneos -requiredArchitecture arm64 -o /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/Info.plist
+2026-12-11T03:56:14.4964650Z 
+2026-12-11T03:56:14.4965480Z SwiftDriver Colder normal arm64 com.apple.xcode.tools.swift.compiler (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:14.4966740Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:14.5024100Z     builtin-SwiftDriver -- /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name colder -O -whole-module-optimization @/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.SwiftFileList -enable-bare-slash-regex -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk -target arm64-apple-ios16.0 -g -module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -swift-version 5 -I /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos -F /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos -c -num-threads 4 -Xcc -ivfsstatcache -Xcc /Users/runner/Library/Developer/Xcode/DerivedData/SDKStatCaches.noindex/iphoneos26.5-23F81a-688ef53f1462e2c8f657fdc38a81448fee66e23052a0157c865c76b268046726.sdkstatcache -output-file-map /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/Colder-OutputFileMap.json -use-frontend-parseable-output -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex -sdk-module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex -serialize-diagnostics -emit-dependencies -emit-module -emit-module-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.swiftmodule -validate-clang-modules-once -clang-build-session-file /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/swift-overrides.hmap -emit-const-values -Xfrontend -const-gather-protocols-file -Xfrontend /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/Colder_const_extract_protocols.json -Xcc -iquote -Xcc /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-generated-files.hmap -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-own-target-headers.hmap -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-all-target-headers.hmap -Xcc -iquote -Xcc /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-project-headers.hmap -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/include -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources-normal/arm64 -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources/arm64 -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources -emit-objc-header -emit-objc-header-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder-Swift.h -working-directory /Users/runner/work/colder-ios/colder-ios/ios -no-emit-module-separately-wmo
+2026-12-11T03:56:17.6414710Z 
+2026-12-11T03:56:17.6468140Z SwiftDriver\ Compilation Colder normal arm64 com.apple.xcode.tools.swift.compiler (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:17.6473400Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:17.6542280Z     builtin-Swift-Compilation -- /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name colder -O -whole-module-optimization @/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.SwiftFileList -enable-bare-slash-regex -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk -target arm64-apple-ios16.0 -g -module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -swift-version 5 -I /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos -F /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos -c -num-threads 4 -Xcc -ivfsstatcache -Xcc /Users/runner/Library/Developer/Xcode/DerivedData/SDKStatCaches.noindex/iphoneos26.5-23F81a-688ef53f1462e2c8f657fdc38a81448fee66e23052a0157c865c76b268046726.sdkstatcache -output-file-map /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/Colder-OutputFileMap.json -use-frontend-parseable-output -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex -sdk-module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex -serialize-diagnostics -emit-dependencies -emit-module -emit-module-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.swiftmodule -validate-clang-modules-once -clang-build-session-file /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/swift-overrides.hmap -emit-const-values -Xfrontend -const-gather-protocols-file -Xfrontend /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/Colder_const_extract_protocols.json -Xcc -iquote -Xcc /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-generated-files.hmap -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-own-target-headers.hmap -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-all-target-headers.hmap -Xcc -iquote -Xcc /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-project-headers.hmap -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/include -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources-normal/arm64 -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources/arm64 -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources -emit-objc-header -emit-objc-header-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder-Swift.h -working-directory /Users/runner/work/colder-ios/colder-ios/ios -no-emit-module-separately-wmo
+2026-12-11T03:56:17.6607170Z 
+2026-12-11T03:56:17.7438150Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/ptrauth-DABL4NITE6FI9XGP0U5ICP5U7.pcm
+2026-12-11T03:56:17.8875160Z 
+2026-12-11T03:56:17.8881180Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_stdbool-F2JDNPQEX6SQ9OSYLY30YZQUK.pcm
+2026-12-11T03:56:17.9084980Z 
+2026-12-11T03:56:17.9090870Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/DeveloperToolsSupport-EMHRDK0O1ZXXZII2U7HYGBAAB.pcm
+2026-12-11T03:56:17.9092670Z 
+2026-12-11T03:56:17.9094030Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_stdarg-AWNHK52NN9LOBSP9B3ES6N4JP.pcm
+2026-12-11T03:56:17.9095690Z 
+2026-12-11T03:56:17.9097010Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_float-2YO6PSBAHJ04WO49MXMPSPE2E.pcm
+2026-12-11T03:56:18.0282450Z 
+2026-12-11T03:56:18.0294080Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_stddef-DM9FIK1TI14UIQLTPTSDRJRH8.pcm
+2026-12-11T03:56:18.0295790Z 
+2026-12-11T03:56:18.0298970Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_AvailabilityInternal-D134KYCM5B7H7LEX0UZ8E87OC.pcm
+2026-12-11T03:56:18.0302010Z 
+2026-12-11T03:56:18.0305400Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/SwiftShims-72SLMYIIT0DF0R4G8CULVMIGB.pcm
+2026-12-11T03:56:18.0324510Z 
+2026-12-11T03:56:18.0327920Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/ptrcheck-F4E3AJ5OSHOZ9IBB2GP04PWWI.pcm
+2026-12-11T03:56:18.1032300Z 
+2026-12-11T03:56:18.1037490Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_SwiftConcurrencyShims-11WQO0U6NUPEG5KX0XIBPK7HV.pcm
+2026-12-11T03:56:18.1113260Z 
+2026-12-11T03:56:18.1115630Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_DarwinFoundation1-AVQP07R3FLQDOZLLLTSBQE6KZ.pcm
+2026-12-11T03:56:18.2275820Z 
+2026-12-11T03:56:18.2284650Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_DarwinFoundation2-CHABC5SS8N2OTC0RLF1PF00IL.pcm
+2026-12-11T03:56:18.4168850Z 
+2026-12-11T03:56:18.4172250Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_limits-5XLAGNJNMUIA35MLR9224J96G.pcm
+2026-12-11T03:56:18.4175030Z 
+2026-12-11T03:56:18.4178630Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/sys_types-6VUOHF7N0NSAAA8P9FPHKE8W6.pcm
+2026-12-11T03:56:18.5330470Z 
+2026-12-11T03:56:18.5332620Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_tgmath-54R3DMFU6DS0GI3Z1X2FGPB20.pcm
+2026-12-11T03:56:18.5334290Z 
+2026-12-11T03:56:18.5335670Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_stdint-1IVO0O4NH45TV1AYF52FCLU39.pcm
+2026-12-11T03:56:18.5337320Z 
+2026-12-11T03:56:18.5342420Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_DarwinFoundation3-DT13DYQO20ZPMHDX5CDK95E4D.pcm
+2026-12-11T03:56:18.7152120Z 
+2026-12-11T03:56:18.7161590Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_intrinsics-99O65VBQ24FR6L5LL9JW9AR1W.pcm
+2026-12-11T03:56:19.0518590Z 
+2026-12-11T03:56:19.0520870Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_stdatomic-9060L4NKPD5ER5I6FJ57E8WVA.pcm
+2026-12-11T03:56:19.0524250Z 
+2026-12-11T03:56:19.0527100Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CommonCrypto-5IHPQ78JPCVS10S6636W947OU.pcm
+2026-12-11T03:56:19.0528790Z 
+2026-12-11T03:56:19.0530340Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_inttypes-AMA2B4Y7QBKPABLXFSRFWCL9N.pcm
+2026-12-11T03:56:19.0532100Z 
+2026-12-11T03:56:19.0533390Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Darwin-D9UWKS8G5A983R1DJ4W24YSKP.pcm
+2026-12-11T03:56:19.3653320Z 
+2026-12-11T03:56:19.3676770Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/simd-CLUOIJ1OU38JUV8Q94GRO1JFW.pcm
+2026-12-11T03:56:19.9618720Z 
+2026-12-11T03:56:19.9625110Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Compression-6HZOIT7CQZS5CY7BH8WV8UIZG.pcm
+2026-12-11T03:56:19.9627640Z 
+2026-12-11T03:56:19.9630390Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/ObjectiveC-UL57PEN9KLSC4RHLEIGY3HA.pcm
+2026-12-11T03:56:19.9633210Z 
+2026-12-11T03:56:19.9635290Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/MachO-B6RJ1U22Q2HMP7YR9Z0P7VQ0Z.pcm
+2026-12-11T03:56:19.9637650Z 
+2026-12-11T03:56:19.9640490Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/os_object-E4IBKKHD0T0YBYBJLG4YXIM1L.pcm
+2026-12-11T03:56:19.9642940Z 
+2026-12-11T03:56:19.9645590Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/os_workgroup-32Z9ZWHZO4UN3G5VTRHGO9J2G.pcm
+2026-12-11T03:56:19.9647990Z 
+2026-12-11T03:56:19.9650070Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Dispatch-9CU9L6AJGABEPEK1MML5WOJEH.pcm
+2026-12-11T03:56:19.9652440Z 
+2026-12-11T03:56:19.9654530Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/dnssd-AB1MJ0IHS4AY4FMB9VINDZFNL.pcm
+2026-12-11T03:56:19.9656850Z 
+2026-12-11T03:56:19.9658990Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/XPC-4PB7SR0PM1G3Z1V4ERK8LTRR6.pcm
+2026-12-11T03:56:19.9763810Z 
+2026-12-11T03:56:19.9771620Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreFoundation-AJVBJNWJLXSNXAG6CFR83HFOF.pcm
+2026-12-11T03:56:20.0675560Z 
+2026-12-11T03:56:20.0690010Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Spatial-66ZFZVSPF6NR4DI3VRZP5OD1H.pcm
+2026-12-11T03:56:20.3727100Z 
+2026-12-11T03:56:20.3729390Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/os-1REBWOFRQ4PBO7QOUF0V31OPU.pcm
+2026-12-11T03:56:20.3731560Z 
+2026-12-11T03:56:20.3733710Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreAudioTypes-5091PY7IMGYC8NT1C1RFMX3LB.pcm
+2026-12-11T03:56:20.3736040Z 
+2026-12-11T03:56:20.3737960Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CFNetwork-4AKTMCE1W2AF00ZV9XZ8XN8BU.pcm
+2026-12-11T03:56:20.3740490Z 
+2026-12-11T03:56:20.3742480Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreGraphics-1G5052L8UUCYJ9W6QLENAXY9U.pcm
+2026-12-11T03:56:20.3744720Z 
+2026-12-11T03:56:20.3746670Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Security-CIWSTZAS0BOTYSHUXXOWYSEX5.pcm
+2026-12-11T03:56:20.3748890Z 
+2026-12-11T03:56:20.3750810Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreAudio-9F3BZEY70EDS7DFFGE41U1W6R.pcm
+2026-12-11T03:56:20.3753020Z 
+2026-12-11T03:56:20.3754960Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreText-7G27BMK29AJO8FLDTQX72AKIO.pcm
+2026-12-11T03:56:20.4994780Z 
+2026-12-11T03:56:20.4996660Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/ImageIO-DO2T5X90PE8HDHJGTWQBWNA65.pcm
+2026-12-11T03:56:20.4998230Z 
+2026-12-11T03:56:20.4999600Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Foundation-1X62Q4Y5CFD79X7DK8WGN1XR7.pcm
+2026-12-11T03:56:20.9170380Z 
+2026-12-11T03:56:20.9177900Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Network-CV64AECI38K2LZC189XU1XATE.pcm
+2026-12-11T03:56:21.1128570Z 
+2026-12-11T03:56:21.2251680Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/DataDetection-D4KJ1S9E4WLZ9667PTN5AXI9K.pcm
+2026-12-11T03:56:21.2712660Z 
+2026-12-11T03:56:21.2719660Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/FileProvider-2IGH0JAASCWFWTHH3HQB16NAT.pcm
+2026-12-11T03:56:21.2811330Z 
+2026-12-11T03:56:21.3557680Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/UIUtilities-68BP72D2ARRWVKR5ND13PTZHD.pcm
+2026-12-11T03:56:21.4319770Z 
+2026-12-11T03:56:21.4360400Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/UniformTypeIdentifiers-5SQL832U5YS5P4OFS71ZU71ZH.pcm
+2026-12-11T03:56:21.4430330Z 
+2026-12-11T03:56:21.4434030Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/IOSurface-5JX3VCZ80M38F2Z6PCGNGZCAT.pcm
+2026-12-11T03:56:21.4453710Z 
+2026-12-11T03:56:21.4504640Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/OSLog-DKEX056QW3YCNCO6DBH0EAM0E.pcm
+2026-12-11T03:56:21.4931680Z 
+2026-12-11T03:56:21.5089220Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/LocalAuthentication-B61A4A0O9V13A05J92TMXA2JF.pcm
+2026-12-11T03:56:21.5115140Z 
+2026-12-11T03:56:21.5546800Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Symbols-3Z96XHQKJOEPY4CGQ63YIUGXQ.pcm
+2026-12-11T03:56:21.5677450Z 
+2026-12-11T03:56:21.5691690Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreTransferable-AAQIWS8UG8MGA4ZNEWBZ2W2IY.pcm
+2026-12-11T03:56:21.5694800Z 
+2026-12-11T03:56:21.5697450Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Accessibility-ZCOQIL8YWBFQ0TLBXFB2N57I.pcm
+2026-12-11T03:56:21.5700330Z 
+2026-12-11T03:56:21.5702910Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/JavaScriptCore-DJA8NBQDESLP882IVCKVNX7NL.pcm
+2026-12-11T03:56:21.5705800Z 
+2026-12-11T03:56:21.5708380Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/OpenGLES-457SP2TZA6UHDMTKTCX1NW350.pcm
+2026-12-11T03:56:21.5711260Z 
+2026-12-11T03:56:21.5713860Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Metal-DNRDTVJ2K7CPTS3LY6NISTWHE.pcm
+2026-12-11T03:56:21.6381880Z 
+2026-12-11T03:56:21.6384050Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/UserNotifications-9XZE59KS9YG29GOP295XNSED9.pcm
+2026-12-11T03:56:21.6387810Z 
+2026-12-11T03:56:21.6389820Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreData-3FH3JHVLSCG105NRLU6T3RF4G.pcm
+2026-12-11T03:56:21.6391970Z 
+2026-12-11T03:56:21.6393280Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/AVRouting-8A7VPDRVCYEKXELY0B5Z02OB1.pcm
+2026-12-11T03:56:21.6394770Z 
+2026-12-11T03:56:21.6396050Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreMIDI-AFW9RQCL2DDOC9NBGR4X2CM3L.pcm
+2026-12-11T03:56:21.6662370Z 
+2026-12-11T03:56:21.6664500Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreVideo-BZMXU0P2Z8IQSJANCXSICOTKV.pcm
+2026-12-11T03:56:21.7807670Z 
+2026-12-11T03:56:21.7809990Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/AudioToolbox-9BX5ETP5XHFHO8GQSFBY0YW8F.pcm
+2026-12-11T03:56:21.9851350Z 
+2026-12-11T03:56:21.9853700Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/QuartzCore-566Q57FTIWBTHFMCCY09MABDC.pcm
+2026-12-11T03:56:21.9907210Z 
+2026-12-11T03:56:21.9910490Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreMedia-2OM5WMGJE0UL49LUGXPRUYR0Y.pcm
+2026-12-11T03:56:22.0314660Z 
+2026-12-11T03:56:22.0898260Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreImage-27LC9VRXJDFZFMFSKO9E5CY0O.pcm
+2026-12-11T03:56:22.0943340Z 
+2026-12-11T03:56:22.0949560Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/SwiftUICore-9DIEMH4Z9T64AGJB2R6KD3EOR.pcm
+2026-12-11T03:56:22.0971860Z 
+2026-12-11T03:56:22.0974180Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/UIKit-EXU98BO9TKBKUJMALVDROIG6.pcm
+2026-12-11T03:56:23.2099870Z 
+2026-12-11T03:56:23.2102060Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/AVFAudio-CSYOL09ZBXMJ2ZW59SFCL27VU.pcm
+2026-12-11T03:56:23.2103610Z 
+2026-12-11T03:56:23.2105070Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/MediaToolbox-CWVXBCEYDTK4E9ZA9BRY2217Z.pcm
+2026-12-11T03:56:23.2106620Z 
+2026-12-11T03:56:23.2107880Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/AVFoundation-5RU42VNQQ16GF3204OWCSH0KV.pcm
+2026-12-11T03:56:23.2109400Z 
+2026-12-11T03:56:23.2110660Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/WebKit-BHUTFRGY1UJ4DIE8PORWCVFMS.pcm
+2026-12-11T03:56:23.4856010Z 
+2026-12-11T03:56:23.4858310Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/MediaPlayer-786863Q9LFU1SOVQ4LPHV76OZ.pcm
+2026-12-11T03:56:23.4934140Z 
+2026-12-11T03:56:23.4937100Z SwiftExplicitDependencyGeneratePcm arm64 /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/SwiftUI-6B305YEGM6ZJ1GCRJMNGN14J6.pcm
+2026-12-11T03:56:23.4938740Z 
+2026-12-11T03:56:23.5216180Z SwiftCompile normal arm64 Compiling\ AuthStore.swift,\ BodianAPI.swift,\ BodianAuth.swift,\ ColderApp.swift,\ ColderState.swift,\ Components.swift,\ CoverFlowView.swift,\ CredentialBridge.swift,\ Glass.swift,\ HistoryView.swift,\ HomeView.swift,\ KeychainStore.swift,\ KugouAPI.swift,\ KugouAuth.swift,\ LXSource.swift,\ LXSourceManageView.swift,\ LoginSheet.swift,\ LyricsPanelView.swift,\ MeView.swift,\ MiniPlayerBar.swift,\ Models.swift,\ NeteaseAPI.swift,\ NeteaseAuth.swift,\ PlatformRegistry.swift,\ PlatformServices.swift,\ PlayerEngine.swift,\ PlayerView.swift,\ QQAuth.swift,\ QQMusicAPI.swift,\ QRCodeImage.swift,\ QishuiAPI.swift,\ QishuiAuth.swift,\ QueuePanelView.swift,\ RootView.swift,\ SearchView.swift,\ StageBridge.swift,\ StageCatalog.swift,\ StageView.swift,\ WallpaperBannerView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/AuthStore.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/BodianAPI.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Auth/BodianAuth.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/ColderApp.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/ColderState.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/Components.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Player/CoverFlowView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Auth/CredentialBridge.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/Glass.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/HistoryView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/HomeView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Auth/KeychainStore.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/KugouAPI.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Auth/KugouAuth.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/LXSourceManageView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Auth/LoginSheet.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Player/LyricsPanelView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/MeView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/MiniPlayerBar.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Models.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/NeteaseAPI.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Auth/NeteaseAuth.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/PlatformRegistry.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/PlatformServices.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/PlayerEngine.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/PlayerView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Auth/QQAuth.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/QQMusicAPI.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Auth/QRCodeImage.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/QishuiAPI.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Auth/QishuiAuth.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Player/QueuePanelView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/RootView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/SearchView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Player/StageBridge.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Player/StageCatalog.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Player/StageView.swift /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Views/WallpaperBannerView.swift /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Compression.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/WebKit.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/_DarwinFoundation2.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/XPC.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/AudioToolbox.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/os.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/_DarwinFoundation3.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Metal.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/MediaPlayer.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/FileProvider.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/_Builtin_float.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/_StringProcessing.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CoreAudio.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CoreGraphics.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CoreMedia.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CoreData.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/SwiftUI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/DeveloperToolsSupport.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CoreTransferable.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/System.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CoreText.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/UIKit.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Foundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/ObjectiveC.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Accessibility.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CoreMIDI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/_Concurrency.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/QuartzCore.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Swift.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/OSLog.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CoreFoundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/AVFAudio.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/SwiftUICore.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Network.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CoreImage.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/UniformTypeIdentifiers.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Synchronization.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Combine.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CryptoKit.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Darwin.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Symbols.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/_DarwinFoundation1.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Spatial.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Dispatch.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Observation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/Distributed.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/AVFoundation.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/_WebKit_SwiftUI.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/CoreVideo.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/simd.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/LocalAuthentication.swiftmodule/arm64e-apple-ios.swiftmodule /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/prebuilt-modules/26.5/DataDetection.swiftmodule/arm64e-apple-ios.swiftmodule /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/XPC-4PB7SR0PM1G3Z1V4ERK8LTRR6.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/os-1REBWOFRQ4PBO7QOUF0V31OPU.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/QuartzCore-566Q57FTIWBTHFMCCY09MABDC.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_stddef-DM9FIK1TI14UIQLTPTSDRJRH8.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/AVFAudio-CSYOL09ZBXMJ2ZW59SFCL27VU.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreTransferable-AAQIWS8UG8MGA4ZNEWBZ2W2IY.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_SwiftConcurrencyShims-11WQO0U6NUPEG5KX0XIBPK7HV.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Accessibility-ZCOQIL8YWBFQ0TLBXFB2N57I.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/sys_types-6VUOHF7N0NSAAA8P9FPHKE8W6.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_intrinsics-99O65VBQ24FR6L5LL9JW9AR1W.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/MachO-B6RJ1U22Q2HMP7YR9Z0P7VQ0Z.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/AVFoundation-5RU42VNQQ16GF3204OWCSH0KV.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/ptrcheck-F4E3AJ5OSHOZ9IBB2GP04PWWI.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/dnssd-AB1MJ0IHS4AY4FMB9VINDZFNL.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/OSLog-DKEX056QW3YCNCO6DBH0EAM0E.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/IOSurface-5JX3VCZ80M38F2Z6PCGNGZCAT.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_inttypes-AMA2B4Y7QBKPABLXFSRFWCL9N.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/os_workgroup-32Z9ZWHZO4UN3G5VTRHGO9J2G.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/MediaToolbox-CWVXBCEYDTK4E9ZA9BRY2217Z.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_stdarg-AWNHK52NN9LOBSP9B3ES6N4JP.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreData-3FH3JHVLSCG105NRLU6T3RF4G.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/ObjectiveC-UL57PEN9KLSC4RHLEIGY3HA.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreAudio-9F3BZEY70EDS7DFFGE41U1W6R.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreText-7G27BMK29AJO8FLDTQX72AKIO.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/WebKit-BHUTFRGY1UJ4DIE8PORWCVFMS.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Foundation-1X62Q4Y5CFD79X7DK8WGN1XR7.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/UIUtilities-68BP72D2ARRWVKR5ND13PTZHD.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/UserNotifications-9XZE59KS9YG29GOP295XNSED9.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/simd-CLUOIJ1OU38JUV8Q94GRO1JFW.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_DarwinFoundation2-CHABC5SS8N2OTC0RLF1PF00IL.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/SwiftUICore-9DIEMH4Z9T64AGJB2R6KD3EOR.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_AvailabilityInternal-D134KYCM5B7H7LEX0UZ8E87OC.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/SwiftUI-6B305YEGM6ZJ1GCRJMNGN14J6.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreVideo-BZMXU0P2Z8IQSJANCXSICOTKV.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Spatial-66ZFZVSPF6NR4DI3VRZP5OD1H.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/LocalAuthentication-B61A4A0O9V13A05J92TMXA2JF.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Metal-DNRDTVJ2K7CPTS3LY6NISTWHE.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/ptrauth-DABL4NITE6FI9XGP0U5ICP5U7.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_stdbool-F2JDNPQEX6SQ9OSYLY30YZQUK.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Compression-6HZOIT7CQZS5CY7BH8WV8UIZG.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_stdatomic-9060L4NKPD5ER5I6FJ57E8WVA.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_DarwinFoundation3-DT13DYQO20ZPMHDX5CDK95E4D.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/DeveloperToolsSupport-EMHRDK0O1ZXXZII2U7HYGBAAB.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreMIDI-AFW9RQCL2DDOC9NBGR4X2CM3L.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/SwiftShims-72SLMYIIT0DF0R4G8CULVMIGB.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/AVRouting-8A7VPDRVCYEKXELY0B5Z02OB1.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CFNetwork-4AKTMCE1W2AF00ZV9XZ8XN8BU.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreGraphics-1G5052L8UUCYJ9W6QLENAXY9U.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CommonCrypto-5IHPQ78JPCVS10S6636W947OU.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_DarwinFoundation1-AVQP07R3FLQDOZLLLTSBQE6KZ.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Darwin-D9UWKS8G5A983R1DJ4W24YSKP.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_stdint-1IVO0O4NH45TV1AYF52FCLU39.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/JavaScriptCore-DJA8NBQDESLP882IVCKVNX7NL.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_float-2YO6PSBAHJ04WO49MXMPSPE2E.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_tgmath-54R3DMFU6DS0GI3Z1X2FGPB20.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Network-CV64AECI38K2LZC189XU1XATE.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Security-CIWSTZAS0BOTYSHUXXOWYSEX5.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreFoundation-AJVBJNWJLXSNXAG6CFR83HFOF.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/_Builtin_limits-5XLAGNJNMUIA35MLR9224J96G.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/AudioToolbox-9BX5ETP5XHFHO8GQSFBY0YW8F.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/UniformTypeIdentifiers-5SQL832U5YS5P4OFS71ZU71ZH.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreMedia-2OM5WMGJE0UL49LUGXPRUYR0Y.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/OpenGLES-457SP2TZA6UHDMTKTCX1NW350.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/ImageIO-DO2T5X90PE8HDHJGTWQBWNA65.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/os_object-E4IBKKHD0T0YBYBJLG4YXIM1L.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreImage-27LC9VRXJDFZFMFSKO9E5CY0O.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/FileProvider-2IGH0JAASCWFWTHH3HQB16NAT.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/MediaPlayer-786863Q9LFU1SOVQ4LPHV76OZ.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/UIKit-EXU98BO9TKBKUJMALVDROIG6.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Symbols-3Z96XHQKJOEPY4CGQ63YIUGXQ.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/DataDetection-D4KJ1S9E4WLZ9667PTN5AXI9K.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/CoreAudioTypes-5091PY7IMGYC8NT1C1RFMX3LB.pcm /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Dispatch-9CU9L6AJGABEPEK1MML5WOJEH.pcm /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder-dependencies-1.json (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:23.5897640Z 
+2026-12-11T03:56:23.5898770Z CompileSwift normal arm64 (in target 'Colder' from project 'Colder')
+2026-12-11T03:56:23.5899710Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:56:23.5900300Z     
+2026-12-11T03:57:17.9696000Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/Auth/KeychainStore.swift:292:17: warning: 'CC_MD5' was deprecated in iOS 13.0: This function is cryptographically broken and should not be used in security contexts. Clients should migrate to SHA256 (or stronger).
+2026-12-11T03:57:17.9700250Z             _ = CC_MD5(ptr.baseAddress, CC_LONG(data.count), &digest)
+2026-12-11T03:57:17.9705520Z                 ^
+2026-12-11T03:57:17.9707130Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:487:35: warning: capture of 'ctx' with non-Sendable type 'JSContext?' in a '@Sendable' closure
+2026-12-11T03:57:17.9709670Z                         guard let ctx else { return }
+2026-12-11T03:57:17.9711740Z                                   ^
+2026-12-11T03:57:17.9715300Z /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk/System/Library/Frameworks/JavaScriptCore.framework/Headers/JSContext.h:43:12: note: class 'JSContext' does not conform to the 'Sendable' protocol
+2026-12-11T03:57:17.9718750Z @interface JSContext : NSObject
+2026-12-11T03:57:17.9720140Z            ^
+2026-12-11T03:57:17.9722130Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:2:1: warning: add '@preconcurrency' to suppress 'Sendable'-related warnings from module 'JavaScriptCore'
+2026-12-11T03:57:17.9723900Z import JavaScriptCore
+2026-12-11T03:57:17.9724280Z ^
+2026-12-11T03:57:17.9724890Z @preconcurrency 
+2026-12-11T03:57:17.9726370Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:489:33: warning: capture of 'callback' with non-Sendable type 'JSValue' in a '@Sendable' closure
+2026-12-11T03:57:17.9728880Z                             _ = callback.call(withArguments: ["LX 响应对象创建失败"])
+2026-12-11T03:57:17.9731360Z /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk/System/Library/Frameworks/JavaScriptCore.framework/Headers/JSValue.h:48:12: note: class 'JSValue' does not conform to the 'Sendable' protocol
+2026-12-11T03:57:17.9733750Z @interface JSValue : NSObject
+2026-12-11T03:57:17.9734180Z            ^
+2026-12-11T03:57:17.9735550Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:519:35: warning: capture of 'ctx' with non-Sendable type 'JSContext?' in a '@Sendable' closure
+2026-12-11T03:57:17.9737180Z                         guard let ctx else { return }
+2026-12-11T03:57:17.9737730Z                                   ^
+2026-12-11T03:57:17.9740030Z /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk/System/Library/Frameworks/JavaScriptCore.framework/Headers/JSContext.h:43:12: note: class 'JSContext' does not conform to the 'Sendable' protocol
+2026-12-11T03:57:17.9742430Z @interface JSContext : NSObject
+2026-12-11T03:57:17.9742880Z            ^
+2026-12-11T03:57:17.9744670Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:521:33: warning: capture of 'callback' with non-Sendable type 'JSValue' in a '@Sendable' closure
+2026-12-11T03:57:17.9746430Z                             _ = callback.call(withArguments: [message, undef])
+2026-12-11T03:57:17.9747090Z                                 ^
+2026-12-11T03:57:17.9749350Z /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk/System/Library/Frameworks/JavaScriptCore.framework/Headers/JSValue.h:48:12: note: class 'JSValue' does not conform to the 'Sendable' protocol
+2026-12-11T03:57:17.9751700Z @interface JSValue : NSObject
+2026-12-11T03:57:17.9752120Z            ^
+2026-12-11T03:57:17.9753600Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:1156:31: warning: capture of 'self' with non-Sendable type 'LXScriptInstance?' in a '@Sendable' closure
+2026-12-11T03:57:17.9755290Z                     guard let self else {
+2026-12-11T03:57:17.9755780Z                               ^
+2026-12-11T03:57:17.9757180Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:970:13: note: class 'LXScriptInstance' does not conform to the 'Sendable' protocol
+2026-12-11T03:57:17.9758730Z final class LXScriptInstance {
+2026-12-11T03:57:17.9759180Z             ^
+2026-12-11T03:57:17.9760640Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:1157:25: warning: capture of 'box' with non-Sendable type 'LXContinuationBox' in a '@Sendable' closure
+2026-12-11T03:57:17.9762540Z                         box.resume(throwing: colderError("引擎已释放"))
+2026-12-11T03:57:17.9764140Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:923:21: note: class 'LXContinuationBox' does not conform to the 'Sendable' protocol
+2026-12-11T03:57:17.9766210Z private final class LXContinuationBox {
+2026-12-11T03:57:17.9766900Z                     ^
+2026-12-11T03:57:17.9768730Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:1248:31: warning: capture of 'self' with non-Sendable type 'LXScriptInstance?' in a '@Sendable' closure
+2026-12-11T03:57:17.9770420Z                     guard let self else {
+2026-12-11T03:57:17.9770910Z                               ^
+2026-12-11T03:57:17.9772310Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:970:13: note: class 'LXScriptInstance' does not conform to the 'Sendable' protocol
+2026-12-11T03:57:17.9773860Z final class LXScriptInstance {
+2026-12-11T03:57:17.9774290Z             ^
+2026-12-11T03:57:17.9775760Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:1249:25: warning: capture of 'box' with non-Sendable type 'LXContinuationBox' in a '@Sendable' closure
+2026-12-11T03:57:17.9777650Z                         box.resume(throwing: colderError("引擎已释放"))
+2026-12-11T03:57:17.9779390Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/LXSource.swift:923:21: note: class 'LXContinuationBox' does not conform to the 'Sendable' protocol
+2026-12-11T03:57:17.9781000Z private final class LXContinuationBox {
+2026-12-11T03:57:17.9781500Z                     ^
+2026-12-11T03:57:17.9783780Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/API/PlatformServices.swift:140:17: warning: 'CC_MD5' was deprecated in iOS 13.0: This function is cryptographically broken and should not be used in security contexts. Clients should migrate to SHA256 (or stronger).
+2026-12-11T03:57:17.9786350Z             _ = CC_MD5(ptr.baseAddress, CC_LONG(data.count), &digest)
+2026-12-11T03:57:17.9786990Z                 ^
+2026-12-11T03:57:17.9788220Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/PlayerEngine.swift:251:31: warning: no 'async' operations occur within 'await' expression
+2026-12-11T03:57:17.9789730Z             if let resolver = await self.streamResolver {
+2026-12-11T03:57:17.9790320Z                               ^
+2026-12-11T03:57:17.9791630Z /Users/runner/work/colder-ios/colder-ios/ios/Sources/Colder/PlayerEngine.swift:261:38: warning: no 'async' operations occur within 'await' expression
+2026-12-11T03:57:17.9793160Z             if info == nil, let lx = await self.lxStreamResolver {
+2026-12-11T03:57:17.9793790Z                                      ^
+2026-12-11T03:57:17.9794240Z 
+2026-12-11T03:57:18.0315250Z SwiftDriverJobDiscovery normal arm64 Compiling AuthStore.swift, BodianAPI.swift, BodianAuth.swift, ColderApp.swift, ColderState.swift, Components.swift, CoverFlowView.swift, CredentialBridge.swift, Glass.swift, HistoryView.swift, HomeView.swift, KeychainStore.swift, KugouAPI.swift, KugouAuth.swift, LXSource.swift, LXSourceManageView.swift, LoginSheet.swift, LyricsPanelView.swift, MeView.swift, MiniPlayerBar.swift, Models.swift, NeteaseAPI.swift, NeteaseAuth.swift, PlatformRegistry.swift, PlatformServices.swift, PlayerEngine.swift, PlayerView.swift, QQAuth.swift, QQMusicAPI.swift, QRCodeImage.swift, QishuiAPI.swift, QishuiAuth.swift, QueuePanelView.swift, RootView.swift, SearchView.swift, StageBridge.swift, StageCatalog.swift, StageView.swift, WallpaperBannerView.swift (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:18.0322720Z 
+2026-12-11T03:57:18.0323690Z SwiftDriver\ Compilation\ Requirements Colder normal arm64 com.apple.xcode.tools.swift.compiler (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:18.0325120Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:18.0377950Z     builtin-Swift-Compilation-Requirements -- /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name colder -O -whole-module-optimization @/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.SwiftFileList -enable-bare-slash-regex -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk -target arm64-apple-ios16.0 -g -module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex -Xfrontend -serialize-debugging-options -swift-version 5 -I /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos -F /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos -c -num-threads 4 -Xcc -ivfsstatcache -Xcc /Users/runner/Library/Developer/Xcode/DerivedData/SDKStatCaches.noindex/iphoneos26.5-23F81a-688ef53f1462e2c8f657fdc38a81448fee66e23052a0157c865c76b268046726.sdkstatcache -output-file-map /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/Colder-OutputFileMap.json -use-frontend-parseable-output -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex -sdk-module-cache-path /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex -serialize-diagnostics -emit-dependencies -emit-module -emit-module-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.swiftmodule -validate-clang-modules-once -clang-build-session-file /Users/runner/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/Session.modulevalidation -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/swift-overrides.hmap -emit-const-values -Xfrontend -const-gather-protocols-file -Xfrontend /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/Colder_const_extract_protocols.json -Xcc -iquote -Xcc /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-generated-files.hmap -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-own-target-headers.hmap -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-all-target-headers.hmap -Xcc -iquote -Xcc /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder-project-headers.hmap -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/include -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources-normal/arm64 -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources/arm64 -Xcc -I/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources -emit-objc-header -emit-objc-header-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder-Swift.h -working-directory /Users/runner/work/colder-ios/colder-ios/ios -no-emit-module-separately-wmo
+2026-12-11T03:57:18.0432410Z 
+2026-12-11T03:57:18.0446290Z SwiftMergeGeneratedHeaders /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources/colder-Swift.h /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder-Swift.h (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:18.0453620Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:18.0476800Z     builtin-swiftHeaderTool -arch arm64 /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder-Swift.h -o /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/DerivedSources/colder-Swift.h
+2026-12-11T03:57:18.0482230Z 
+2026-12-11T03:57:18.0487840Z Copy /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/colder.swiftmodule/arm64-apple-ios.swiftdoc /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.swiftdoc (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:18.0495010Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:18.0502200Z     builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.swiftdoc /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/colder.swiftmodule/arm64-apple-ios.swiftdoc
+2026-12-11T03:57:18.0509010Z 
+2026-12-11T03:57:18.0513970Z Copy /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/colder.swiftmodule/arm64-apple-ios.abi.json /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.abi.json (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:18.0519770Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:18.0525650Z     builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.abi.json /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/colder.swiftmodule/arm64-apple-ios.abi.json
+2026-12-11T03:57:18.0531070Z 
+2026-12-11T03:57:18.0535810Z Copy /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/colder.swiftmodule/arm64-apple-ios.swiftmodule /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.swiftmodule (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:18.0540990Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:18.0546970Z     builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.swiftmodule /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/colder.swiftmodule/arm64-apple-ios.swiftmodule
+2026-12-11T03:57:18.0552630Z 
+2026-12-11T03:57:18.0554870Z Ld /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/colder normal (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:18.0557560Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:18.0586160Z     /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -Xlinker -reproducible -target arm64-apple-ios16.0 -isysroot /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk -Os -L/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/EagerLinkingTBDs/Release-iphoneos -L/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos -F/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/EagerLinkingTBDs/Release-iphoneos -F/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos -filelist /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.LinkFileList -Xlinker -rpath -Xlinker /usr/lib/swift -Xlinker -rpath -Xlinker @executable_path/Frameworks -Xlinker -dead_strip -Xlinker -object_path_lto -Xlinker /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder_lto.o -Xlinker -final_output -Xlinker /Applications/colder.app/colder -Xlinker -dependency_info -Xlinker /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder_dependency_info.dat -fobjc-link-runtime -L/Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos -L/usr/lib/swift -Xlinker -add_ast_path -Xlinker /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.swiftmodule @/Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder-linker-args.resp -o /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/colder
+2026-12-11T03:57:18.6654380Z 
+2026-12-11T03:57:18.6697320Z CopySwiftLibs /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:18.6704530Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:18.6739630Z     builtin-swiftStdLibTool --copy --verbose --scan-executable /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/colder --scan-folder /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/Frameworks --scan-folder /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/PlugIns --scan-folder /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/SystemExtensions --scan-folder /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/Extensions --platform iphoneos --toolchain /Users/runner/Library/Developer/DVTDownloads/MetalToolchain/mounts/5f4a441a6d0a11f2e9b28c67384263afe92320f7/Metal.xctoolchain --toolchain /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain --destination /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/Frameworks --unsigned-destination /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/SwiftSupport --strip-bitcode --strip-bitcode-tool /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/bitcode_strip --emit-dependency-info /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/SwiftStdLibToolInputDependencies.dep --filter-for-swift-os --back-deploy-swift-span
+2026-12-11T03:57:18.9233290Z Ignoring --strip-bitcode because --sign was not passed
+2026-12-11T03:57:18.9241790Z 
+2026-12-11T03:57:18.9242400Z ExtractAppIntentsMetadata (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:18.9243590Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:18.9270200Z     /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor --toolchain-dir /Users/runner/Library/Developer/DVTDownloads/MetalToolchain/mounts/5f4a441a6d0a11f2e9b28c67384263afe92320f7/Metal.xctoolchain --module-name colder --sdk-root /Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk --xcode-version 17F113 --platform-family iOS --deployment-target 16.0 --bundle-identifier com.kun5201.colder --output /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app --target-triple arm64-apple-ios16.0 --binary-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/colder --dependency-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder_dependency_info.dat --stringsdata-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/ExtractedAppShortcutsMetadata.stringsdata --source-file-list /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.SwiftFileList --metadata-file-list /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder.DependencyMetadataFileList --static-metadata-file-list /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder.DependencyStaticMetadataFileList --swift-const-vals-list /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/Objects-normal/arm64/colder.SwiftConstValuesFileList --compile-time-extraction --deployment-aware-processing --validate-assistant-intents --no-app-shortcuts-localization
+2026-12-11T03:57:18.9297660Z 2026-12-11 03:57:18.798 appintentsmetadataprocessor[17264:46602] Starting appintentsmetadataprocessor export
+2026-12-11T03:57:18.9299570Z 2026-12-11 03:57:18.821 appintentsmetadataprocessor[17264:46602] warning: Metadata extraction skipped. No AppIntents.framework dependency found.
+2026-12-11T03:57:18.9301000Z 
+2026-12-11T03:57:18.9305210Z GenerateDSYMFile /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/colder.app.dSYM /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/colder (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:18.9309830Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:18.9315390Z     /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/dsymutil /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/colder -o /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/BuildProductsPath/Release-iphoneos/colder.app.dSYM
+2026-12-11T03:57:19.1515170Z 
+2026-12-11T03:57:19.1516870Z AppIntentsSSUTraining (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:19.1517750Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:19.1533870Z     /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsnltrainingprocessor --infoplist-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/Info.plist --temp-dir-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/ssu --bundle-id com.kun5201.colder --product-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app --extracted-metadata-path /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/Metadata.appintents --deployment-postprocessing --metadata-file-list /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/IntermediateBuildFilesPath/Colder.build/Release-iphoneos/Colder.build/colder.DependencyMetadataFileList --source-file /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/Info.plist --archive-ssu-assets
+2026-12-11T03:57:19.1552040Z 2026-12-11 03:57:18.883 appintentsnltrainingprocessor[17266:46606] Parsing options for appintentsnltrainingprocessor
+2026-12-11T03:57:19.1553820Z 2026-12-11 03:57:18.885 appintentsnltrainingprocessor[17266:46606] Starting AppIntents SSU YAML Generation
+2026-12-11T03:57:19.1555420Z 2026-12-11 03:57:18.895 appintentsnltrainingprocessor[17266:46606] No AppShortcuts found - Skipping.
+2026-12-11T03:57:19.1556320Z 
+2026-12-11T03:57:19.1558770Z Strip /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/colder (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:19.1561610Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:19.1564940Z     /Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/strip -D /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app/colder
+2026-12-11T03:57:19.1797250Z 
+2026-12-11T03:57:19.1806010Z SetOwnerAndGroup runner:staff /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:19.1808950Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:19.1811370Z     /usr/sbin/chown -RH runner:staff /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app
+2026-12-11T03:57:19.1882160Z 
+2026-12-11T03:57:19.1890350Z SetMode u+w,go-w,a+rX /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:19.1893480Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:19.1895860Z     /bin/chmod -RH u+w,go-w,a+rX /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app
+2026-12-11T03:57:19.1927330Z 
+2026-12-11T03:57:19.1935080Z RegisterExecutionPolicyException /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:19.1938130Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:19.1940760Z     builtin-RegisterExecutionPolicyException /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app
+2026-12-11T03:57:19.3389490Z 
+2026-12-11T03:57:19.3399640Z Validate /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:19.3402660Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:19.3408670Z     builtin-validationUtility /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app -shallow-bundle -infoplist-subpath Info.plist
+2026-12-11T03:57:19.3413750Z warning: All interface orientations must be supported unless the app requires full screen. (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:19.3415370Z 
+2026-12-11T03:57:19.3420180Z Touch /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app (in target 'Colder' from project 'Colder')
+2026-12-11T03:57:19.3423510Z     cd /Users/runner/work/colder-ios/colder-ios/ios
+2026-12-11T03:57:19.3426950Z     /usr/bin/touch -c /Users/runner/Library/Developer/Xcode/DerivedData/Colder-ebmjcuwbtnlmksfdlwgejiswpcev/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications/colder.app
+2026-12-11T03:57:19.3854940Z 
+2026-12-11T03:57:19.4354490Z 2026-12-11 03:57:19.435 xcodebuild[14811:40678] Writing error result bundle to /var/folders/n5/wh8p6gt11cd6xn_jl5gx9jbh0000gn/T/ResultBundle_2026-11-12_03-57-0019.xcresult
+2026-12-11T03:57:19.5511100Z xcodebuild: error: Archive Missing Bundle Identifier
+2026-12-11T03:57:19.5619780Z === ARCHIVE FAILED: built app Info.plist ===
+2026-12-11T03:57:19.5672800Z find: /Users/runner/Library/Developer/Xcode/DerivedData/Colder-*/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications: No such file or directory
+2026-12-11T03:57:19.5810490Z ##[error]Process completed with exit code 1.
+2026-12-11T03:57:19.6070330Z Post job cleanup.
+2026-12-11T03:57:20.0857990Z [command]/usr/local/bin/git version
+2026-12-11T03:57:20.1212930Z git version 2.55.0
+2026-12-11T03:57:20.1275130Z Copying '/Users/runner/.gitconfig' to '/Users/runner/work/_temp/2aaa6040-9ab8-4be9-a0de-63db7fac9c2d/.gitconfig'
+2026-12-11T03:57:20.1277250Z Temporarily overriding HOME='/Users/runner/work/_temp/2aaa6040-9ab8-4be9-a0de-63db7fac9c2d' before making global git config changes
+2026-12-11T03:57:20.1278970Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-11T03:57:20.1280480Z [command]/usr/local/bin/git config --global --add safe.directory /Users/runner/work/colder-ios/colder-ios
+2026-12-11T03:57:20.2269270Z [command]/usr/local/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-11T03:57:20.3862090Z [command]/usr/local/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-11T03:57:20.4767010Z [command]/usr/local/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-11T03:57:20.4863420Z http.https://github.com/.extraheader
+2026-12-11T03:57:20.4879960Z [command]/usr/local/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-11T03:57:20.4992100Z [command]/usr/local/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-11T03:57:20.6443090Z [command]/usr/local/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-11T03:57:20.6562910Z [command]/usr/local/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-11T03:57:20.8226310Z Cleaning up orphan processes
+2026-12-11T03:57:21.6848930Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

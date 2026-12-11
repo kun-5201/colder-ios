@@ -24,19 +24,29 @@ jobs:
           xcodegen generate
 
       # 临时诊断（归档报 Archive Missing Bundle Identifier 才加的，找到原因就删）：
-      # 打印解析后的关键 build settings、生成的 Info.plist、scheme 文件与 ArchiveAction。
-      # 诊断本身不许失败（|| true），不能掩盖 Archive 的结果。
-      - name: Diagnose archive inputs
+      # 先单独 build 一次（不归档），把编出的 app 的 Info.plist 原样打出来——
+      # Archive 那步失败后 DerivedData 里的归档中间产物会被清掉，事后查不到。
+      - name: Build once and dump built app Info.plist
         run: |
-          echo "--- resolved build settings (Release) ---"
-          xcodebuild -showBuildSettings -project ios/Colder.xcodeproj -scheme Colder -configuration Release -destination 'generic/platform=iOS' | grep -E "PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST_FILE|GENERATE_INFOPLIST_FILE|PRODUCT_NAME|TARGETED_DEVICE_FAMILY|SDKROOT|SUPPORTED_PLATFORMS|CODE_SIGNING_ALLOWED|DEVELOPMENT_TEAM|FULL_PRODUCT_NAME|WRAPPER_NAME|EXECUTABLE_NAME" || true
-          echo "--- generated Info.plist ---"
-          cat ios/Sources/Colder/Info.plist || echo "NO GENERATED PLIST"
-          echo "--- scheme files on disk ---"
-          find ios/Colder.xcodeproj -name "*.xcscheme" || true
-          ls ios/Colder.xcodeproj/xcshareddata/xcschemes/ || echo "no xcshareddata/xcschemes"
-          echo "--- scheme ArchiveAction ---"
-          grep -B2 -A8 "ArchiveAction" ios/Colder.xcodeproj/xcshareddata/xcschemes/Colder.xcscheme || echo "NO SCHEME FILE"
+          xcodebuild build \
+            -project ios/Colder.xcodeproj \
+            -scheme Colder \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS=""
+          echo "--- built app ---"
+          APP="$(find $HOME/Library/Developer/Xcode/DerivedData/Colder-*/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)"
+          echo "app: $APP"
+          /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist" || echo "CFBundleIdentifier READ FAILED"
+          /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print CFBundleExecutable" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print CFBundlePackageType" "$APP/Info.plist"
+          echo "--- archive-relevant build settings ---"
+          xcodebuild -showBuildSettings -project ios/Colder.xcodeproj -scheme Colder -configuration Release -destination 'generic/platform=iOS' | grep -E "SKIP_INSTALL|INSTALL_PATH|DEPLOYMENT_LOCATION|PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST_FILE|GENERATE_INFOPLIST_FILE|CODE_SIGNING_ALLOWED" || true
 
       - name: Archive the iOS app (unsigned)
         run: |
