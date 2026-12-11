@@ -101,6 +101,12 @@ struct CloudDiskView: View {
                                                              forceRefresh: forceRefresh)
             errorText = nil
         } catch {
+            // 视图消失/切 tab 的任务取消不是加载失败：静默返回，
+            // 不写 errorText、不置 didLoad，下次进页自动重拉。
+            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                AppLog.info("云盘", "\(platform.displayName)云盘列表加载被取消（视图离开），不报失败")
+                return
+            }
             errorText = error.localizedDescription
             AppLog.error("云盘", "\(platform.displayName)云盘列表加载失败：\(AppLog.scrub(error.localizedDescription))")
         }

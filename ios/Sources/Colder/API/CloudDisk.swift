@@ -8,8 +8,9 @@ import Foundation
 //   的官方取链（NeteaseAPIService.cloudSongs / streamURL）。
 // - 酷狗：mcloudservice.kugou.com /v1/get_list 列表 + 云盘专用取链
 //   query_musicclound_url（KugouAPIService.cloudSongs / cloudStreamURL）。
-// QQ/汽水/波点没有可用的网盘接口（lizikun 2026-11-21 七平台核查结论），
-// 入口如实显示没有，不编假数据；resolve 对这三台直接抛错。
+// QQ 云盘 music.cloud.CloudSvr/GetCloudSongList（用户 2026-12-12 纠正有接口，
+// 本地实测未登录回 500003/510000 需登录）；汽水/波点没有网盘接口，
+// 入口直接删除不显示（用户定），resolve 对这两台直接抛错。
 //
 // 两条用途：
 // 1) “我的”页网盘列表（cloudTracks，登录后看、点歌走 state.play）。
@@ -31,7 +32,7 @@ enum CloudDiskResolver {
     // MARK: 平台与登录态
 
     static func supports(_ platform: Platform) -> Bool {
-        platform == .netease || platform == .kugou
+        platform == .netease || platform == .kugou || platform == .qq
     }
 
     /// 登录态只看凭证在不在（与各服务取链同款判断）；凭证值不外泄、不进日志。
@@ -41,6 +42,8 @@ enum CloudDiskResolver {
             return !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty
         case .kugou:
             return !(ColderCredentials.fields(for: .kugou)["token"] ?? "").isEmpty
+        case .qq:
+            return !(ColderCredentials.fields(for: .qq)["musickey"] ?? "").isEmpty
         default:
             return false
         }
@@ -52,6 +55,7 @@ enum CloudDiskResolver {
         switch platform {
         case .netease: raw = ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? ""
         case .kugou: raw = ColderCredentials.fields(for: .kugou)["token"] ?? ""
+        case .qq: raw = ColderCredentials.fields(for: .qq)["musickey"] ?? ""
         default: raw = ""
         }
         return raw.isEmpty ? "" : ColderCrypto.md5Hex(raw)
@@ -105,6 +109,7 @@ enum CloudDiskResolver {
         switch platform {
         case .netease: entry = try await loadNetease()
         case .kugou: entry = try await loadKugou()
+        case .qq: entry = try await loadQQ()
         default: throw colderError("\(platform.displayName)没有可用的网盘接口")
         }
         storeCache(platform, entry)
@@ -117,12 +122,20 @@ enum CloudDiskResolver {
         var tracks: [Track] = []
         var seen = Set<String>()
         for page in 0..<10 {
-            let batch = try await service.cloudSongs(limit: 200, offset: page * 200)
-            for track in batch where !seen.contains(track.id) {
-                seen.insert(track.id)
-                tracks.append(track)
+            do {
+                let batch = try await service.cloudSongs(limit: 200, offset: page * 200)
+                for track in batch where !seen.contains(track.id) {
+                    seen.insert(track.id)
+                    tracks.append(track)
+                }
+                if batch.count < 200 { break }
+            } catch {
+                // 已拉到的先显示/缓存，第二页取消或失败不整单丢弃
+                // （真机第一页 200 首后报 cancelled 就是这么丢的）。
+                if tracks.isEmpty { throw error }
+                AppLog.warn("云盘", "网易云盘第\(page + 1)页失败，保留已拉 \(tracks.count) 首：\(error.localizedDescription)")
+                break
             }
-            if batch.count < 200 { break }
         }
         return CacheEntry(fingerprint: identityFingerprint(.netease),
                           fetchedAt: Date(), tracks: tracks)
@@ -146,6 +159,22 @@ enum CloudDiskResolver {
         }
         return CacheEntry(fingerprint: identityFingerprint(.kugou),
                           fetchedAt: Date(), tracks: tracks, kugouIDs: kugouIDs)
+    }
+
+    private static func loadQQ() async throws -> CacheEntry {
+        let service = QQMusicAPIService()
+        var tracks: [Track] = []
+        var seen = Set<String>()
+        for page in 1...10 {
+            let batch = try await service.cloudSongs(page: page, pageSize: 100)
+            for track in batch where !seen.contains(track.id) {
+                seen.insert(track.id)
+                tracks.append(track)
+            }
+            if batch.count < 100 { break }
+        }
+        return CacheEntry(fingerprint: identityFingerprint(.qq),
+                          fetchedAt: Date(), tracks: tracks)
     }
 
     // MARK: 取链兜底腿
@@ -181,6 +210,12 @@ enum CloudDiskResolver {
             cloudTrack.quality = track.quality
             let info = try await NeteaseAPIService().streamURL(for: cloudTrack)
             AppLog.info("云盘", "网易云盘取链成功 音质=\(info.quality) 地址=\(AppLog.safeURL(info.url))")
+            return (info.url, info.quality)
+        case .qq:
+            var cloudTrack = hit
+            cloudTrack.quality = track.quality
+            let info = try await QQMusicAPIService().streamURL(for: cloudTrack)
+            AppLog.info("云盘", "QQ 云盘取链成功 音质=\(info.quality) 地址=\(AppLog.safeURL(info.url))")
             return (info.url, info.quality)
         case .kugou:
             let ids = cachedEntry(.kugou)?.kugouIDs[hit.sid.uppercased()]

@@ -383,13 +383,23 @@ final class NeteaseAPIService: PlatformService {
                     AppLog.warn("取链-网易", "档位 \(level) 回包无 data 条目 code=\(cdInt(data, "code"))，降档继续")
                     continue
                 }
-                if let urlStr = item["url"] as? String, !urlStr.isEmpty,
-                   let url = URL(string: urlStr) {
-                    // 上游实际档位：level 字段优先，缺了按 br 估（320000→320k）。
+                if let rawURL = item["url"] as? String, !rawURL.isEmpty {
+                    // 直链升 https（http 直链真机 -1102）。
+                    let urlStr = rawURL.hasPrefix("http://")
+                        ? "https://" + rawURL.dropFirst("http://".count) : rawURL
+                    guard let url = URL(string: urlStr) else { continue }
+                    // 探活：取到链但 CDN 403 时当该档失败降档重取，
+                    // 全档 403 抛错落云盘→落雪，不停在死链上（真机实测）。
+                    let probe = await Self.probeStreamURL(url)
                     let served = cdStr(item, "level")
                     let quality = served.isEmpty ? qualityFromBR(cdInt(item, "br")) : qualityFromLevel(served)
-                    AppLog.info("取链-网易", "取链成功 请求档位=\(level) 实际level=\(served.isEmpty ? "缺失" : served) br=\(cdInt(item, "br")) 归一档位=\(quality) 地址=\(AppLog.safeURLString(urlStr)) 长度=\(urlStr.count)")
-                    return StreamInfo(url: url, quality: quality, fromLX: false)
+                    AppLog.info("取链-网易", "档位=\(level) 实际level=\(served.isEmpty ? "缺失" : served) br=\(cdInt(item, "br")) fee=\(cdInt(item, "fee")) payed=\(cdInt(item, "payed")) 探活http=\(probe) 地址=\(AppLog.safeURLString(urlStr))")
+                    if probe == 200 || probe == 206 {
+                        return StreamInfo(url: url, quality: quality, fromLX: false)
+                    }
+                    AppLog.warn("取链-网易", "档位 \(level) 直链探活失败 http=\(probe)，降档重取")
+                    lastError = colderError("网易直链不可用（http \(probe)）")
+                    continue
                 }
                 AppLog.warn("取链-网易", "档位 \(level) 未给地址 code=\(cdInt(data, "code")) itemLevel=\(cdStr(item, "level")) br=\(cdInt(item, "br")) url为空=\((item["url"] as? String ?? "").isEmpty)，降档继续")
             } catch {
@@ -399,6 +409,20 @@ final class NeteaseAPIService: PlatformService {
         }
         AppLog.error("取链-网易", "全部档位取链失败 《\(track.title)》-\(track.artist)：\(AppLog.scrub(lastError?.localizedDescription ?? "上游未给地址"))")
         throw lastError ?? colderError("网易取链失败")
+    }
+
+    /// 直链 Range 探活（bytes=0-1）：回 http 状态，网络失败回 0。
+    private static func probeStreamURL(_ url: URL) async -> Int {
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            return (resp as? HTTPURLResponse)?.statusCode ?? 0
+        } catch {
+            return 0
+        }
     }
 
     private func qualityFromLevel(_ level: String) -> String {

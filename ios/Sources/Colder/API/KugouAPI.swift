@@ -310,6 +310,18 @@ final class KugouAPIService: PlatformService {
     /// RSA+AES+一次网络（10 分钟内只试一次）。
     private static var lastRegisterFailureAt: Date?
 
+    /// 登录成功后立即注册设备拿 dfid（lizikun 登录→register→画像/VIP；
+    /// 不注册 dfid="-" 时歌单/会员/云盘全被拒 20017/20010）。
+    @discardableResult
+    func registerDeviceAfterLogin() async -> Bool {
+        for attempt in 0..<3 {
+            if await registerDevice() { return true }
+            AppLog.warn("酷狗", "登录后注册设备第\(attempt + 1)次失败")
+            try? await Task.sleep(nanoseconds: 800_000_000)
+        }
+        return false
+    }
+
     private func registerDevice() async -> Bool {
         if let last = Self.lastRegisterFailureAt,
            Date().timeIntervalSince(last) < 600 {
@@ -652,6 +664,7 @@ final class KugouAPIService: PlatformService {
 
     /// legacy playInfo（m.kugou.com，浏览器 UA）。
     private func legacyPlayInfo(hash: String) async -> String? {
+        AppLog.info("酷狗取链", "legacy playInfo 开始")
         guard let url = URL(string: "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=\(hash)") else { return nil }
         do {
             let (data, _) = try await ColderHTTP.fetch(
@@ -673,6 +686,7 @@ final class KugouAPIService: PlatformService {
 
     /// 网页 getdata（wwwapi.kugou.com，hash 大写；实际档位未知，回 ""）。
     private func webPlayURL(hash: String) async -> String? {
+        AppLog.info("酷狗取链", "网页 getdata 开始")
         var comps = URLComponents(string: "https://wwwapi.kugou.com/yy/index.php")
         comps?.queryItems = [
             URLQueryItem(name: "r", value: "play/getdata"),
@@ -1218,14 +1232,15 @@ extension KugouAPIService {
               let cipherBytes = Data(base64Encoded: aes.base64, options: .ignoreUnknownCharacters) else {
             throw colderError("酷狗云盘请求加密失败")
         }
-        // signParamsKey 是标准族（appid 1005 / clientver 20489），与 params
-        // 里的 appid/clientver 必须同族，混族上游报 20006。
+        // Coda 云盘构造：概念版族 appid 3116 / clientver 11440，
+        // key=MD5(3116+lite盐+11440+时间戳)；旧标准族 1005/20489
+        // 与扫码 token 发行族不一致，登录态也被拒 20010。
         let params: [String: String] = [
             "clienttime": String(clienttime),
             "mid": device.mid,
-            "key": Self.signParamsKey(data: String(clienttime)),
-            "clientver": "20489",
-            "appid": "1005",
+            "key": ColderCrypto.md5Hex("3116" + Self.androidLiteSalt + "11440" + String(clienttime)),
+            "clientver": "11440",
+            "appid": "3116",
             "p": p,
         ]
         let res = try await gateway(path: "/v1/get_list",

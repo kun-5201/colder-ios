@@ -315,6 +315,7 @@ final class MembershipStore: ObservableObject {
             "userid": cred.userid,
             "busi_type": "concept",
             "product_type": "svip",
+            "opt_product_types": "dvip,qvip",
         ]
         // android 签名：salt + 按 key 排序的 k=v 串 + salt，MD5。
         let salt = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA"
@@ -335,8 +336,8 @@ final class MembershipStore: ObservableObject {
             "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F",
             "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADprotocol-wifi",
         ]
-        let cookie = KugouAuth.cookieHeader()
-        if !cookie.isEmpty { headers["Cookie"] = cookie }
+        // Coda get_union_vip 不发 Cookie，只带 UA/mid/dfid；整罐 web
+        // cookie（含浏览器 kg_dfid）会让上游拒认凭证。
         // 注意：URL query 里带 token，绝不把 URL 记进日志。
         let (obj, _) = try await AuthHTTP.json(url: url, headers: headers)
         let errorCode = jsonInt(obj, "error_code", "errcode")

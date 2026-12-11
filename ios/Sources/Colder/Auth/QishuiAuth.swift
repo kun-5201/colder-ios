@@ -353,22 +353,40 @@ guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] 
 throw AuthError.invalidResponse("取 access_code 返回无法解析")
 }
 try Self.checkResponse(obj, stage: "换 access_code")
+// 真机回包 data 为空字典、字段不在 data 里（2026-12-12 日志
+// data键=空）：全回包递归找 access_code/open_id，顶层/嵌套都认。
 let cd = jsonDict(obj["data"])
-let accessCode = jsonStr(cd, "access_code")
-let openId = jsonStr(cd, "open_id", "open_uid")
+func deepFind(_ any: Any?, _ keys: [String]) -> String {
+    if let d = any as? [String: Any] {
+        let v = jsonStr(d, keys.first ?? "", keys.count > 1 ? keys[1] : (keys.first ?? ""))
+        if !v.isEmpty { return v }
+        for value in d.values {
+            let found = deepFind(value, keys)
+            if !found.isEmpty { return found }
+        }
+    } else if let arr = any as? [Any] {
+        for value in arr {
+            let found = deepFind(value, keys)
+            if !found.isEmpty { return found }
+        }
+    }
+    return ""
+}
+let accessCode = deepFind(obj, ["access_code", "accessCode"])
+let openId = deepFind(obj, ["open_id", "open_uid"])
 guard !accessCode.isEmpty, !openId.isEmpty else {
-AppLog.error("登录-汽水", "换 access_code 回包缺字段 access_code长度=\(accessCode.count) open_id长度=\(openId.count) data键=\(cd.keys.sorted().joined(separator: ","))")
-throw AuthError.invalidResponse("取 access_code 返回缺字段")
+AppLog.error("登录-汽水", "换 access_code 回包缺字段 access_code长度=\(accessCode.count) open_id长度=\(openId.count) 顶层键=\(obj.keys.sorted().joined(separator: ",")) data键=\(cd.keys.sorted().joined(separator: ",")) status_code=\(jsonInt(obj, "status_code"))")
+throw AuthError.invalidResponse("取 access_code 返回缺字段（顶层键 \(obj.keys.sorted().joined(separator: ","))）")
 }
 AppLog.info("登录-汽水", "已换到 access_code（长度=\(accessCode.count)），开始换 ticket")
 var cred = Credential(
 deviceId: deviceId, accessCode: accessCode, openId: openId,
 ticket: "", guardKey: "", guardCert: "", guardTsSign: "",
-expiresAt: Self.expiryMillis(cd["expires_time"]),
+expiresAt: Self.expiryMillis(cd["expires_time"] ?? obj["expires_time"]),
 userId: "", nickname: "", avatarURL: "", isVip: false,
 savedAt: Date().timeIntervalSince1970
 )
-cred = try await exchangeTicket(credential: cred, expiresTime: cd["expires_time"])
+cred = try await exchangeTicket(credential: cred, expiresTime: cd["expires_time"] ?? obj["expires_time"])
 return cred
 }
 
@@ -483,10 +501,11 @@ let (data, _, _) = try await AuthHTTP.raw(url: url, headers: ["user-agent": ua])
 guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false}
 try checkResponse(obj, stage: "续期 access_code")
 let cd = jsonDict(obj["data"])
-let newCode = jsonStr(cd, "access_code")
+let newCode = jsonStr(cd, "access_code").isEmpty
+    ? jsonStr(obj, "access_code") : jsonStr(cd, "access_code")
 guard !newCode.isEmpty else { return false}
 cred.accessCode = newCode
-cred = try await auth.exchangeTicket(credential: cred, expiresTime: cd["expires_time"])
+cred = try await auth.exchangeTicket(credential: cred, expiresTime: cd["expires_time"] ?? obj["expires_time"])
 let savedOK = ColderKeychain.save(cred, for:.qishui)
 AppLog.info("登录-汽水", "access_code/ticket 续期完成 落盘=\(savedOK)")
 return savedOK
@@ -529,9 +548,9 @@ return AuthHTTP.formEncode(pairs)
 }
 
 private static func checkResponse(_ obj: [String: Any], stage: String = "") throws {
-var code = 0
-if let n = obj["err_no"] as? NSNumber { code = n.intValue}
-else if let n = jsonDict(obj["data"])["error_code"] as? NSNumber { code = n.intValue}
+var code = jsonInt(obj, "err_no")
+if code == 0 { code = jsonInt(jsonDict(obj["data"]), "error_code") }
+if code == 0 { code = jsonInt(obj, "status_code") }
 guard code == 0 else {
 let msg = jsonStr(obj, "err_msg").isEmpty
 ? jsonStr(jsonDict(obj["data"]), "err_msg"): jsonStr(obj, "err_msg")

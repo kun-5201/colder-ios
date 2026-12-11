@@ -233,6 +233,9 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             throw AuthError.invalidResponse("登录凭证保存失败，请重新扫码")
         }
         AppLog.info("登录-酷狗", "登录完成 昵称=\(credential.nickname) vipType=\(vipType) vip=\(Self.vipLabel(for: vipType) ?? "无") webCookies键数=\(webCookies.count)")
+        // 立即注册设备：dfid 与 token 同代绑定，歌单/会员/云盘才认。
+        let registered = await KugouAPIService().registerDeviceAfterLogin()
+        AppLog.info("登录-酷狗", "登录后注册设备结果=\(registered ? "成功" : "失败（后续接口被拒时自动重试）") dfid=\(KugouDevice.current().dfid == "-" ? "未注册" : "已注册")")
         let account = AuthStore.Account(
             platform: .kugou,
             nickname: credential.nickname,
@@ -276,8 +279,10 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             "token=\(cred.token)",
             "KUGOU_API_MID=\(dev.mid)",
         ]
+        // kg_dfid 是浏览器设备 dfid，透传进 Android 网关会被拒 20010
+        // （lizikun 实测结论），与 dfid 一起剔除，只发注册 dfid。
         let handled: Set<String> = ["userid", "user_id", "token", "KUGOU_API_MID",
-                                    "dfid", "vipType", "vip_token"]
+                                    "dfid", "kg_dfid", "vipType", "vip_token"]
         for k in cred.webCookies.keys.sorted() where !handled.contains(k) {
             if let v = cred.webCookies[k], !v.isEmpty { parts.append("\(k)=\(v)") }
         }
@@ -361,7 +366,17 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
 // 统一口径：guid 去横线小写，mid=MD5(guid) 完整转十进制。
 // 之后镜像 guid/dfid 回 UserDefaults，老读者读到的也是同一份。
 enum KugouDevice {
+    /// 并发保护：取链/歌词/会员多路同时读设备身份，current() 可能
+    /// persist 写 Keychain/UserDefaults，无锁并发是数据竞争面。
+    private static let lock = NSLock()
+
     static func current() -> KugouAuth.DeviceIdentity {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentLocked()
+    }
+
+    private static func currentLocked() -> KugouAuth.DeviceIdentity {
         let defaults = UserDefaults.standard
         let udGuid = defaults.string(forKey: "colder.kugou.guid") ?? ""
         let udDfid = defaults.string(forKey: "colder.kugou.dfid") ?? ""
@@ -408,13 +423,17 @@ enum KugouDevice {
     /// register_dev 拿到 dfid 后回写同一处（API 侧调这里）
     static func saveDfid(_ dfid: String) {
         guard isRealDfid(dfid) else { return }
-        var d = current()
+        lock.lock()
+        defer { lock.unlock() }
+        var d = currentLocked()
         guard d.dfid != dfid else { return }
         d.dfid = dfid
         persist(d)
     }
 
     static func save(_ device: KugouAuth.DeviceIdentity) {
+        lock.lock()
+        defer { lock.unlock() }
         persist(normalize(device))
     }
 

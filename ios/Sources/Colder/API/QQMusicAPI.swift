@@ -807,6 +807,55 @@ final class QQMusicAPIService: PlatformService {
         let tracks = cdArr(data, "songlist").compactMap { qqTrack($0) }
         return tracks.isEmpty ? nil : tracks
     }
+    // MARK: 云盘（用户 2026-12-12 纠正：QQ 有网盘接口）
+    /// QQ 云盘列表：musicu music.cloud.CloudSvr / GetCloudSongList
+    /// （网页版云盘 XHR 同款，songList 行含 songName/singer/albumName/
+    /// interval）。带登录 comm（authst=musickey）+ 整罐 Cookie。
+    /// 本地实测未登录：模块存在，req_0 code=500003/510000（需登录），
+    /// 不是接口不存在。行字段多形态兜底解析；sid 取 songMid/mid，
+    /// 取链走通用 QQ streamURL（云盘歌对上曲库才可播，播不了上层
+    /// 接着走落雪，不编假地址）。
+    func cloudSongs(page: Int = 1, pageSize: Int = 100) async throws -> [Track] {
+        guard isLoggedIn else { throw colderError("QQ 未登录，云盘不可用") }
+        let param: [String: Any] = [
+            "page": page, "pageSize": pageSize,
+            "offset": (page - 1) * pageSize, "limit": pageSize,
+            "start": (page - 1) * pageSize, "count": pageSize,
+        ]
+        let data: [String: Any]
+        do {
+            data = try await musicuAuth(module: "music.cloud.CloudSvr",
+                                        method: "GetCloudSongList", param: param)
+        } catch {
+            AppLog.error("云盘", "QQ 云盘 GetCloudSongList 失败 page=\(page)：\(error.localizedDescription)")
+            throw colderError("QQ 云盘加载失败：\(error.localizedDescription)")
+        }
+        var rows = cdArr(data, "songList")
+        if rows.isEmpty { rows = cdArr(data, "songlist") }
+        if rows.isEmpty { rows = cdArr(data, "list") }
+        let tracks = rows.compactMap { row -> Track? in
+            let mid = cdFirstStr(row, "songMid", "songmid", "mid", "strMediaMid", "mediaMid")
+            let title = cdFirstStr(row, "songName", "songname", "name", "title")
+            guard !mid.isEmpty, !title.isEmpty else { return nil }
+            let singerRaw = row["singer"]
+            let artist: String
+            if let s = singerRaw as? String, !s.isEmpty { artist = s }
+            else {
+                artist = cdArr(row, "singer").map { cdStr($0, "name") }
+                    .filter { !$0.isEmpty }.joined(separator: " / ")
+            }
+            let albumMid = cdFirstStr(row, "albumMid", "albummid")
+            return Track(
+                sid: mid, platform: .qq, title: title,
+                artist: artist.isEmpty ? "未知歌手" : artist,
+                album: cdFirstStr(row, "albumName", "albumname", "album"),
+                coverURL: albumMid.isEmpty ? nil : URL(string: qqCover(albumMid)),
+                duration: TimeInterval(cdInt(row, "interval"))
+            )
+        }
+        AppLog.info("云盘", "QQ 云盘列表 page=\(page) 上游 \(rows.count) 行，归一化 \(tracks.count) 首 data键=\(data.keys.sorted().joined(separator: ","))")
+        return tracks
+    }
 }
 
 // MARK: - 小工具

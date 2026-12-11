@@ -11,7 +11,7 @@ import SwiftUI
 ///   和九宫格（选舞台特效）。两个面板互斥，点外面收起，再点按钮收起。
 /// - 横屏顶行照 lizikun：返回胶囊贴左、播放胶囊居中、设置/形态胶囊贴右。
 /// - 左下角当前歌词小行 + 歌手名（照 lizikun）。
-/// - HUD 闲置 2.6 秒自动藏起，点一下屏幕唤醒；面板开着时不藏。
+/// - HUD 默认保持可见，闲置 8 秒才藏（旧 2.6 秒藏太快、真机看不见），点屏唤醒；面板开着不藏。顶行/左下歌词带深色实底玻璃，浅色舞台（504 白底）也读得清。
 /// - 返回回播放页，歌不停。
 struct StagePageView: View {
     @ObservedObject var engine: PlaybackStore
@@ -47,7 +47,7 @@ struct StagePageView: View {
         hudVisible = true
         hudTask?.cancel()
         hudTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
             guard !Task.isCancelled else { return }
             if !showPicker && !showSettings {
                 hudVisible = false
@@ -82,7 +82,9 @@ struct StagePageView: View {
                         topRow(geo: geo, isLandscape: isLandscape)
                     }
                     Spacer()
-                    if hudVisible {
+                    // 504 气泡本身就是歌词，左下再显示一遍重复且白底看不见，
+                    // 504 时隐藏左下歌词（其余舞台保留深色底可读版）。
+                    if hudVisible && bridge.currentForm.formId != "504" {
                         bottomCaption(geo: geo)
                         Spacer().frame(height: geo.size.height * 0.18)
                     }
@@ -187,7 +189,7 @@ struct StagePageView: View {
         .background(
             ZStack {
                 RoundedRectangle(cornerRadius: 18).fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 18).fill(Color(white: 0.08).opacity(0.55))
+                RoundedRectangle(cornerRadius: 18).fill(Color(white: 0.08).opacity(0.85))
             }
         )
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.14), lineWidth: 1))
@@ -214,7 +216,8 @@ struct StagePageView: View {
                 .font(.system(size: 15, weight: weight))
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
-                .background(.ultraThinMaterial, in: Circle())
+                .background(Color.black.opacity(0.72), in: Circle())
+                .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 2)
                 .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
         }
         .accessibilityLabel(label)
@@ -253,7 +256,8 @@ struct StagePageView: View {
                     }
                     .foregroundStyle(.white)
                     .frame(width: 76, height: 40)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(Color.black.opacity(0.72), in: Capsule())
+                    .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 2)
                     .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 1))
                 }
                 .accessibilityLabel("返回播放页")
@@ -267,7 +271,8 @@ struct StagePageView: View {
                     }
                     .foregroundStyle(.white)
                     .frame(width: 84, height: 40)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(Color.black.opacity(0.72), in: Capsule())
+                    .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 2)
                     .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 1))
                 }
                 .accessibilityLabel("舞台控制器")
@@ -280,7 +285,8 @@ struct StagePageView: View {
                     }
                     .foregroundStyle(.white)
                     .frame(width: 84, height: 40)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(Color.black.opacity(0.72), in: Capsule())
+                    .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 2)
                     .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 1))
                 }
                 .accessibilityLabel("选择舞台特效")
@@ -351,7 +357,8 @@ struct StagePageView: View {
         }
         .padding(.horizontal, compact ? 10 : 12)
         .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 20))
+        .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 3)
         .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white.opacity(0.28), lineWidth: 1))
         .frame(width: width)
     }
@@ -434,6 +441,11 @@ struct StagePageView: View {
                     .foregroundStyle(.white.opacity(0.75))
                     .lineLimit(1)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.18), lineWidth: 1))
+            .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 2)
             .frame(maxWidth: geo.size.width * 0.62, alignment: .leading)
             Spacer()
         }

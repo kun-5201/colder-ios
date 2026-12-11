@@ -53,8 +53,8 @@ struct MeView: View {
                 }
 
                 Section {
-                    // 网盘只保留有接口的网易/酷狗（用户 2026-12-12 定：
-                    // 没有网盘接口的就删除）；QQ/汽水/波点不显示入口/占位。
+                    // 网盘保留有接口的网易/酷狗/QQ（QQ 云盘 GetCloudSongList）；
+                    // 汽水/波点没有接口，入口删除不显示（用户 2026-12-12 定）。
                     ForEach(loginPlatforms.filter { CloudDiskResolver.supports($0) }) { platform in
                         NavigationLink {
                             CloudDiskView(platform: platform)
@@ -65,7 +65,7 @@ struct MeView: View {
                 } header: {
                     Text("网盘")
                 } footer: {
-                    Text("网易/酷狗登录后可看云盘里的歌并播放；官方取链失败时也会先到云盘里找这首歌。")
+                    Text("网易/酷狗/QQ 登录后可看云盘里的歌并播放；官方取链失败时也会先到云盘里找这首歌。")
                 }
 
                 Section {

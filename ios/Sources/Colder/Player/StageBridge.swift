@@ -61,7 +61,16 @@ final class StageBridge: NSObject, ObservableObject {
     static let chromeHideScript = """
         (function () {
           var css = '#hint,#meta,.meta,#boot,#panel{display:none!important}'
-            + '.screen>.sbar,.screen>.nav,.screen>.hd,.screen>.rec,.screen>.bar,.screen>.home{display:none!important}';
+            + '.screen>.sbar,.screen>.nav,.screen>.hd,.screen>.rec,.screen>.bar,.screen>.home{display:none!important}'
+            // 504 已发送适配（用户 2026-12-12：不适配）：顶部留 HUD 高度
+            // 气泡不钻返回/胶囊/齿轮下；screen 铺满无圆角边；chat 填满
+            // 可用高度（输入条隐藏后不空一大片）；气泡宽度/字号按屏宽，
+            // 长歌词换行不溢出。横屏 HUD 矮，留白相应减小。
+            // 这些选择器只有 504 有，其余 9 舞台不受影响。
+            + '.screen{inset:0!important;border-radius:0!important;padding-top:122px!important;box-sizing:border-box!important}'
+            + '.chat{flex:1 1 auto!important;min-height:0!important}'
+            + '.bub{max-width:min(72vw,300px)!important;font-size:15px!important;line-height:21px!important;word-break:break-word!important}'
+            + '@media (orientation:landscape){.screen{padding-top:78px!important}.bub{max-width:min(46vw,340px)!important}}';
           var st = document.createElement('style');
           st.id = 'colder-chrome-hide';
           st.textContent = css;

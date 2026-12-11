@@ -128,18 +128,10 @@ enum AppLog {
     private static func write(_ level: Level, _ category: String, _ message: String) {
         if !started { start() }
         let clean = scrub(message)
-        // 拿不到锁（多半是持锁线程正在崩）就走裸 fd 直写，绝不死锁丢日志。
-        guard lock.try() else {
-            let line = "[\(level.rawValue)] [\(category)] \(clean)\n"
-            let bytes = Array(line.utf8)
-            if AppLogSignalFD >= 0 {
-                bytes.withUnsafeBufferPointer { ptr in
-                    if let base = ptr.baseAddress { _ = Darwin.write(AppLogSignalFD, base, ptr.count) }
-                }
-                fsync(AppLogSignalFD)
-            }
-            return
-        }
+        // 阻塞锁串行写：旧 try-lock 裸 fd 直写与 truncate 关 fd 竞态，
+        // 并发高峰（取链+歌词+会员同打日志）疑似 SIGTRAP 面之一
+        // （2026-12-12 日志定位）。信号 handler 仍走预打开 fd，不受影响。
+        lock.lock()
         defer { lock.unlock() }
         let line = "[\(stampFormatter.string(from: Date()))] [\(level.rawValue)] [\(category)] \(clean)\n"
         let data = Data(line.utf8)
