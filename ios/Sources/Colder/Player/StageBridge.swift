@@ -53,6 +53,22 @@ final class StageBridge: NSObject, ObservableObject {
 
     static let messageHandlerName = "colderStage"
 
+    /// 舞台只做播放页背景视觉：隐藏舞台自身的界面元素，避免和原生控件重叠。
+    /// 10 个舞台通用：底部 hint（粒子系）、歌曲 meta（504/519/664）、
+    /// boot 字（519）、调参 panel（001）；504 已发送另藏 iMessage 界面件
+    /// （状态栏占位 / 导航名 / 会话头头像歌名 / 语音气泡 / 输入条 / home 条），
+    /// 只留对话气泡歌词。舞台文件本身不改，宿主注入 CSS 隐藏。
+    static let chromeHideScript = """
+        (function () {
+          var css = '#hint,#meta,.meta,#boot,#panel{display:none!important}'
+            + '.screen>.sbar,.screen>.nav,.screen>.hd,.screen>.rec,.screen>.bar,.screen>.home{display:none!important}';
+          var st = document.createElement('style');
+          st.id = 'colder-chrome-hide';
+          st.textContent = css;
+          (document.head || document.documentElement).appendChild(st);
+        })();
+        """
+
     /// 转发脚本：只转发形态外发的四种类型；宿主合成事件直接忽略，不回环。
     static let forwardScript = """
         window.addEventListener('message', function (e) {
@@ -540,6 +556,11 @@ struct StageWebView: UIViewRepresentable {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true)
         config.userContentController.addUserScript(script)
+        let hideScript = WKUserScript(
+            source: StageBridge.chromeHideScript,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true)
+        config.userContentController.addUserScript(hideScript)
         config.userContentController.add(context.coordinator.handler, name: StageBridge.messageHandlerName)
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -630,6 +651,8 @@ final class StageWebViewCoordinator: NSObject, WKNavigationDelegate, UIGestureRe
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
         // 文档换了：ready 由形态自己发，桥的 2 秒兜底只在没 ready 时补发 init。
+        // 兜底再注入一次隐藏舞台界面元素的 CSS（user script 漏跑时也藏得住）。
+        webView.evaluateJavaScript(StageBridge.chromeHideScript, completionHandler: nil)
     }
 }
 

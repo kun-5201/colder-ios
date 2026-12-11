@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 发现页：顶部标题“发现”+ 平台 chips（5 平台，不含落雪自定义源）；
 /// 内容是该平台推荐歌曲（state.recommendations，进页/切平台时
-/// loadRecommendations）：先 8 张卡片网格（每行 4 张，TrackCardView），
+/// loadRecommendations）：先 9 张卡片网格（每行 3 张，TrackCardView），
 /// 其余歌曲列表混排（TrackRowView）；点歌 state.play(track, queue: 全部推荐)。
 /// 加载中/空/失败重试状态齐全；文字先显示、封面后渲染（组件已保证）；
 /// 界面里不写构建日期、版本号。
@@ -56,12 +56,12 @@ struct DiscoverView: View {
                     } else if tracks.isEmpty {
                         emptyState
                     } else {
-                        // 卡片网格：前 8 张，每行 4 张
+                        // 卡片网格：前 9 张，每行 3 张，留间距
                         LazyVGrid(
-                            columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
-                            spacing: 16
+                            columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                            spacing: 20
                         ) {
-                            ForEach(Array(tracks.prefix(8))) { track in
+                            ForEach(Array(tracks.prefix(9))) { track in
                                 Button { state.play(track, queue: tracks) } label: {
                                     TrackCardView(track: track)
                                 }
@@ -72,13 +72,13 @@ struct DiscoverView: View {
                         .padding(.top, 12)
 
                         // 列表区：其余推荐歌曲
-                        if tracks.count > 8 {
+                        if tracks.count > 9 {
                             Text("全部推荐")
                                 .font(.system(size: 17, weight: .bold))
                                 .padding(.horizontal, 20)
                                 .padding(.top, 24)
                             VStack(spacing: 0) {
-                                ForEach(Array(tracks.dropFirst(8))) { track in
+                                ForEach(Array(tracks.dropFirst(9))) { track in
                                     Button { state.play(track, queue: tracks) } label: {
                                         TrackRowView(track: track)
                                     }
@@ -150,13 +150,13 @@ struct DiscoverView: View {
                     .foregroundStyle(.secondary)
             }
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
-                spacing: 16
+                columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                spacing: 20
             ) {
-                ForEach(0..<8, id: \.self) { _ in
+                ForEach(0..<9, id: \.self) { _ in
                     RoundedRectangle(cornerRadius: 14)
                         .fill(Color(.secondarySystemBackground))
-                        .aspectRatio(4 / 5, contentMode: .fit)
+                        .aspectRatio(1, contentMode: .fit)
                 }
             }
         }

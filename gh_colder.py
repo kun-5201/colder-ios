@@ -18,7 +18,7 @@ API = "https://api.github.com"
 OWNER, REPO, BRANCH = "kun-5201", "colder-ios", "main"
 WORKDIR = "/home/hatch/workspace/colder-ios"
 SKIP_DIRS = {".git", ".build", "dist", "Payload"}
-SKIP_FILES = {"mockup.png", "mockup.html"}
+SKIP_FILES = {"mockup.png", "mockup.html", "media-generation-colder-home-mockup-3perrow-0-514cf92b-9086-4626-b65f-abc28f53109b.webp"}
 
 def gh(method, path, body=None):
     url = API + path

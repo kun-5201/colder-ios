@@ -45,12 +45,15 @@ struct CoverImageView: View {
     var cornerRadius: CGFloat = 12
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: gradientForTrack(track),
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        // 渐变底定尺寸、封面图 overlay 填充并裁剪：AsyncImage scaledToFill
+        // 的理想尺寸是原图大小，直接放 ZStack 会溢出网格格子、卡片贴在一起
+        // 没间距（首页截图实证），必须 overlay + clipped 锁在格子内。
+        LinearGradient(
+            colors: gradientForTrack(track),
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        .overlay {
             if let url = track.coverURL {
                 AsyncImage(url: url) { phase in
                     switch phase {
@@ -68,35 +71,33 @@ struct CoverImageView: View {
                     .foregroundStyle(.white.opacity(0.85))
             }
         }
+        .clipped()
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
     }
 }
 
-// MARK: - 推荐卡片（首页网格用：封面 4/5 + 播放角标 + 歌名 + 歌手）
+// MARK: - 推荐卡片（首页网格用：方形封面 + 歌名 + 歌手，封面不压播放按钮）
 struct TrackCardView: View {
     let track: Track
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ZStack {
-                CoverImageView(track: track, cornerRadius: 14)
-                    .aspectRatio(4 / 5, contentMode: .fit)
-                Image(systemName: "play.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Color(white: 0.13))
-                    .frame(width: 36, height: 36)
-                    .background(.white.opacity(0.92))
-                    .clipShape(Circle())
-            }
+        // 照确认效果图：方形封面，歌名/歌手在卡片下方居中。
+        VStack(alignment: .center, spacing: 0) {
+            // 封面方形完整显示，不压播放按钮（用户定：按钮太大盖封面，去掉；
+            // 点卡片本身就播）。
+            CoverImageView(track: track, cornerRadius: 14)
+                .aspectRatio(1, contentMode: .fit)
             // 文字先显示：歌名/歌手是 Text，封面还在加载时也已可见。
             Text(track.title)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 14, weight: .semibold))
                 .lineLimit(1)
+                .multilineTextAlignment(.center)
                 .padding(.top, 7)
             Text(track.artist)
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .multilineTextAlignment(.center)
                 .padding(.top, 2)
         }
     }

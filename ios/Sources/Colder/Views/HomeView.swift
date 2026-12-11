@@ -5,7 +5,7 @@ import SwiftUI
 /// - 全宽搜索栏（深色圆角，placeholder“点击搜索歌曲”，无红色四宫格按钮），点一下进搜索页
 /// - 哲风视频壁纸横幅 190pt、圆角 20（平台切换器，见 WallpaperBannerView）
 /// - “推荐”栏目：推荐歌曲（不是专辑），每张显示歌曲封面、歌名、歌手；
-///   首屏 8 张，每行 4 张、共 2 行排满；下滑继续加载更多推荐歌曲
+///   首屏 9 张，每行 3 张、共 3 行，卡片之间留间距；下滑继续加载更多推荐歌曲
 ///   （分页：先亮出已加载的下一批，滑到底自动再拉一批去重追加）；
 ///   点卡片只播歌（state.play），不进播放器页
 /// - 可下滑滚动（ScrollView）；无频道行；文字先显示、封面后渲染；
@@ -14,8 +14,8 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var state: ColderState
     @State private var showSearch = false
-    /// 已亮出的推荐歌曲数：首屏 8 张，下滑一批批加。
-    @State private var visibleCount = 8
+    /// 已亮出的推荐歌曲数：首屏 9 张（3 个一排，4 个太挤），下滑一批批加。
+    @State private var visibleCount = 9
     @State private var isLoading = true
     @State private var isLoadingMore = false
     /// 上游拉不到新歌了（去重后 0 新增），停在现有列表不再请求。
@@ -35,8 +35,10 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     // 品牌名（顶部不显示时间，直接从品牌名开始）
+                    // 照确认效果图：品牌名居中大字
                     Text("colder")
-                        .font(.system(size: 44, weight: .bold, design: .serif))
+                        .font(.system(size: 56, weight: .bold, design: .serif))
+                        .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
 
@@ -48,10 +50,10 @@ struct HomeView: View {
                             Spacer()
                         }
                         .font(.system(size: 15))
-                        .foregroundStyle(Color(white: 0.82))
+                        .foregroundStyle(Color(white: 0.35))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
-                        .colderGlass(cornerRadius: 24, dark: true)
+                        .colderGlass(cornerRadius: 24)
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 20)
@@ -77,7 +79,7 @@ struct HomeView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 20)
 
-                    // 推荐卡片：加载中占位 / 加载失败重试 / 8 张卡片（每行 4 张、共 2 行）
+                    // 推荐卡片：加载中占位 / 加载失败重试 / 9 张卡片（每行 3 张、共 3 行，留间距）
                     if isLoading && tracks.isEmpty {
                         loadingPlaceholder
                     } else if loadFailed && tracks.isEmpty {
@@ -91,8 +93,8 @@ struct HomeView: View {
                         .buttonStyle(.plain)
                     } else {
                         LazyVGrid(
-                            columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
-                            spacing: 16
+                            columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                            spacing: 20
                         ) {
                             ForEach(visibleTracks) { track in
                                 Button { state.play(track) } label: {
@@ -181,13 +183,13 @@ struct HomeView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
-                spacing: 16
+                columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                spacing: 20
             ) {
-                ForEach(0..<8, id: \.self) { _ in
+                ForEach(0..<9, id: \.self) { _ in
                     RoundedRectangle(cornerRadius: 14)
                         .fill(Color(.secondarySystemBackground))
-                        .aspectRatio(4 / 5, contentMode: .fit)
+                        .aspectRatio(1, contentMode: .fit)
                 }
             }
         }
@@ -225,7 +227,7 @@ struct HomeView: View {
     private func loadMore() async {
         guard !isLoading, !isLoadingMore, !tracks.isEmpty else { return }
         if visibleCount < tracks.count {
-            visibleCount = min(visibleCount + 8, tracks.count)
+            visibleCount = min(visibleCount + 9, tracks.count)
             return
         }
         guard !loadExhausted else { return }
@@ -233,14 +235,14 @@ struct HomeView: View {
         let added = await state.loadMoreRecommendations(for: state.currentPlatform)
         isLoadingMore = false
         if added > 0 {
-            visibleCount = min(visibleCount + 8, tracks.count)
+            visibleCount = min(visibleCount + 9, tracks.count)
         } else {
             loadExhausted = true
         }
     }
 
     private func reload() async {
-        visibleCount = 8
+        visibleCount = 9
         loadExhausted = false
         isLoading = true
         loadFailed = false

@@ -78,8 +78,13 @@ actor WallpaperService {
             guard let path, path.hasSuffix(".mp4"),
                   let videoURL = URL(string: Self.cdnBase + path)
             else { return nil }
+            // 封面图垫底：thumbPath 优先，其次非 mp4 的 previewPath；
+            // 视频加载中/失败时横幅显示封面，不黑屏。
+            let posterPath = item.thumbPath
+                ?? ((item.previewPath?.hasSuffix(".mp4") == false) ? item.previewPath : nil)
             return WallpaperVideo(
                 url: videoURL,
+                posterURL: posterPath.flatMap { URL(string: Self.cdnBase + $0) },
                 title: item.title,
                 platform: platforms[index % platforms.count]
             )
@@ -188,9 +193,10 @@ private struct WallpaperListItem: Decodable {
     var labelList: [String] = []
     var previewPath: String?
     var videoPath: String?
+    var thumbPath: String?
 
     enum CodingKeys: String, CodingKey {
-        case labelList, previewPath, videoPath
+        case labelList, previewPath, videoPath, thumbPath
     }
 
     init(from decoder: Decoder) throws {
@@ -198,6 +204,7 @@ private struct WallpaperListItem: Decodable {
         labelList = (try? container.decode([String].self, forKey: .labelList)) ?? []
         previewPath = try? container.decode(String.self, forKey: .previewPath)
         videoPath = try? container.decode(String.self, forKey: .videoPath)
+        thumbPath = try? container.decode(String.self, forKey: .thumbPath)
     }
 
     /// 列表里没有单独的标题字段，标题用标签拼。
@@ -207,26 +214,69 @@ private struct WallpaperListItem: Decodable {
 }
 
 // MARK: - 循环静音视频播放器（AVPlayerLayer，播完自动回到开头）
+
+/// 承载 AVPlayerLayer 的 UIView：layoutSubviews 里同步 layer 尺寸。
+/// 旧写法在 makeUIView/updateUIView 里给 layer.frame = view.bounds，
+/// TabView 分页里那时 bounds 还是零，之后没人再改，视频层一直零尺寸，
+/// 横幅只剩黑底（真机截图实证）。改成 layout 时同步，尺寸一到就铺满。
+final class PlayerLayerView: UIView {
+    let playerLayer = AVPlayerLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        playerLayer.videoGravity = .resizeAspectFill
+        layer.addSublayer(playerLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        playerLayer.frame = bounds
+    }
+}
+
 struct LoopingVideoView: UIViewRepresentable {
     let url: URL
+    /// 视频确认失败时回调（横幅退回封面图，不黑屏）。
+    var onFailed: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .black
-        let player = AVPlayer(url: url)
+    func makeUIView(context: Context) -> PlayerLayerView {
+        let view = PlayerLayerView()
+        // 带 Referer/UA 请求头建 asset（CDN 防盗链时裸 AVPlayer(url:) 会被拒）；
+        // 静音 + 不等缓冲攒够就播，ready 后再 play 一次确保真播放。
+        let asset = AVURLAsset(url: url, options: [
+            "AVURLAssetHTTPHeaderFieldsKey": [
+                "Referer": "https://haowallpaper.com/",
+                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+            ],
+        ])
+        let item = AVPlayerItem(asset: asset)
+        let player = AVPlayer(playerItem: item)
         player.isMuted = true
         player.actionAtItemEnd = .none
-        let layer = AVPlayerLayer(player: player)
-        layer.videoGravity = .resizeAspectFill
-        layer.frame = view.bounds
-        view.layer.addSublayer(layer)
+        player.automaticallyWaitsToMinimizeStalling = false
+        view.playerLayer.player = player
         context.coordinator.player = player
-        context.coordinator.layer = layer
+        context.coordinator.onFailed = onFailed
+        context.coordinator.statusObservation = item.observe(\.status, options: [.new]) { item, _ in
+            DispatchQueue.main.async {
+                switch item.status {
+                case .readyToPlay:
+                    player.play()
+                case .failed:
+                    context.coordinator.onFailed?()
+                default:
+                    break
+                }
+            }
+        }
         context.coordinator.endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
-            object: player.currentItem,
+            object: item,
             queue: .main
         ) { _ in
             player.seek(to: .zero)
@@ -236,30 +286,32 @@ struct LoopingVideoView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.layer?.frame = uiView.bounds
+    func updateUIView(_ uiView: PlayerLayerView, context: Context) {
+        context.coordinator.onFailed = onFailed
         if context.coordinator.player?.timeControlStatus != .playing {
             context.coordinator.player?.play()
         }
     }
 
-    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+    static func dismantleUIView(_ uiView: PlayerLayerView, coordinator: Coordinator) {
         coordinator.cleanup()
     }
 
     final class Coordinator {
         var player: AVPlayer?
-        var layer: AVPlayerLayer?
         var endObserver: NSObjectProtocol?
+        var statusObservation: NSKeyValueObservation?
+        var onFailed: (() -> Void)?
 
         func cleanup() {
             if let observer = endObserver {
                 NotificationCenter.default.removeObserver(observer)
                 endObserver = nil
             }
+            statusObservation?.invalidate()
+            statusObservation = nil
             player?.pause()
             player = nil
-            layer = nil
         }
     }
 }
@@ -272,6 +324,8 @@ struct LoopingVideoView: UIViewRepresentable {
 struct WallpaperBannerView: View {
     @EnvironmentObject private var state: ColderState
     @State private var pageIndex = 0
+    /// 播放失败的视频地址（退回封面图，不再重试建播放器）。
+    @State private var failedVideoURLs: Set<URL> = []
 
     private var platforms: [Platform] { Platform.allCases }
 
@@ -312,11 +366,22 @@ struct WallpaperBannerView: View {
         let platform = platforms[index]
         let pageVideo = video(for: index)
         ZStack {
-            // 视频只在当前页建播放器，其余页只显示渐变（省资源）；
-            // 拉不到视频时全部页都是渐变兜底，绝不白屏。
-            if let pageVideo, index == pageIndex {
-                LoopingVideoView(url: pageVideo.url)
-                    .id(pageVideo.url)
+            // 底：封面图（有就显示）或渐变；视频只在当前页建播放器，
+            // 盖在封面上面真播放；视频失败退回封面，横幅永不黑屏。
+            if let posterURL = pageVideo?.posterURL {
+                AsyncImage(url: posterURL) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFill()
+                    default:
+                        LinearGradient(
+                            colors: wallpaperGradient(for: index),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                }
+                .clipped()
             } else {
                 LinearGradient(
                     colors: wallpaperGradient(for: index),
@@ -324,24 +389,20 @@ struct WallpaperBannerView: View {
                     endPoint: .bottom
                 )
             }
+            if let pageVideo, index == pageIndex, !failedVideoURLs.contains(pageVideo.url) {
+                LoopingVideoView(url: pageVideo.url) {
+                    failedVideoURLs.insert(pageVideo.url)
+                }
+                .id(pageVideo.url)
+            }
             // 中央播放按钮（装饰，点击由整幅横幅的手势处理）
             Image(systemName: "play.fill")
-                .font(.system(size: 22))
+                .font(.system(size: 18))
                 .foregroundStyle(Color(white: 0.13))
-                .frame(width: 64, height: 64)
+                .frame(width: 48, height: 48)
                 .colderGlassCircle()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .topLeading) {
-            Text("视频壁纸 · 哲风壁纸")
-                .font(.system(size: 11))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .colderGlass(cornerRadius: 12, dark: true)
-                .padding(.leading, 14)
-                .padding(.top, 12)
-        }
         .overlay(alignment: .bottomLeading) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(pageVideo?.title ?? platform.displayName)

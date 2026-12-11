@@ -32,7 +32,7 @@ private struct PlayerContentView: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let itemSize = min(240, width * 0.55)
+            let itemSize = min(228, width * 0.54)
             ZStack(alignment: .topLeading) {
                 // 背景：舞台开时是舞台画面，关时是深色渐变。
                 if stageEnabled {
@@ -45,6 +45,19 @@ private struct PlayerContentView: View {
                     )
                     .ignoresSafeArea()
                 }
+
+                // 顶部/底部压暗渐变：舞台只做背景，顶栏和底部控制区落在
+                // 干净区域上，不和舞台元素混在一起。
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(0.45), .clear],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: 110)
+                    Spacer()
+                    LinearGradient(colors: [.clear, .black.opacity(0.55)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: 300)
+                }
+                .allowsHitTesting(false)
 
                 VStack(spacing: 0) {
                     topBar
@@ -84,10 +97,18 @@ private struct PlayerContentView: View {
                     .padding(.top, 4)
 
                     artistBlock
-                    bottomDock(width: width - 32)
+                    bottomDock(width: width - 56)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 12)
+                        .background(.black.opacity(0.35),
+                                    in: RoundedRectangle(cornerRadius: 24))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 24)
+                                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                        )
                         .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .padding(.bottom, 20)
+                        .padding(.top, 10)
+                        .padding(.bottom, 16)
                 }
                 .frame(width: width, height: geo.size.height, alignment: .topLeading)
             }
@@ -199,12 +220,12 @@ private struct PlayerContentView: View {
                     .foregroundStyle(.white.opacity(0.7))
                     .monospacedDigit()
                     .frame(width: 38, alignment: .trailing)
-                Slider(
+                SlimSlider(
                     value: Binding(
                         get: { sliderValue },
                         set: { scrubValue = $0 }
                     ),
-                    in: 0...max(engine.duration, 1),
+                    range: 0...max(engine.duration, 1),
                     onEditingChanged: { editing in
                         isScrubbing = editing
                         if !editing {
@@ -243,9 +264,9 @@ private struct PlayerContentView: View {
                 Spacer()
                 Button { engine.toggle() } label: {
                     Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 30))
+                        .font(.system(size: 26))
                         .foregroundStyle(.white)
-                        .frame(width: 68, height: 68)
+                        .frame(width: 60, height: 60)
                         .background(.white.opacity(0.16), in: Circle())
                 }
                 .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
@@ -273,10 +294,10 @@ private struct PlayerContentView: View {
                 Image(systemName: "speaker.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.6))
-                Slider(value: Binding(
+                SlimSlider(value: Binding(
                     get: { engine.volume },
                     set: { engine.volume = $0 }
-                ), in: 0...1)
+                ), range: 0...1)
                 .accessibilityLabel("音量")
                 Image(systemName: "speaker.wave.3.fill")
                     .font(.system(size: 12))
@@ -339,5 +360,61 @@ private struct PlayerContentView: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - 细滑块（进度 / 音量共用）
+
+/// 自绘细滑块：系统 Slider 在 iOS 26 上滑块是特别大的胶囊（真机截图），
+/// 照 lizikun 播放页做细轨道 + 小圆点，拖动/点按都定位，互不重叠。
+private struct SlimSlider: View {
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var onEditingChanged: ((Bool) -> Void)? = nil
+    @State private var dragging = false
+
+    private var fraction: Double {
+        let span = range.upperBound - range.lowerBound
+        guard span > 0 else { return 0 }
+        return min(1, max(0, (value - range.lowerBound) / span))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let knob: CGFloat = 16
+            let x = knob / 2 + (width - knob) * CGFloat(fraction)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(height: 4)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: max(4, x), height: 4)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: knob, height: knob)
+                    .shadow(color: .black.opacity(0.3), radius: 3, x: 0, y: 1)
+                    .offset(x: x - knob / 2)
+            }
+            .frame(width: width, height: 28)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        if !dragging {
+                            dragging = true
+                            onEditingChanged?(true)
+                        }
+                        let f = min(1, max(0, gesture.location.x / max(width, 1)))
+                        value = range.lowerBound + f * (range.upperBound - range.lowerBound)
+                    }
+                    .onEnded { _ in
+                        dragging = false
+                        onEditingChanged?(false)
+                    }
+            )
+        }
+        .frame(height: 28)
     }
 }

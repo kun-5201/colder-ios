@@ -114,6 +114,8 @@ extension PlatformService {
 struct WallpaperVideo: Identifiable, Hashable {
     var id: String { url.absoluteString }
     var url: URL
+    /// 壁纸封面图（视频加载中/失败时垫底，横幅永不黑屏）。
+    var posterURL: URL? = nil
     var title: String
     /// 该视频属于哪个平台的壁纸页（手动滑一张换一个平台时跟着切）
     var platform: Platform

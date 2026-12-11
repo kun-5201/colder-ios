@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// 迷你播放条：有正在播的歌时显示在 tab 栏上方。
-/// 封面小图 + 歌名 + 播放/暂停，点一下进播放器页（state.openPlayer()）。
+/// 封面小图 + 歌名 + 上一首/播放暂停/下一首，点条本身进播放器页
+/// （state.openPlayer()）；按钮点按不进播放器（Button 优先于条的手势）。
 struct MiniPlayerBar: View {
     @EnvironmentObject private var state: ColderState
 
@@ -20,15 +21,35 @@ struct MiniPlayerBar: View {
                         .lineLimit(1)
                 }
                 Spacer()
+                // 上一首 / 播放暂停 / 下一首（切歌走 engine 原有逻辑，
+                // 哲风壁纸跟着换）。
+                Button { state.player.previous() } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("上一首")
                 Button {
                     state.player.toggle()
                 } label: {
                     Image(systemName: state.player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 18))
                         .foregroundStyle(.primary)
+                        .frame(width: 40, height: 40)
+                        .overlay(Circle().stroke(Color.primary.opacity(0.35), lineWidth: 1.5))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(state.player.isPlaying ? "暂停" : "播放")
+                Button { state.player.next() } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.primary)
                         .frame(width: 36, height: 36)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("下一首")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -41,11 +62,23 @@ struct MiniPlayerBar: View {
     }
 }
 
+/// 迷你播放条挂载：用 safeAreaInset 在页面底部留出它的位置，
+/// 内容区滑到底不被迷你条和 tab 栏压住（overlay 压内容是旧 bug，
+/// 首页截图歌名和 tab 文字重叠）。无正在播的歌时不占地方。
+private struct MiniPlayerBarModifier: ViewModifier {
+    @EnvironmentObject private var state: ColderState
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if state.player.currentTrack != nil {
+                MiniPlayerBar()
+            }
+        }
+    }
+}
+
 extension View {
-    /// 在页面底部叠一层迷你播放条（无正在播的歌时不占地方）。
-    /// RootView 不在本组手里，所以首页/搜索/历史/“我”各页自己挂这一层；
-    /// 总协调如把 MiniPlayerBar 收到 RootView 里全局挂一次，这四处可删。
     func withMiniPlayerBar() -> some View {
-        overlay(alignment: .bottom) { MiniPlayerBar() }
+        modifier(MiniPlayerBarModifier())
     }
 }

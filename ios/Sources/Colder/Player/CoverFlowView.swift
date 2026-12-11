@@ -181,21 +181,23 @@ struct CoverFlowView: View {
     }
 
     private func baseMetrics(for offset: Int) -> Metrics {
-        let step1: CGFloat = itemSize * 128 / 188
-        let step2: CGFloat = itemSize * 224 / 188
-        let z1: CGFloat = 110
-        let z2: CGFloat = 200
+        // 卡片间距拉开（用户 2026-12-11 定：太挤）：两侧偏移加大、缩放更小、
+        // 转角更大，中间卡完整显示，两边只露头不贴紧。
+        let step1: CGFloat = itemSize * 152 / 188
+        let step2: CGFloat = itemSize * 252 / 188
+        let z1: CGFloat = 170
+        let z2: CGFloat = 270
         switch offset {
         case 0:
             return Metrics(offsetX: 0, scale: 1.04, rotateY: 0, opacity: 1)
         case -1:
-            return Metrics(offsetX: -step1, scale: 1100 / (1100 + z1), rotateY: 40, opacity: 0.88)
+            return Metrics(offsetX: -step1, scale: 1100 / (1100 + z1), rotateY: 45, opacity: 0.85)
         case 1:
-            return Metrics(offsetX: step1, scale: 1100 / (1100 + z1), rotateY: -40, opacity: 0.88)
+            return Metrics(offsetX: step1, scale: 1100 / (1100 + z1), rotateY: -45, opacity: 0.85)
         case -2:
-            return Metrics(offsetX: -step2, scale: 1100 / (1100 + z2), rotateY: 50, opacity: 0.5)
+            return Metrics(offsetX: -step2, scale: 1100 / (1100 + z2), rotateY: 55, opacity: 0.45)
         case 2:
-            return Metrics(offsetX: step2, scale: 1100 / (1100 + z2), rotateY: -50, opacity: 0.5)
+            return Metrics(offsetX: step2, scale: 1100 / (1100 + z2), rotateY: -55, opacity: 0.45)
         default:
             return Metrics(offsetX: 0, scale: 1, rotateY: 0, opacity: 0)
         }
