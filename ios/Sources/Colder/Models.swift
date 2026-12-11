@@ -126,4 +126,6 @@ struct WallpaperVideo: Identifiable, Hashable {
     var height: Int = 0
     /// K 档（列表 rlevel：4=4K 原图、3=2K 级、2=1080、1=720 级）。
     var rlevel: Int = 0
+    /// 哲风条目 id，登录后 getCompleteUrl 拿原画质用。
+    var wtId: String = 
 }

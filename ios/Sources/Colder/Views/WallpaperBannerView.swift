@@ -116,7 +116,7 @@ actor WallpaperService {
         let plain = try Self.decryptEnvelope(data)
         let result = try JSONDecoder().decode(WallpaperListResponse.self, from: plain)
         let platforms = Platform.allCases
-        return result.list.enumerated().compactMap { index, item in
+        var videos = result.list.enumerated().compactMap { index, item in
             // 播放文件优先 previewPath（960x540/5s/30fps），
             // videoPath 是降清最低档（640x360/2s）只作兜底——旧顺序正是播了最低档。
             let path = (item.previewPath?.hasSuffix(".mp4") == true ? item.previewPath : nil)
@@ -135,9 +135,21 @@ actor WallpaperService {
                 platform: platforms[index % platforms.count],
                 width: Int(item.rw ?? "") ?? 0,
                 height: Int(item.rh ?? "") ?? 0,
-                rlevel: item.rlevel ?? 0
+                rlevel: item.rlevel ?? 0,
+                wtId: item.wtId ?? ""
             )
         }
+        // 已登录哲风：前 6 条换原画质直链（4K/2K），拿不到保留 preview
+        // 并如实记实际分辨率；未登录直接 preview，不冒充 4K。
+        if HaoWallpaperAuth.isLoggedIn {
+            for i in videos.indices.prefix(6) {
+                if let u = await HaoWallpaperAuth.completeURL(wtId: videos[i].wtId) {
+                    AppLog.info("壁纸", "原画质播放 \(videos[i].width)x\(videos[i].height) rlevel=\(videos[i].rlevel)")
+                    videos[i].url = u
+                }
+            }
+        }
+        return videos
     }
 
     /// 400/429（站方限流）退避重试最多 3 次（2 秒、4 秒）。
@@ -247,9 +259,10 @@ private struct WallpaperListItem: Decodable {
     var rw: String?
     var rh: String?
     var rlevel: Int?
+    var wtId: String?
 
     enum CodingKeys: String, CodingKey {
-        case labelList, previewPath, videoPath, thumbPath, rw, rh, rlevel
+        case labelList, previewPath, videoPath, thumbPath, rw, rh, rlevel, wtId
     }
 
     init(from decoder: Decoder) throws {
@@ -261,6 +274,8 @@ private struct WallpaperListItem: Decodable {
         rw = try? container.decode(String.self, forKey: .rw)
         rh = try? container.decode(String.self, forKey: .rh)
         rlevel = try? container.decode(Int.self, forKey: .rlevel)
+        wtId = (try? container.decode(String.self, forKey: .wtId))
+            ?? (try? container.decode(Int.self, forKey: .wtId)).map(String.init)
     }
 
     /// 列表里没有单独的标题字段，标题用标签拼。
