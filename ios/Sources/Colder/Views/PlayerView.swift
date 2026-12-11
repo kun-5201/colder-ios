@@ -1,35 +1,343 @@
 import SwiftUI
 
-/// 播放页占位：完整实现见 Player/PlayerView.swift（分工：播放器 + 舞台组）。
-/// 布局照 Lizi/kun 播放器：封面 3D Cover Flow，歌名 + 控制在底部完整显示；
-/// 舞台效果（Folia 舞台、歌词舞台）也移植进来。
+/// 播放页（Lizi 播放器布局移植，colder 版）：
+/// 顶栏（关闭 + 舞台 + 队列）→ 3D 封面流 → 歌名（点按开队列）→ 歌词区
+/// （队列面板只盖住歌词区）→ 歌手/平台/音质 → 底部控制坞
+/// （进度条 + 两端时间 → 随机/上一曲/播放暂停/下一曲/循环 → 音量）。
+/// 舞台在封面/歌词背后（StageView），可切换、可关闭，默认开第一个舞台；
+/// 歌词跟着舞台走（StageBridge 订阅 engine 的歌词/行变/播放状态）。
+/// 竖屏（Info.plist 只声明竖屏）；各段不遮挡、不截断，歌名单行省略。
 struct PlayerView: View {
     @EnvironmentObject private var state: ColderState
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            VStack {
-                if let track = state.player.currentTrack {
-                    Text(track.title).font(.title2.bold())
-                    Text(track.artist).foregroundStyle(.secondary)
+        PlayerContentView(engine: state.player)
+    }
+}
+
+/// 播放页本体（直接观察 PlayerEngine，引擎状态变化才推得动界面）。
+private struct PlayerContentView: View {
+    @ObservedObject var engine: PlayerEngine
+    @Environment(\.dismiss) private var dismiss
+
+    @StateObject private var bridge = StageBridge()
+    @State private var showQueue = false
+    @State private var showStagePicker = false
+    @State private var stageEnabled = true
+    @State private var isScrubbing = false
+    @State private var scrubValue: Double = 0
+
+    private var track: Track? { engine.currentTrack }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let itemSize = min(240, width * 0.55)
+            ZStack(alignment: .topLeading) {
+                // 背景：舞台开时是舞台画面，关时是深色渐变。
+                if stageEnabled {
+                    StageView(bridge: bridge)
                 } else {
-                    Text("未在播放").foregroundStyle(.secondary)
+                    LinearGradient(
+                        colors: [Color(red: 0.12, green: 0.12, blue: 0.18),
+                                 Color(red: 0.05, green: 0.05, blue: 0.08)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    .ignoresSafeArea()
                 }
-                Spacer()
-                HStack(spacing: 40) {
-                    Button { state.player.previous() } label: { Image(systemName: "backward.fill").font(.title) }
-                    Button { state.player.toggle() } label: { Image(systemName: state.player.isPlaying ? "pause.fill" : "play.fill").font(.largeTitle) }
-                    Button { state.player.next() } label: { Image(systemName: "forward.fill").font(.title) }
+
+                VStack(spacing: 0) {
+                    topBar
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+
+                    CoverFlowView(engine: engine, itemSize: itemSize)
+                        .frame(width: width)
+                        .padding(.top, 6)
+
+                    titleBlock
+                        .padding(.top, 8)
+
+                    if let error = engine.errorMessage {
+                        Button { engine.retry() } label: {
+                            Text(error)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.red)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 24)
+                        }
+                        .padding(.top, 4)
+                        .accessibilityHint("点按重试播放")
+                    }
+
+                    // 歌词区是唯一弹性段；队列面板只盖住它，不遮控制行。
+                    ZStack {
+                        LyricsPanelView(engine: engine)
+                        if showQueue {
+                            QueuePanelView(engine: engine) { showQueue = false }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 4)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, 4)
+
+                    artistBlock
+                    bottomDock(width: width - 32)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, 20)
                 }
-                .padding(.bottom, 40)
+                .frame(width: width, height: geo.size.height, alignment: .topLeading)
             }
+            .frame(width: width, height: geo.size.height, alignment: .topLeading)
+        }
+        .background(Color.black)
+        .foregroundStyle(.white)
+        .navigationBarHidden(true)
+        .onAppear {
+            bridge.attach(engine: engine)
+            bridge.onSpaceKey = { engine.toggle() }
+        }
+        .onDisappear {
+            bridge.detach()
+        }
+        .sheet(isPresented: $showStagePicker) {
+            stagePickerSheet
+        }
+    }
+
+    // MARK: - 顶栏：关闭 + 舞台 + 队列
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("关闭播放器")
+            Spacer()
+            Button { showStagePicker = true } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "square.grid.2x2")
+                    Text(stageEnabled ? bridge.currentForm.name : "舞台：关")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(.ultraThinMaterial, in: Capsule())
+            }
+            .accessibilityLabel("选择舞台")
+            Button { showQueue.toggle() } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("播放队列")
+        }
+    }
+
+    // MARK: - 歌名块（点按开队列）
+
+    private var titleBlock: some View {
+        Text(track?.title ?? "未在播放")
+            .font(.system(size: 28, weight: .bold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.horizontal, 24)
+            .contentShape(Rectangle())
+            .onTapGesture { showQueue.toggle() }
+            .accessibilityHint("点按打开播放队列")
+    }
+
+    // MARK: - 歌手 / 平台 / 音质
+
+    private var artistBlock: some View {
+        VStack(spacing: 2) {
+            Text(track?.artist.isEmpty == false ? track!.artist : (track?.platform.displayName ?? "—"))
+                .font(.system(size: 16))
+                .foregroundStyle(.white.opacity(0.75))
+                .lineLimit(1)
+            if let track {
+                HStack(spacing: 6) {
+                    Text(track.platform.displayName)
+                    if let quality = engine.streamQuality, !quality.isEmpty {
+                        Text("·")
+                        Text(quality)
+                    }
+                    if engine.isFromLX {
+                        Text("·")
+                        Text("落雪源")
+                    }
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.5))
+                .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.top, 6)
+    }
+
+    // MARK: - 底部控制坞：进度条 + 控制行 + 音量
+
+    private func bottomDock(width: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            // 进度条 + 两端时间（拖动中显示拖动值，松手才 seek）。
+            HStack(spacing: 8) {
+                Text(formatTime(sliderValue))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .monospacedDigit()
+                    .frame(width: 38, alignment: .trailing)
+                Slider(
+                    value: Binding(
+                        get: { sliderValue },
+                        set: { scrubValue = $0 }
+                    ),
+                    in: 0...max(engine.duration, 1),
+                    onEditingChanged: { editing in
+                        isScrubbing = editing
+                        if !editing {
+                            engine.seek(to: scrubValue)
+                        } else {
+                            scrubValue = engine.currentTime
+                        }
+                    }
+                )
+                .disabled(engine.duration <= 0)
+                .accessibilityLabel("播放进度")
+                Text(formatTime(engine.duration))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .monospacedDigit()
+                    .frame(width: 38, alignment: .leading)
+            }
+            // 控制行：随机 / 上一曲 / 播放暂停 / 下一曲 / 循环。
+            HStack(spacing: 0) {
+                Button { engine.toggleShuffle() } label: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(engine.isShuffled ? .white : .white.opacity(0.55))
+                        .frame(width: 52, height: 52)
+                }
+                .accessibilityLabel(engine.isShuffled ? "关闭随机播放" : "随机播放")
+                Spacer()
+                Button { engine.previous() } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.white)
+                        .frame(width: 56, height: 56)
+                }
+                .accessibilityLabel("上一首")
+                .disabled(track == nil)
+                Spacer()
+                Button { engine.toggle() } label: {
+                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(.white)
+                        .frame(width: 68, height: 68)
+                        .background(.white.opacity(0.16), in: Circle())
+                }
+                .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
+                .disabled(track == nil)
+                Spacer()
+                Button { engine.next() } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.white)
+                        .frame(width: 56, height: 56)
+                }
+                .accessibilityLabel("下一首")
+                .disabled(track == nil)
+                Spacer()
+                Button { engine.cycleRepeatMode() } label: {
+                    Image(systemName: engine.repeatMode.iconName)
+                        .font(.system(size: 20))
+                        .foregroundStyle(engine.repeatMode == .off ? .white.opacity(0.55) : .white)
+                        .frame(width: 52, height: 52)
+                }
+                .accessibilityLabel("循环模式：\(engine.repeatMode == .off ? "顺序" : engine.repeatMode == .all ? "全部循环" : "单曲循环")")
+            }
+            // 音量。
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.6))
+                Slider(value: Binding(
+                    get: { engine.volume },
+                    set: { engine.volume = $0 }
+                ), in: 0...1)
+                .accessibilityLabel("音量")
+                Image(systemName: "speaker.wave.3.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+        }
+        .frame(width: width)
+    }
+
+    private var sliderValue: Double {
+        isScrubbing ? scrubValue : engine.currentTime
+    }
+
+    private func formatTime(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds)
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    // MARK: - 舞台选择器
+
+    private var stagePickerSheet: some View {
+        NavigationStack {
+            List(StageCatalog.all) { form in
+                Button {
+                    if form.isClassic {
+                        stageEnabled = false
+                    } else {
+                        stageEnabled = true
+                        bridge.load(form: form)
+                    }
+                    showStagePicker = false
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(form.name)
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Text(form.desc)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer()
+                        if (stageEnabled && bridge.currentForm.id == form.id)
+                            || (!stageEnabled && form.isClassic) {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.blue)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+            }
+            .navigationTitle("舞台")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button("关闭") { showStagePicker = false }
                 }
             }
         }
+        .presentationDetents([.medium, .large])
     }
 }

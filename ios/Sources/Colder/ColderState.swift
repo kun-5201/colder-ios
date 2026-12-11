@@ -23,6 +23,15 @@ final class ColderState: ObservableObject {
     private var loadingPlatforms: Set<Platform> = []
 
     init() {
+        // 接线（总协调）：平台服务注册 + 凭证桥 + 播放器取链/LX 兜底 + QQ 续期循环
+        PlatformServices.registerAll(into: platforms)
+        ColderCredentials.provider = ColderCredentialBridge.shared
+        ColderCredentialBridge.restoreAccounts(into: auth)
+        player.bind(registry: platforms)
+        player.lxStreamResolver = { track in try await LXFallback.resolve(track: track) }
+        Task { await QQAuth.startRenewalLoop(auth: auth) }
+        Task { _ = await QishuiAuth.refreshIfNeeded() }
+        NeteaseAuth().restoreSession()
         if let data = UserDefaults.standard.data(forKey: historyKey),
            let saved = try? JSONDecoder().decode([Track].self, from: data) {
             history = saved

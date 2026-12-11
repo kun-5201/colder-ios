@@ -1,0 +1,621 @@
+import Foundation
+import Compression
+
+// MARK: - QQ 音乐
+//
+// 路由（Lizi QQ.swift 校验过的通道，只学流程；这里按接口重写）：
+// - 搜索：musicu `music.search.SearchCgiService` / DoSearchForQQMusicLite，
+//   轻版 comm（tmeAppID=qqmusiclight，cv=1003006），搜歌送 search_type=7
+//   （送 0 会回 2001）；登录态反而搜不到，搜索永远走匿名 lite 请求。
+// - 推荐：musicu `newsong.NewSongServer` / get_new_song_info（新歌速递，
+//   area 5），匿名可读。
+// - 取链：vkey 文件名档位表（M500=128k、M800=320k、F000=flac、
+//   AI00=母带、Q001/Q000=全景声、RS01=Hi-Res）；登录走 UrlGetVkey，
+//   匿名走 UCommon CgiGetVkey；档位从高到低重试，返回实际命中档位。
+// - 歌词：musicu `music.musichallSong.PlayLyricInfo` / GetPlayLyricInfo，
+//   回包 lyric/trans/roma 是十六进制密文 → QQ 版 3DES 解密 → zlib 解压
+//   → QRC 文本 → 行级 LRC。
+// 游客态可用；登录后 musickey/uin 进 comm.authst，音质随之上线。
+// 凭证（musickey/uin/loginType/整罐 Cookie）只从 ColderCredentials 读。
+final class QQMusicAPIService: PlatformService {
+    var platform: Platform { .qq }
+
+    private static let musicuURL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+    private static let ucommonSign = "zzannc1o6o9b4i971602f3554385022046ab796512b7012"
+    private static let qqUA = "QQMusic 14090008(android 10)"
+    private static let qqLiteUA = "okhttp/3.14.9"
+
+    // MARK: 设备与凭证（设备身份存 UserDefaults；账号凭证只读 ColderCredentials）
+
+    private var device: (openUdid: String, androidId: String, fingerprint: String) {
+        let udid = ColderDevice.persistedID(key: "colder.qq.openUdid") { qqRandomHex(32) }
+        let aid = ColderDevice.persistedID(key: "colder.qq.androidId") { qqRandomHex(16) }
+        let fp = ColderDevice.persistedID(key: "colder.qq.fingerprint") {
+            "xiaomi/iarim/sagit:10/eomam.200122.001/\(qqRandomDigits(7)):user/release-keys"
+        }
+        return (udid, aid, fp)
+    }
+
+    private var credential: [String: String] { ColderCredentials.fields(for: .qq) }
+    private var isLoggedIn: Bool { !(credential["musickey"] ?? "").isEmpty }
+
+    private func credentialMusicId() -> String {
+        for k in ["str_musicid", "musicid"] {
+            let v = credential[k] ?? ""
+            if !v.isEmpty && v != "0" { return v }
+        }
+        return credential["uin"] ?? ""
+    }
+
+    // MARK: musicu 客户端
+
+    private func androidComm(overrides: [String: Any] = [:]) -> [String: Any] {
+        let d = device
+        var c: [String: Any] = [
+            "ct": 11, "cv": 14090008, "v": 14090008, "chid": "10003505", "tmeAppID": "qqmusic",
+            "QIMEI": "", "QIMEI36": "",
+            "OpenUDID": d.openUdid, "udid": d.openUdid, "OpenUDID2": d.openUdid,
+            "aid": d.androidId, "os_ver": "10", "phonetype": "MI 6",
+            "devicelevel": "29", "newdevicelevel": "29",
+            "rom": d.fingerprint,
+        ]
+        if isLoggedIn {
+            c["qq"] = credentialMusicId()
+            c["authst"] = credential["musickey"] ?? ""
+            c["tmeLoginType"] = Int(credential["loginType"] ?? "1") ?? 1
+        }
+        for (k, v) in overrides { c[k] = v }
+        return c
+    }
+
+    private func musicu(comm: [String: Any], module: String, method: String, param: [String: Any],
+                        headers: [String: String]? = nil, timeout: TimeInterval = 25) async throws -> [String: Any] {
+        let body: [String: Any] = ["comm": comm, "req_0": ["module": module, "method": method, "param": param]]
+        guard let bodyData = ColderHTTP.jsonData(body),
+              let url = URL(string: Self.musicuURL) else {
+            throw colderError("QQ musicu 请求构造失败")
+        }
+        var h: [String: String] = ["Content-Type": "application/json"]
+        if let headers { for (k, v) in headers { h[k] = v } }
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: h, method: "POST", body: bodyData, timeout: timeout)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) else {
+            throw colderError("QQ musicu HTTP \(resp.statusCode)")
+        }
+        guard cdInt(obj, "code") == 0 else { throw colderError("QQ musicu 上游错误 \(cdInt(obj, "code"))") }
+        guard let req0 = obj["req_0"] as? [String: Any], cdInt(req0, "code") == 0,
+              let d = req0["data"] as? [String: Any] else {
+            throw colderError("QQ musicu 返回缺数据")
+        }
+        if let sub = req0["subcode"] as? NSNumber, sub.intValue != 0 {
+            throw colderError("QQ musicu subcode \(sub.intValue)")
+        }
+        return d
+    }
+
+    private func musicuAuth(module: String, method: String, param: [String: Any]) async throws -> [String: Any] {
+        var h: [String: String] = ["User-Agent": Self.qqUA]
+        if let cookie = ColderCredentials.cookieHeader(for: .qq) { h["Cookie"] = cookie }
+        return try await musicu(comm: androidComm(), module: module, method: method, param: param, headers: h)
+    }
+
+    private func musicuAnon(module: String, method: String, param: [String: Any]) async throws -> [String: Any] {
+        try await musicu(comm: ["ct": 24, "cv": 0], module: module, method: method, param: param, headers: [:])
+    }
+
+    /// UCommon：GET musicu.fcg?format=json&sign=<固定>&data=<JSON>（匿名取链/详情）。
+    private func ucommon(data: [String: Any], timeout: TimeInterval = 25) async throws -> [String: Any] {
+        guard let dataJson = ColderHTTP.jsonData(data),
+              let dataStr = String(data: dataJson, encoding: .utf8) else {
+            throw colderError("QQ UCommon 请求构造失败")
+        }
+        var comps = URLComponents(string: Self.musicuURL) ?? URLComponents()
+        comps.queryItems = [
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "sign", value: Self.ucommonSign),
+            URLQueryItem(name: "data", value: dataStr),
+        ]
+        guard let url = comps.url else { throw colderError("QQ UCommon 请求构造失败") }
+        let (respData, resp) = try await ColderHTTP.fetch(
+            url: url,
+            headers: ["Referer": "https://y.qq.com/portal/player.html",
+                      "Content-Type": "application/x-www-form-urlencoded"],
+            timeout: timeout)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(respData),
+              cdInt(obj, "code") == 0,
+              let req0 = obj["req_0"] as? [String: Any], cdInt(req0, "code") == 0,
+              let d = req0["data"] as? [String: Any] else {
+            throw colderError("QQ UCommon 上游错误")
+        }
+        return d
+    }
+
+    // MARK: 单曲详情
+
+    private func songDetail(mid: String) async -> [String: Any]? {
+        let param: [String: Any] = ["song_type": 0, "song_mid": mid]
+        if isLoggedIn {
+            if let d = try? await musicuAuth(module: "music.pf_song_detail_svr", method: "get_song_detail_yqq", param: param) {
+                return d["track_info"] as? [String: Any]
+            }
+            return nil
+        }
+        let data: [String: Any] = [
+            "req_0": ["module": "music.pf_song_detail_svr", "method": "get_song_detail_yqq", "param": param],
+            "loginUin": "0",
+            "comm": ["uin": "0", "format": "json", "ct": 24, "cv": 0],
+        ]
+        if let d = try? await ucommon(data: data) {
+            return d["track_info"] as? [String: Any]
+        }
+        return nil
+    }
+
+    // MARK: 归一化
+
+    private func qqCover(_ albumMid: String) -> String {
+        albumMid.isEmpty ? "" : "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(albumMid).jpg"
+    }
+
+    private func qqTrack(_ it: [String: Any], requireCover: Bool = true) -> Track? {
+        let mid = cdStr(it, "mid")
+        guard !mid.isEmpty else { return nil }
+        let singers = cdArr(it, "singer")
+        let artists = singers.map { cdStr($0, "name") }.filter { !$0.isEmpty }.joined(separator: " / ")
+        let album = cdDict(it, "album")
+        let albumMid = cdStr(album, "mid").isEmpty ? cdFirstStr(it, "albumMid", "albummid") : cdStr(album, "mid")
+        let cover = qqCover(albumMid)
+        // 封面规则（SPEC.md）：recommend/search 返回的每首歌必须有真实专辑封面；
+        // 拿不到封面的歌不进列表。歌词/取链内部用时（requireCover: false）不拦。
+        guard !requireCover || !cover.isEmpty else { return nil }
+        return Track(
+            sid: mid, platform: .qq,
+            title: cdFirstStr(it, "name", "title"),
+            artist: artists.isEmpty ? "未知歌手" : artists,
+            album: cdFirstStr(album, "name", "title"),
+            coverURL: URL(string: cover),
+            duration: TimeInterval(cdInt(it, "interval"))
+        )
+    }
+
+    // MARK: PlatformService
+
+    func recommend() async throws -> [Track] {
+        do {
+            let param: [String: Any] = ["type": 5]
+            let data = try await (isLoggedIn
+                ? musicuAuth(module: "newsong.NewSongServer", method: "get_new_song_info", param: param)
+                : musicuAnon(module: "newsong.NewSongServer", method: "get_new_song_info", param: param))
+            let songs = cdArr(data, "songlist")
+            let tracks = songs.compactMap { qqTrack($0) }
+            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
+        } catch { /* 推荐不通时退回热门搜索 */ }
+        return try await search("周杰伦")
+    }
+
+    func search(_ query: String) async throws -> [Track] {
+        let s = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return [] }
+        let searchId = String(Int.random(in: 1...9)) + qqRandomDigits(17)
+        let comm: [String: Any] = ["ct": 11, "cv": "1003006", "v": "1003006",
+                                   "tmeAppID": "qqmusiclight", "nettype": "NETWORK_WIFI",
+                                   "udid": "0", "uid": "0"]
+        var lastError: Error?
+        // 大响应在传输中可能被截断：重试时减半每页条数（20→10→5）。
+        for (attempt, wait, n) in [(0, 0, 20), (1, 1200, 20), (2, 2500, 10)] {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000)) }
+            do {
+                let param: [String: Any] = [
+                    "search_id": searchId, "remoteplace": "search.android.keyboard", "query": s,
+                    "search_type": 7, "num_per_page": n, "page_num": 1,
+                    "highlight": 0, "nqc_flag": 0, "page_id": 1, "grp": 1,
+                ]
+                let data = try await musicu(comm: comm, module: "music.search.SearchCgiService",
+                                            method: "DoSearchForQQMusicLite", param: param,
+                                            headers: ["Cookie": "tmeLoginType=-1", "User-Agent": Self.qqLiteUA])
+                let body = cdDict(data, "body")
+                let items = (body["item_song"] as? [[String: Any]]) ?? []
+                return items.compactMap { qqTrack($0) }
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? colderError("QQ 搜索失败")
+    }
+
+    // MARK: 取链
+
+    private func qqVkeyFilename(quality: String, mid: String, mediaMid: String) -> String {
+        switch quality {
+        case "m4a": return "C400\(mid)\(mediaMid).m4a"
+        case "320": return "M800\(mid)\(mediaMid).mp3"
+        case "ape": return "A000\(mid)\(mediaMid).ape"
+        case "flac": return "F000\(mid)\(mediaMid).flac"
+        case "master": return "AI00\(mid)\(mediaMid).flac"
+        case "atmos51": return "Q001\(mid)\(mediaMid).flac"
+        case "atmos20": return "Q000\(mid)\(mediaMid).flac"
+        case "hires": return "RS01\(mid)\(mediaMid).flac"
+        default: return "M500\(mid)\(mediaMid).mp3"
+        }
+    }
+
+    private func vkeyRequest(mid: String, filename: String, guid: String) async throws -> [String: Any] {
+        if isLoggedIn {
+            return try await musicuAuth(module: "music.vkey.GetVkey", method: "UrlGetVkey",
+                                        param: ["filename": [filename], "guid": guid, "songmid": [mid],
+                                                "songtype": [0], "uin": credentialMusicId(), "ctx": 0])
+        }
+        let data: [String: Any] = [
+            "req_0": ["module": "vkey.GetVkeyServer", "method": "CgiGetVkey",
+                      "param": ["filename": [filename], "guid": "1429839143", "songmid": [mid],
+                                "songtype": [0], "uin": "0", "loginflag": 1, "platform": "20"]],
+            "loginUin": "0",
+            "comm": ["uin": "0", "format": "json", "ct": 24, "cv": 0],
+        ]
+        return try await ucommon(data: data)
+    }
+
+    private func urlFromVkey(_ data: [String: Any], mid: String) -> (url: String?, purl: String?) {
+        guard let midurlinfo = data["midurlinfo"] as? [[String: Any]] else { return (nil, nil) }
+        var purl: String?
+        for info in midurlinfo where cdStr(info, "songmid") == mid {
+            purl = cdStr(info, "purl")
+            break
+        }
+        if purl == nil || purl!.isEmpty {
+            purl = midurlinfo.compactMap { cdStr($0, "purl") }.first(where: { !$0.isEmpty })
+        }
+        guard let p = purl, !p.isEmpty else { return (nil, nil) }
+        if let sip = data["sip"] as? [String] {
+            let domain = sip.first(where: { !$0.hasPrefix("http://ws") }) ?? sip.first
+            if let domain, !domain.isEmpty { return (domain + p, p) }
+        }
+        return (nil, p)
+    }
+
+    private func probeURL(_ urlString: String) async -> Bool {
+        guard let url = URL(string: urlString) else { return false }
+        do {
+            let (_, resp) = try await ColderHTTP.fetch(url: url, headers: ["Range": "bytes=0-0"], timeout: 5)
+            return (200...299).contains(resp.statusCode) || resp.statusCode == 206
+        } catch {
+            return false
+        }
+    }
+
+    private func cdnFallbackUrl(purl: String, guid: String) async -> String {
+        var candidates: [String] = ["http://sjy6.stream.qqmusic.qq.com/"]
+        if let d = try? await musicuAnon(module: "music.audioCdnDispatch.cdnDispatch", method: "GetCdnDispatch",
+                                         param: ["guid": guid, "uid": "0", "use_new_domain": 1, "use_ipv6": 1]),
+           let sip = d["sip"] as? [String] {
+            candidates.append(contentsOf: sip.filter { $0 != "http://sjy6.stream.qqmusic.qq.com/" })
+        }
+        candidates.append("http://dl.stream.qqmusic.qq.com/")
+        for domain in candidates {
+            if await probeURL(domain + purl) { return domain + purl }
+        }
+        return "http://dl.stream.qqmusic.qq.com/" + purl
+    }
+
+    /// 档位 ladder 自上而下：master → atmos51 → atmos20 → hires → flac → 320 → 128。
+    /// 一档超时/断网立刻停链（同网只会一样慢）；凭证被拒停链；上游正常回答
+    /// 但没给链接则记空、继续降档。返回实际命中档位。
+    /// 注意：只出整首地址；试听片段（RS02）不顶上——拿不到整首就抛错走 LX 兜底。
+    func streamURL(for track: Track) async throws -> StreamInfo {
+        let mid = track.sid
+        let detail = await songDetail(mid: mid)
+        let file = cdDict(detail ?? [:], "file")
+        let mediaMid = cdStr(file, "media_mid").isEmpty ? mid : cdStr(file, "media_mid")
+        let ladder = ["master", "atmos51", "atmos20", "hires", "flac", "320", "128"]
+        let start: Int
+        if let q = track.quality?.lowercased() {
+            switch q {
+            case "flac": start = ladder.firstIndex(of: "flac") ?? 4
+            case "320k": start = ladder.firstIndex(of: "320") ?? 5
+            case "128k": start = ladder.firstIndex(of: "128") ?? 6
+            default: start = isLoggedIn ? 4 : 6
+            }
+        } else {
+            // 未指定档位：登录从 flac 起试（file.size 标了 flac 才真有），游客只试 128。
+            if isLoggedIn, cdInt(file, "size_flac") > 0 { start = 4 }
+            else if isLoggedIn, cdInt(file, "size_320mp3") > 0 { start = 5 }
+            else { start = 6 }
+        }
+        let guid = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        var sawEmpty = false
+        for attemptQuality in ladder[start...] {
+            let filename = qqVkeyFilename(quality: attemptQuality, mid: mid, mediaMid: mediaMid)
+            do {
+                let data = try await vkeyRequest(mid: mid, filename: filename, guid: guid)
+                let (url, purl) = urlFromVkey(data, mid: mid)
+                if let url { return StreamInfo(url: URL(string: url)!, quality: qualityLabel(attemptQuality), fromLX: false) }
+                if let purl { return StreamInfo(url: URL(string: await cdnFallbackUrl(purl: purl, guid: guid))!, quality: qualityLabel(attemptQuality), fromLX: false) }
+                sawEmpty = true
+            } catch let e as NSError where e.domain == NSURLErrorDomain && [-1001, -1003, -1004, -1005, -1006, -1009, -1200].contains(e.code) {
+                // 传输失败：停链，播放层以后重试（不拿试听顶上）。
+                throw colderError("QQ 取链网络失败")
+            } catch {
+                // 凭证被拒（1000/104400/104401）停链；其余业务错继续降档。
+                if let msg = (error as NSError).userInfo[NSLocalizedDescriptionKey] as? String,
+                   msg.contains("1000") || msg.contains("10440") {
+                    throw colderError("QQ 登录已失效，请重新登录")
+                }
+                continue
+            }
+        }
+        _ = sawEmpty
+        throw colderError("QQ 取链失败")
+    }
+
+    private func qualityLabel(_ tier: String) -> String {
+        switch tier {
+        case "master", "atmos51", "atmos20": return "flac"
+        case "hires": return "flac"
+        case "flac": return "flac"
+        case "320": return "320k"
+        default: return "128k"
+        }
+    }
+
+    // MARK: 歌词（QRC 解密）
+
+    func lyrics(for track: Track) async throws -> [LyricLine] {
+        guard let detail = await songDetail(mid: track.sid),
+              let t = qqTrack(detail, requireCover: false),
+              let songId = detail["id"] as? Int ?? (detail["id"] as? NSNumber)?.intValue,
+              songId > 0 else { return [] }
+        let name = t.title
+        let album = t.album
+        let artists = t.artist
+        let interval = Int(t.duration)
+        do {
+            let data = try await lyricMusicu(songId: songId, songName: name, albumName: album,
+                                             singerName: artists, interval: interval)
+            guard let qrc = Self.qrcDecryptHex(cdStr(data, "lyric")), !qrc.isEmpty else { return [] }
+            return parseLRC(Self.qrcToLrc(qrc))
+        } catch {
+            return []
+        }
+    }
+
+    private func lyricMusicu(songId: Int, songName: String, albumName: String,
+                             singerName: String, interval: Int) async throws -> [String: Any] {
+        func b64(_ s: String) -> String { Data(s.utf8).base64EncodedString() }
+        let body: [String: Any] = [
+            "comm": ["ct": 11, "cv": "1003006", "v": "1003006", "os_ver": "15",
+                     "tmeAppID": "qqmusiclight", "nettype": "NETWORK_WIFI",
+                     "udid": "0", "uid": "0"],
+            "request": ["method": "GetPlayLyricInfo",
+                        "module": "music.musichallSong.PlayLyricInfo",
+                        "param": ["songID": songId, "songName": b64(songName),
+                                  "albumName": b64(albumName), "singerName": b64(singerName),
+                                  "interval": interval, "crypt": 1, "qrc": 1, "qrc_t": 0,
+                                  "trans": 1, "trans_t": 0, "roma": 1, "roma_t": 0,
+                                  "lrc_t": 0, "type": 0, "ct": 19, "cv": 2111]]]
+        guard let bodyData = ColderHTTP.jsonData(body),
+              let url = URL(string: Self.musicuURL) else {
+            throw colderError("QQ 歌词请求构造失败")
+        }
+        let headers = ["Content-Type": "application/json",
+                       "Cookie": "tmeLoginType=-1;",
+                       "User-Agent": "okhttp/3.14.9"]
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers, method: "POST", body: bodyData, timeout: 20)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data),
+              cdInt(obj, "code") == 0,
+              let req = obj["request"] as? [String: Any], cdInt(req, "code") == 0,
+              let d = req["data"] as? [String: Any] else {
+            throw colderError("QQ 歌词上游错误")
+        }
+        return d
+    }
+
+    // MARK: QRC 解密（QQ 版 3DES：标准 DES 流程 + 两处 QQ 偏差）
+    //
+    // 偏差：① 数据块与密钥在进 DES 前、出 DES 后，各按「每 4 字节半区内
+    // 字节倒序」重排；② 密钥编排 PC-2 取 D 半区时下标多 1（标准是值-28，
+    // 这里是值-27，越界的那一位恒为 0）。其余（IP/FP/E/S 盒/P/PC-1/轮次）
+    // 均为标准 DES（FIPS 46-3 表）。
+    static func qrcDecryptHex(_ hex: String) -> String? {
+        let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.count % 2 == 0 else { return nil }
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(clean.count / 2)
+        var idx = clean.startIndex
+        while idx < clean.endIndex {
+            let next = clean.index(idx, offsetBy: 2)
+            guard let b = UInt8(clean[idx..<next], radix: 16) else { return nil }
+            bytes.append(b)
+            idx = next
+        }
+        guard !bytes.isEmpty else { return nil }
+        let decrypted = qqTripleDESDecrypt(bytes, key: Array(qrcKey24.utf8))
+        guard let inflated = colderZlibInflate(Data(decrypted)),
+              let text = String(data: inflated, encoding: .utf8), !text.isEmpty else { return nil }
+        return text
+    }
+
+    static let qrcKey24 = "!@#)(*$%123ZXC!@!@#)(NHL"
+
+    /// QQ 版 3DES 解密：DES-EDE 顺序 D(K3) → E(K2) → D(K1)，每组独立
+    ///（ECB 式分组，末组不足 8 字节补 0）。
+    static func qqTripleDESDecrypt(_ data: [UInt8], key key24: [UInt8]) -> [UInt8] {
+        guard key24.count == 24 else { return data }
+        var out = [UInt8]()
+        out.reserveCapacity(data.count)
+        var i = 0
+        while i < data.count {
+            var block = Array(data[i..<min(i + 8, data.count)])
+            let validCount = block.count
+            while block.count < 8 { block.append(0) }
+            var t = qqDESBlock(block, key: Array(key24[16..<24]), decrypt: true)
+            t = qqDESBlock(t, key: Array(key24[8..<16]), decrypt: false)
+            t = qqDESBlock(t, key: Array(key24[0..<8]), decrypt: true)
+            out.append(contentsOf: t.prefix(validCount))
+            i += 8
+        }
+        return out
+    }
+
+    static func qqDESBlock(_ block: [UInt8], key key8: [UInt8], decrypt: Bool) -> [UInt8] {
+        guard block.count == 8, key8.count == 8 else { return block }
+        let inBytes = qqReverseHalves(block)
+        let keyBytes = qqReverseHalves(key8)
+        var v = qqPermute(qqU64BE(inBytes), table: qqIPTable, inputBits: 64)
+        var left = UInt32(v >> 32)
+        var right = UInt32(v & 0xFFFFFFFF)
+        var subkeys = qqDESSubkeys(keyBytes)
+        if decrypt { subkeys.reverse() }
+        for k in subkeys {
+            let next = left ^ qqDESRound(right, subkey: k)
+            left = right
+            right = next
+        }
+        v = (UInt64(right) << 32) | UInt64(left)
+        let out = qqBytesBE(qqPermute(v, table: qqFPTable, inputBits: 64))
+        return qqReverseHalves(out)
+    }
+
+    static func qqReverseHalves(_ b: [UInt8]) -> [UInt8] {
+        guard b.count == 8 else { return b }
+        return [b[3], b[2], b[1], b[0], b[7], b[6], b[5], b[4]]
+    }
+
+    static func qqPermute(_ value: UInt64, table: [Int], inputBits: Int) -> UInt64 {
+        var out: UInt64 = 0
+        for pos in table {
+            out = (out << 1) | ((value >> (inputBits - 1 - pos)) & 1)
+        }
+        return out
+    }
+
+    static func qqDESSubkeys(_ keyBytes: [UInt8]) -> [UInt64] {
+        let kb = qqU64BE(keyBytes)
+        var c = qqPermute(kb, table: qqPC1CTable, inputBits: 64)
+        var d = qqPermute(kb, table: qqPC1DTable, inputBits: 64)
+        var out: [UInt64] = []
+        for shift in qqDESShifts {
+            c = ((c << shift) | (c >> (28 - shift))) & 0xFFFFFFF
+            d = ((d << shift) | (d >> (28 - shift))) & 0xFFFFFFF
+            var k: UInt64 = 0
+            for i in 0..<24 {
+                k = (k << 1) | ((c >> (27 - qqPC2Table[i])) & 1)
+            }
+            for i in 24..<48 {
+                let idx = qqPC2Table[i] - 27
+                let bit: UInt64 = (idx >= 0 && idx < 28) ? ((d >> (27 - idx)) & 1) : 0
+                k = (k << 1) | bit
+            }
+            out.append(k)
+        }
+        return out
+    }
+
+    static func qqDESRound(_ r: UInt32, subkey: UInt64) -> UInt32 {
+        let expanded = qqPermute(UInt64(r), table: qqETable, inputBits: 32)
+        let x = expanded ^ subkey
+        var s: UInt32 = 0
+        for i in 0..<8 {
+            let grp = Int((x >> (42 - 6 * i)) & 0x3F)
+            let row = ((grp & 0x20) >> 4) | (grp & 1)
+            let col = (grp >> 1) & 0xF
+            s = (s << 4) | UInt32(qqSBoxes[i][row * 16 + col])
+        }
+        return UInt32(qqPermute(UInt64(s), table: qqPTable, inputBits: 32))
+    }
+
+    static func qqU64BE(_ b: [UInt8]) -> UInt64 {
+        var v: UInt64 = 0
+        for byte in b.prefix(8) { v = (v << 8) | UInt64(byte) }
+        return v
+    }
+
+    static func qqBytesBE(_ v: UInt64) -> [UInt8] {
+        (0..<8).map { UInt8((v >> (56 - 8 * $0)) & 0xFF) }
+    }
+
+    // DES 常量表（FIPS 46-3 标准表，0 基下标）
+    static let qqIPTable = [57,49,41,33,25,17,9,1,59,51,43,35,27,19,11,3,61,53,45,37,29,21,13,5,63,55,47,39,31,23,15,7,56,48,40,32,24,16,8,0,58,50,42,34,26,18,10,2,60,52,44,36,28,20,12,4,62,54,46,38,30,22,14,6]
+    static let qqFPTable = [39,7,47,15,55,23,63,31,38,6,46,14,54,22,62,30,37,5,45,13,53,21,61,29,36,4,44,12,52,20,60,28,35,3,43,11,51,19,59,27,34,2,42,10,50,18,58,26,33,1,41,9,49,17,57,25,32,0,40,8,48,16,56,24]
+    static let qqETable = [31,0,1,2,3,4,3,4,5,6,7,8,7,8,9,10,11,12,11,12,13,14,15,16,15,16,17,18,19,20,19,20,21,22,23,24,23,24,25,26,27,28,27,28,29,30,31,0]
+    static let qqPTable = [15,6,19,20,28,11,27,16,0,14,22,25,4,17,30,9,1,7,23,13,31,26,2,8,18,12,29,5,21,10,3,24]
+    static let qqPC1CTable = [56,48,40,32,24,16,8,0,57,49,41,33,25,17,9,1,58,50,42,34,26,18,10,2,59,51,43,35]
+    static let qqPC1DTable = [62,54,46,38,30,22,14,6,61,53,45,37,29,21,13,5,60,52,44,36,28,20,12,4,27,19,11,3]
+    static let qqPC2Table = [13,16,10,23,0,4,2,27,14,5,20,9,22,18,11,3,25,7,15,6,26,19,12,1,40,51,30,36,46,54,29,39,50,44,32,47,43,48,38,55,33,52,45,41,49,35,28,31]
+    static let qqDESShifts = [1,1,2,2,2,2,2,2,1,2,2,2,2,2,2,1]
+    static let qqSBoxes: [[Int]] = [
+        [14,4,13,1,2,15,11,8,3,10,6,12,5,9,0,7,0,15,7,4,14,2,13,1,10,6,12,11,9,5,3,8,4,1,14,8,13,6,2,11,15,12,9,7,3,10,5,0,15,12,8,2,4,9,1,7,5,11,3,14,10,0,6,13],
+        [15,1,8,14,6,11,3,4,9,7,2,13,12,0,5,10,3,13,4,7,15,2,8,15,12,0,1,10,6,9,11,5,0,14,7,11,10,4,13,1,5,8,12,6,9,3,2,15,13,8,10,1,3,15,4,2,11,6,7,12,0,5,14,9],
+        [10,0,9,14,6,3,15,5,1,13,12,7,11,4,2,8,13,7,0,9,3,4,6,10,2,8,5,14,12,11,15,1,13,6,4,9,8,15,3,0,11,1,2,12,5,10,14,7,1,10,13,0,6,9,8,7,4,15,14,3,11,5,2,12],
+        [7,13,14,3,0,6,9,10,1,2,8,5,11,12,4,15,13,8,11,5,6,15,0,3,4,7,2,12,1,10,14,9,10,6,9,0,12,11,7,13,15,1,3,14,5,2,8,4,3,15,1,0,6,10,10,13,8,9,4,5,11,12,7,2,14],
+        [2,12,4,1,7,10,11,6,8,5,3,15,13,0,14,9,14,11,2,12,4,7,13,1,5,0,15,10,3,9,8,6,4,2,1,11,10,13,7,8,15,9,12,5,6,3,0,14,11,8,12,7,1,14,2,13,6,15,0,9,10,4,5,3],
+        [12,1,10,15,9,2,6,8,0,13,3,4,14,7,5,11,10,15,4,2,7,12,9,5,6,1,13,14,0,11,3,8,9,14,15,5,2,8,12,3,7,0,4,10,1,13,11,6,4,3,2,12,9,5,15,10,11,14,1,7,6,0,8,13],
+        [4,11,2,14,15,0,8,13,3,12,9,7,5,10,6,1,13,0,11,7,4,9,1,10,14,3,5,12,2,15,8,6,1,4,11,13,12,3,7,14,10,15,6,8,0,5,9,2,6,11,13,8,1,4,10,7,9,5,0,15,14,2,3,12],
+        [13,2,8,4,6,15,11,1,10,9,3,14,5,0,12,7,1,15,13,8,10,3,7,4,12,5,6,11,0,14,9,2,7,11,4,1,9,12,14,2,0,6,10,13,15,3,5,8,2,1,14,7,4,10,8,13,15,12,9,0,3,5,6,11],
+    ]
+
+    /// QRC → LRC：`[mm:ss.xx]行文本`。
+    static func qrcToLrc(_ qrc: String) -> String {
+        qrcLines(qrc).map { line in
+            let mm = line.startMs / 60000
+            let ss = Double(line.startMs % 60000) / 1000.0
+            return "[\(String(format: "%02d:%05.2f", mm, ss))]\(line.text)"
+        }.joined(separator: "\n")
+    }
+
+    struct QQRCLine {
+        var startMs: Int
+        var durMs: Int
+        var words: [(startMs: Int, durMs: Int, text: String)]
+        var text: String
+    }
+
+    /// QRC 一行：`[起点ms,持续ms](起点ms,持续ms[,0])字…`，词起点为绝对毫秒。
+    static func qrcLines(_ qrc: String) -> [QQRCLine] {
+        guard !qrc.isEmpty else { return [] }
+        let headRe = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\](.*)$"#)
+        let tagRe = try? NSRegularExpression(pattern: #"\((\d+),(\d+)(?:,\d+)?\)"#)
+        var out: [QQRCLine] = []
+        for raw in qrc.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let headRe else { continue }
+            let ns = line as NSString
+            guard let m = headRe.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+                  m.numberOfRanges == 4,
+                  let start = Int(ns.substring(with: m.range(at: 1))),
+                  let dur = Int(ns.substring(with: m.range(at: 2))) else { continue }
+            let rest = ns.substring(with: m.range(at: 3))
+            let rns = rest as NSString
+            let matches = tagRe?.matches(in: rest, range: NSRange(location: 0, length: rns.length)) ?? []
+            var words: [(startMs: Int, durMs: Int, text: String)] = []
+            for (i, tm) in matches.enumerated() {
+                guard tm.numberOfRanges == 3,
+                      let s = Int(rns.substring(with: tm.range(at: 1))),
+                      let d = Int(rns.substring(with: tm.range(at: 2))) else { continue }
+                let textStart = tm.range.location + tm.range.length
+                let textEnd = (i + 1 < matches.count) ? matches[i + 1].range.location : rns.length
+                guard textEnd >= textStart else { continue }
+                let text = rns.substring(with: NSRange(location: textStart, length: textEnd - textStart))
+                guard !text.isEmpty else { continue }
+                words.append((startMs: s, durMs: d, text: text))
+            }
+            let text: String
+            if words.isEmpty {
+                text = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                text = words.map { $0.text }.joined()
+            }
+            guard !text.isEmpty else { continue }
+            out.append(QQRCLine(startMs: start, durMs: dur, words: words, text: text))
+        }
+        return out
+    }
+}
+
+// MARK: - 小工具
+
+private func qqRandomHex(_ n: Int) -> String {
+    (0..<n).map { _ in String(Int.random(in: 0..<16), radix: 16) }.joined()
+}
+
+private func qqRandomDigits(_ n: Int) -> String {
+    (0..<n).map { _ in String(Int.random(in: 0...9)) }.joined()
+}

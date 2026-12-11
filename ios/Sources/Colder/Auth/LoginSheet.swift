@@ -1,0 +1,247 @@
+import SwiftUI
+
+/// 登录页：入口在“我”页，UI 组直接调用 `LoginSheet(platform:)`。
+/// 要求调用方在视图层级里注入 `.environmentObject(ColderState)`
+/// （ColderApp 已在根视图注入，`state.auth` 即登录态）。
+/// 扫码页状态机：loading → waiting → scanned（已扫，带昵称）→ expired（刷新按钮）
+/// → saving（禁止交互关闭）→ success（关闭）/ failed。
+/// 轮询随视图消失取消；过期不自动换码，由用户点刷新。
+@MainActor
+struct LoginSheet: View {
+    let platform: Platform
+
+    init(platform: Platform) {
+        self.platform = platform
+    }
+
+    @EnvironmentObject private var state: ColderState
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var flow: (any QRLoginFlow)?
+    @State private var phase: Phase = .loading
+    @State private var pollTask: Task<Void, Never>?
+    @State private var errorMessage: String?
+
+    private enum Phase: Equatable {
+        case loading
+        case waiting
+        case scanned(nickname: String?)
+        case expired
+        case saving
+        case failed(String)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                Text(platform.displayName)
+                    .font(.headline)
+                if platform == .lx {
+                    // 落雪自定义源无需登录（用户自己加源）
+                    Text("落雪自定义源无需登录")
+                        .foregroundColor(.secondary)
+                    Text("在设置里添加自定义源脚本即可使用。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    qrArea
+                    statusLine
+                    if phase == .expired {
+                        Button("重新获取二维码") { refreshQR() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    if case .failed(let message) = phase {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            .multilineTextAlignment(.center)
+                        Button("重新获取二维码") { refreshQR() }
+                            .buttonStyle(.bordered)
+                    }
+                    Text(flow?.scanHint ?? "")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                }
+                Spacer()
+            }
+            .padding(.top, 24)
+            .navigationTitle("登录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(phase == .saving)
+                }
+            }
+            .interactiveDismissDisabled(phase == .saving)
+            .task { startFlow() }
+            .onDisappear { stopPolling() }
+        }
+    }
+
+    // MARK: 二维码区
+
+    @ViewBuilder
+    private var qrArea: some View {
+        ZStack {
+            if let flow {
+                if let content = flow.qrContent {
+                    QRCodeImage(content: content, size: 220)
+                } else if let data = flow.qrImageData {
+                    QRImageDataView(data: data, size: 220)
+                } else {
+                    ProgressView()
+                        .frame(width: 220, height: 220)
+                }
+            } else {
+                ProgressView()
+                    .frame(width: 220, height: 220)
+            }
+            // 已扫：毛玻璃遮罩 + 绿勾 + “请在手机上确认”；过期：遮罩 + 刷新提示
+            switch phase {
+            case .scanned:
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(.ultraThinMaterial)
+                    .frame(width: 220, height: 220)
+                    .overlay(
+                        VStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.largeTitle)
+                                .foregroundColor(.green)
+                            Text("已扫码，请在手机上确认")
+                                .font(.caption)
+                        }
+                    )
+            case .expired:
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(.ultraThinMaterial)
+                    .frame(width: 220, height: 220)
+                    .overlay(
+                        VStack(spacing: 8) {
+                            Image(systemName: "arrow.clockwise.circle.fill")
+                                .font(.largeTitle)
+                                .foregroundColor(.secondary)
+                            Text("二维码已过期")
+                                .font(.caption)
+                        }
+                    )
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusLine: some View {
+        switch phase {
+        case .loading:
+            Text("正在获取二维码…").foregroundColor(.secondary)
+        case .waiting:
+            Text("等待扫码…").foregroundColor(.secondary)
+        case .scanned(let nickname):
+            if let nickname, !nickname.isEmpty {
+                Text("已扫码：\(nickname)，请在手机上确认").foregroundColor(.green)
+            } else {
+                Text("已扫码，请在手机上确认").foregroundColor(.green)
+            }
+        case .expired:
+            Text("二维码已过期，请刷新").foregroundColor(.orange)
+        case .saving:
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("正在保存登录…")
+            }
+        case .failed:
+            Text("登录失败").foregroundColor(.red)
+        }
+    }
+
+    // MARK: 流程驱动
+
+    private func makeFlow() -> (any QRLoginFlow)? {
+        switch platform {
+        case .netease: return NeteaseAuth()
+        case .qq: return QQAuth()
+        case .kugou: return KugouAuth()
+        case .qishui: return QishuiAuth()
+        case .bodian: return BodianAuth()
+        case .lx: return nil
+        }
+    }
+
+    private func startFlow() {
+        guard platform != .lx else { return }
+        guard flow == nil else { return }
+        flow = makeFlow()
+        refreshQR()
+    }
+
+    private func refreshQR() {
+        stopPolling()
+        phase = .loading
+        errorMessage = nil
+        guard let flow else { return }
+        pollTask = Task { @MainActor in
+            do {
+                try await flow.fetchQR()
+                guard !Task.isCancelled else { return }
+                phase = .waiting
+                await pollLoop(flow: flow)
+            } catch {
+                guard !Task.isCancelled else { return }
+                if error is CancellationError { return }
+                phase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func pollLoop(flow: any QRLoginFlow) async {
+        while !Task.isCancelled {
+            do {
+                try await Task.sleep(nanoseconds: UInt64(flow.pollInterval * 1_000_000_000))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                switch try await flow.pollOnce() {
+                case .waiting:
+                    phase = .waiting
+                case .scanned(let nickname):
+                    phase = .scanned(nickname: nickname)
+                case .expired:
+                    phase = .expired
+                    return
+                case .confirmed:
+                    await finish(flow: flow)
+                    return
+                case .failed(let message):
+                    phase = .failed(message)
+                    return
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                // 单轮网络抖动不判死：继续下一轮；连续失败由各 flow 自身抛错后才停
+                phase = .waiting
+            }
+        }
+    }
+
+    private func finish(flow: any QRLoginFlow) async {
+        phase = .saving
+        do {
+            _ = try await flow.finishLogin(auth: state.auth)
+            dismiss()
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    private func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+        flow?.cancel()
+    }
+}

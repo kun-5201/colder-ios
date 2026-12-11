@@ -1,0 +1,267 @@
+import Foundation
+import CommonCrypto
+import Compression
+
+// MARK: - 平台服务注册（总协调在 ColderState 里调一次）
+
+/// 把 6 个平台服务全部注册进注册表。
+enum PlatformServices {
+    static func registerAll(into registry: PlatformRegistry) {
+        registry.register(NeteaseAPIService())
+        registry.register(QQMusicAPIService())
+        registry.register(KugouAPIService())
+        registry.register(QishuiAPIService())
+        registry.register(BodianAPIService())
+        registry.register(LXService())
+    }
+}
+
+// MARK: - 登录凭证读取接口（登录组提供）
+//
+// 登录组（Auth/）需要实现这个协议，并把实例挂到 `ColderCredentials.provider`。
+// 凭证只读：这里不写任何 Keychain 代码，字段值由登录组从 Keychain 读出。
+// 未登录的平台返回 [:]，各服务自动走游客态。
+//
+// 字段名约定（登录组按此提供；缺字段 = 该路能力不可用，不报错、只降级）：
+// - 网易 .netease：["MUSIC_U": ..., "__csrf": ...]
+// - QQ .qq：["musickey": ..., "uin": ..., "loginType": "1", "cookie": <整罐 Cookie 头>]
+// - 酷狗 .kugou：["token": ..., "userid": ..., "vip_type": ..., "vip_token": ...,
+//   "cookie": <整罐 Cookie 头>]
+// - 汽水 .qishui：["ticket": ..., "guardKey": ..., "guardCert": ..., "guardTsSign": ...,
+//   "accessCode": ..., "deviceId": ..., "userId": ...]
+// - 波点 .bodian：["uid": ..., "token": ...]
+protocol ColderCredentialProvider: AnyObject {
+    func credentialFields(for platform: Platform) -> [String: String]
+}
+
+enum ColderCredentials {
+    static weak var provider: (any ColderCredentialProvider)?
+
+    static func fields(for platform: Platform) -> [String: String] {
+        provider?.credentialFields(for: platform) ?? [:]
+    }
+
+    static func cookieHeader(for platform: Platform) -> String? {
+        guard let c = fields(for: platform)["cookie"], !c.isEmpty else { return nil }
+        return c
+    }
+}
+
+// MARK: - 通用错误
+
+func colderError(_ message: String, code: Int = 2) -> NSError {
+    NSError(domain: "colder", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+}
+
+// MARK: - JSON 宽容读取
+
+func cdStr(_ d: [String: Any], _ k: String) -> String { d[k] as? String ?? "" }
+
+func cdNum(_ v: Any?) -> Int {
+    if let n = v as? Int { return n }
+    if let n = v as? NSNumber { return n.intValue }
+    if let s = v as? String, let n = Int(s) { return n }
+    if let f = v as? Double { return Int(f) }
+    return 0
+}
+
+func cdInt(_ d: [String: Any], _ k: String) -> Int { cdNum(d[k]) }
+
+func cdArr(_ d: [String: Any], _ k: String) -> [[String: Any]] { d[k] as? [[String: Any]] ?? [] }
+
+func cdDict(_ d: [String: Any], _ k: String) -> [String: Any] { d[k] as? [String: Any] ?? [:] }
+
+func cdStrOrNum(_ d: [String: Any], _ k: String) -> String {
+    if let s = d[k] as? String { return s }
+    if let n = d[k] as? NSNumber { return n.stringValue }
+    return ""
+}
+
+func cdFirstStr(_ d: [String: Any], _ keys: String...) -> String {
+    for k in keys {
+        let s = cdStr(d, k)
+        if !s.isEmpty { return s }
+    }
+    return ""
+}
+
+func cdFirstInt(_ d: [String: Any], _ keys: String...) -> Int {
+    for k in keys where d[k] != nil { return cdInt(d, k) }
+    return 0
+}
+
+// MARK: - HTTP（专用 session，不走共享 Cookie 罐）
+//
+// 教训（Lizi 实测）：URLSession.shared 自带共享 Cookie 罐，匿名请求回的
+// Set-Cookie 会被收进罐，之后带登录 Cookie 的请求发出去时新旧两份签名
+// 一起发，上游直接判登录过期。这里所有平台请求都走这只私有 session，
+// 只有各服务显式设置的 Cookie 头会被发出去。
+enum ColderHTTP {
+    static let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.httpShouldSetCookies = false
+        c.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: c)
+    }()
+
+    static func fetch(url: URL, headers: [String: String] = [:], method: String = "GET",
+                      body: Data? = nil, timeout: TimeInterval = 20) async throws -> (Data, HTTPURLResponse) {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = method
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        req.httpBody = body
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw colderError("无 HTTP 响应")
+        }
+        return (data, http)
+    }
+
+    static func jsonObject(_ data: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    static func jsonData(_ obj: Any) -> Data? {
+        try? JSONSerialization.data(withJSONObject: obj)
+    }
+}
+
+// MARK: - MD5（CommonCrypto）
+
+enum ColderCrypto {
+    static func md5Hex(_ text: String) -> String {
+        guard let data = text.data(using: .utf8) else { return "" }
+        return md5Hex(data)
+    }
+
+    static func md5Hex(_ data: Data) -> String {
+        var digest = [UInt8](repeating: 0, count: Int(CC_MD5_DIGEST_LENGTH))
+        data.withUnsafeBytes { ptr in
+            _ = CC_MD5(ptr.baseAddress, CC_LONG(data.count), &digest)
+        }
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+// MARK: - 设备身份（非账号凭证，存 UserDefaults 即可）
+
+enum ColderDevice {
+    static func persistedID(key: String, generate: () -> String) -> String {
+        if let v = UserDefaults.standard.string(forKey: key), !v.isEmpty { return v }
+        let v = generate()
+        UserDefaults.standard.set(v, forKey: key)
+        return v
+    }
+}
+
+/// 表单编码（URLSearchParams 同款）：未保留字符 [0-9A-Za-z*-._] 原样，
+/// 空格 → +，其余字节 → %XX。`.urlQueryAllowed` 会把值里的 + 原样留下
+///（服务端解成空格）还会漏编 & 与 =，签名与解析都会错，不能用。
+func colderFormEncode(_ s: String) -> String {
+    var out = ""
+    for byte in s.utf8 {
+        switch byte {
+        case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2A, 0x2D, 0x2E, 0x5F:
+            out.append(Character(UnicodeScalar(byte)))
+        case 0x20:
+            out.append("+")
+        default:
+            out.append(String(format: "%%%02X", byte))
+        }
+    }
+    return out
+}
+
+func colderFormEncodePairs(_ pairs: [(String, String)]) -> String {
+    pairs.map { "\(colderFormEncode($0.0))=\(colderFormEncode($0.1))" }.joined(separator: "&")
+}
+
+// MARK: - 歌词解析
+
+/// LRC 行级解析：`[mm:ss.xx]文本` → [LyricLine]；`<...>` 逐字标签先剥掉。
+/// 拿不到时间戳的行跳过，不编假时间。
+func parseLRC(_ text: String) -> [LyricLine] {
+    var out: [LyricLine] = []
+    let re = try? NSRegularExpression(pattern: #"^\[(\d+):(\d+(?:[.:]\d+)?)\](.*)$"#)
+    for raw in text.components(separatedBy: "\n") {
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty, let re else { continue }
+        let ns = line as NSString
+        guard let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges == 4 else { continue }
+        let mm = Double(ns.substring(with: m.range(at: 1))) ?? 0
+        let ss = Double(ns.substring(with: m.range(at: 2)).replacingOccurrences(of: ":", with: ".")) ?? 0
+        var content = ns.substring(with: m.range(at: 3))
+        content = content.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty else { continue }
+        out.append(LyricLine(time: mm * 60 + ss, text: content))
+    }
+    return out.sorted { $0.time < $1.time }
+}
+
+/// KRC 行格式 `[起始ms,时长ms]<字偏移,字时长,0>字…` → 行级 LRC 文本。
+func krcToLrc(_ krc: String) -> String {
+    var out: [String] = []
+    let lineRe = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\](.*)$"#)
+    for raw in krc.components(separatedBy: "\n") {
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let lineRe else { continue }
+        let ns = line as NSString
+        guard let m = lineRe.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges == 4,
+              let r1 = Range(m.range(at: 1), in: line),
+              let r3 = Range(m.range(at: 3), in: line) else { continue }
+        let start = Int(line[r1]) ?? 0
+        let content = String(line[r3])
+            .replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty else { continue }
+        out.append("[\(String(format: "%02d:%05.2f", start / 60000, Double(start % 60000) / 1000.0))]\(content)")
+    }
+    return out.joined(separator: "\n")
+}
+
+/// 逐字 YRC（`[行起点,行时长](字绝对起点,字时长,0)字…`）→ 行级 LRC 文本。
+/// YRC 的词标签是绝对毫秒，直接取行起点 + 行文本。
+func yrcToLrc(_ yrc: String) -> String {
+    var out: [String] = []
+    let lineRe = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\](.*)$"#)
+    for raw in yrc.components(separatedBy: "\n") {
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let lineRe else { continue }
+        let ns = line as NSString
+        guard let m = lineRe.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges == 4,
+              let r1 = Range(m.range(at: 1), in: line),
+              let r3 = Range(m.range(at: 3), in: line) else { continue }
+        let start = Int(line[r1]) ?? 0
+        let content = String(line[r3])
+            .replacingOccurrences(of: "\\(\\d+,\\d+,\\d+\\)", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty else { continue }
+        out.append("[\(String(format: "%02d:%05.2f", start / 60000, Double(start % 60000) / 1000.0))]\(content)")
+    }
+    return out.joined(separator: "\n")
+}
+
+/// zlib 解压（COMPRESSION_ZLIB；缓冲不够 ×4 再试）。
+func colderZlibInflate(_ data: Data) -> Data? {
+    guard !data.isEmpty else { return nil }
+    var size = max(data.count * 8, 65536)
+    for _ in 0..<4 {
+        var out = Data(count: size)
+        var decoded = 0
+        let ok: Bool = data.withUnsafeBytes { src in
+            out.withUnsafeMutableBytes { dst in
+                guard let s = src.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let d = dst.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+                decoded = compression_decode_buffer(d, size, s, data.count, nil, COMPRESSION_ZLIB)
+                return decoded > 0
+            }
+        }
+        if ok { out.count = decoded; return out }
+        size *= 4
+    }
+    return nil
+}

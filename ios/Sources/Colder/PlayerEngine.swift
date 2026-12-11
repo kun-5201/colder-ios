@@ -1,8 +1,34 @@
-import Foundation
 import AVFoundation
+import Foundation
+import MediaPlayer
+import UIKit
 
-/// 播放引擎：AVPlayer + 队列。播放完一首歌时通知 state 换壁纸。
-/// 实现见 Player/PlayerEngine.swift；这里是骨架，编译基线用。
+/// 循环模式：顺序到底停住 / 全部循环 / 单曲循环。
+enum RepeatMode: String, CaseIterable {
+    case off, all, one
+
+    var iconName: String {
+        switch self {
+        case .off: return "repeat"
+        case .all: return "repeat"
+        case .one: return "repeat.1"
+        }
+    }
+}
+
+/// 播放引擎：AVPlayer 真实播放 + 队列 + 歌词 + 后台播放（锁屏/线控）。
+///
+/// 取链路（按源声明质量播）：
+/// 1. 先调 `streamResolver`（总协调在 ColderState 里用 `bind(registry:)`
+///    把 state.platforms 接进来；见 `bind` 的注释）。
+/// 2. 本平台取不到（抛错）时走 LX 自定义源兜底 `lxStreamResolver`，
+///    平台组在 `API/LXSource.swift` 落地 `LXSource.shared.streamURL(for:)`
+///    后，总协调接线：`player.lxStreamResolver = { try await LXSource.shared.streamURL(for: $0) }`。
+/// 3. 两路都取不到时停住并把原因写进 `errorMessage`（播放页红字显示，
+///    点按可重试），不编假地址、不静默跳歌。
+///
+/// 歌播完：先调 `onTrackEnded`（state 接上后换一张壁纸视频），再自动下一首；
+/// 到最后一首且循环关时停住，不循环、不崩。
 @MainActor
 final class PlayerEngine: ObservableObject {
     @Published private(set) var currentTrack: Track?
@@ -11,41 +37,427 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var queue: [Track] = []
     @Published private(set) var queueIndex = 0
+    @Published private(set) var lyrics: [LyricLine] = []
+    @Published private(set) var currentLyricIndex: Int = -1
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var streamQuality: String?
+    @Published private(set) var isFromLX = false
+    @Published var volume: Double = 1.0 {
+        didSet { player?.volume = Float(max(0, min(1, volume))) }
+    }
+    @Published private(set) var repeatMode: RepeatMode = .off
+    @Published private(set) var isShuffled = false
 
-    /// 歌播完的回调（state 接上后换壁纸视频）
+    /// 歌播完的回调（state 接上后换壁纸视频）。每首歌自然播完都调一次。
     var onTrackEnded: (() -> Void)?
+
+    /// 取链解析器：总协调接线。默认未接线时 play 会报“播放服务未接线”。
+    var streamResolver: ((Track) async throws -> StreamInfo)?
+    /// 歌词解析器：总协调接线（平台 lyrics 接口）。
+    var lyricsResolver: ((Track) async throws -> [LyricLine])?
+    /// LX 自定义源兜底：平台组落地 `LXSource.shared.streamURL(for:)` 后接线。
+    var lxStreamResolver: ((Track) async throws -> StreamInfo)?
+
+    /// 把一个 PlatformRegistry 接进来（总协调在 ColderState.init 里调一次）：
+    /// `player.bind(registry: platforms)`。
+    func bind(registry: PlatformRegistry) {
+        streamResolver = { [weak registry] track in
+            guard let registry else {
+                throw NSError(domain: "colder", code: 404,
+                              userInfo: [NSLocalizedDescriptionKey: "播放服务未接线"])
+            }
+            return try await registry.streamURL(for: track)
+        }
+        lyricsResolver = { [weak registry] track in
+            guard let registry else { return [] }
+            return try await registry.service(for: track.platform).lyrics(for: track)
+        }
+    }
 
     private var player: AVPlayer?
     private var timeObserver: Any?
+    private var loadTask: Task<Void, Never>?
+    private var endObserver: NSObjectProtocol?
+    private var artworkData: Data?
+    private var artworkTrackId: String?
+
+    init() {
+        setupAudioSession()
+        setupRemoteCommands()
+    }
+
+    deinit {
+        if let timeObserver { player?.removeTimeObserver(timeObserver) }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+    }
+
+    // MARK: - 播放控制
 
     func play(_ track: Track, queue: [Track]) {
-        self.queue = queue
-        self.queueIndex = queue.firstIndex(of: track) ?? 0
-        currentTrack = track
-        // 真实取链在 Player/PlayerEngine.swift 里接平台服务；
-        // 基线先只记状态，不发声。
-        isPlaying = false
+        let q = queue.isEmpty ? [track] : queue
+        self.queue = q
+        queueIndex = q.firstIndex(of: track) ?? 0
+        loadCurrent()
+    }
+
+    func playAt(index: Int) {
+        guard queue.indices.contains(index) else { return }
+        queueIndex = index
+        loadCurrent()
     }
 
     func toggle() {
-        isPlaying.toggle()
-        if isPlaying { player?.play() } else { player?.pause() }
+        guard currentTrack != nil else { return }
+        if isPlaying {
+            player?.pause()
+            isPlaying = false
+        } else {
+            player?.play()
+            isPlaying = true
+        }
+        updateNowPlayingInfo()
     }
 
     func next() {
         guard !queue.isEmpty else { return }
-        queueIndex = (queueIndex + 1) % queue.count
-        play(queue[queueIndex], queue: queue)
+        if isShuffled, queue.count > 1 {
+            var next = queueIndex
+            while next == queueIndex { next = Int.random(in: 0..<queue.count) }
+            playAt(index: next)
+            return
+        }
+        if queueIndex + 1 < queue.count {
+            playAt(index: queueIndex + 1)
+        } else if repeatMode == .all, queue.count > 1 {
+            playAt(index: 0)
+        }
+        // 顺序到底停住：最后一首且循环关时不切歌。
     }
 
     func previous() {
         guard !queue.isEmpty else { return }
-        queueIndex = (queueIndex - 1 + queue.count) % queue.count
-        play(queue[queueIndex], queue: queue)
+        if currentTime > 3 {
+            seek(to: 0)
+            return
+        }
+        if queueIndex > 0 {
+            playAt(index: queueIndex - 1)
+        } else {
+            seek(to: 0)
+        }
     }
 
     func seek(to time: TimeInterval) {
-        player?.seek(to: CMTime(seconds: time, preferredTimescale: 600))
-        currentTime = time
+        guard let player, duration > 0 else { return }
+        let t = max(0, min(duration, time))
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600))
+        currentTime = t
+        updateLyricIndex()
+        updateNowPlayingInfo()
+    }
+
+    func cycleRepeatMode() {
+        repeatMode = repeatMode == .off ? .all : (repeatMode == .all ? .one : .off)
+    }
+
+    func toggleShuffle() {
+        isShuffled.toggle()
+    }
+
+    func retry() {
+        guard currentTrack != nil else { return }
+        loadCurrent()
+    }
+
+    func removeFromQueue(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        let removedCurrent = index == queueIndex
+        queue.remove(at: index)
+        if queue.isEmpty {
+            stop()
+            return
+        }
+        if removedCurrent {
+            queueIndex = min(index, queue.count - 1)
+            loadCurrent()
+        } else if index < queueIndex {
+            queueIndex -= 1
+        }
+    }
+
+    func clearQueue() {
+        stop()
+    }
+
+    private func stop() {
+        loadTask?.cancel()
+        loadTask = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        currentTrack = nil
+        queue = []
+        queueIndex = 0
+        lyrics = []
+        currentLyricIndex = -1
+        currentTime = 0
+        duration = 0
+        isPlaying = false
+        errorMessage = nil
+        updateNowPlayingInfo()
+    }
+
+    // MARK: - 取链 + 装载
+
+    private func loadCurrent() {
+        guard queue.indices.contains(queueIndex) else { return }
+        let track = queue[queueIndex]
+        loadTask?.cancel()
+        currentTrack = track
+        currentTime = 0
+        duration = track.duration > 0 ? track.duration : 0
+        lyrics = []
+        currentLyricIndex = -1
+        errorMessage = nil
+        streamQuality = nil
+        isFromLX = false
+        isPlaying = false
+        artworkData = nil
+        artworkTrackId = nil
+        updateNowPlayingInfo()
+
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            // 歌词失败只留空，不挡播放。
+            var lines: [LyricLine] = []
+            if let resolver = self.lyricsResolver {
+                lines = (try? await resolver(track)) ?? []
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.currentTrack?.id == track.id else { return }
+                self.lyrics = lines
+                self.updateLyricIndex()
+            }
+
+            // 取链：本平台 → LX 兜底。
+            var info: StreamInfo?
+            var lastError: Error?
+            if let resolver = await self.streamResolver {
+                do {
+                    info = try await resolver(track)
+                } catch {
+                    lastError = error
+                }
+            } else {
+                lastError = NSError(domain: "colder", code: 404,
+                                    userInfo: [NSLocalizedDescriptionKey: "播放服务未接线，总协调待接线"])
+            }
+            if info == nil, let lx = await self.lxStreamResolver {
+                do {
+                    info = try await lx(track)
+                } catch {
+                    lastError = error
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.currentTrack?.id == track.id else { return }
+                guard let info else {
+                    self.errorMessage = "取不到播放地址：\(lastError?.localizedDescription ?? "未知错误")"
+                    self.isPlaying = false
+                    self.updateNowPlayingInfo()
+                    return
+                }
+                self.streamQuality = info.quality
+                self.isFromLX = info.fromLX
+                self.startPlayback(url: info.url, track: track)
+            }
+        }
+    }
+
+    private func startPlayback(url: URL, track: Track) {
+        if player == nil {
+            player = AVPlayer()
+            player?.volume = Float(volume)
+            let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+            timeObserver = player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.currentTime = time.seconds
+                    if let d = self.player?.currentItem?.duration.seconds, d.isFinite, d > 0 {
+                        self.duration = d
+                    }
+                    self.updateLyricIndex()
+                    self.updateNowPlayingInfo()
+                }
+            }
+        }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        let item = AVPlayerItem(url: url)
+        player?.replaceCurrentItem(with: item)
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleTrackEnded() }
+        }
+        player?.play()
+        isPlaying = true
+        updateNowPlayingInfo()
+        Task { await fetchArtwork(for: track) }
+    }
+
+    /// 自然播完：先通知 state 换壁纸，再按循环模式决定下一首。
+    private func handleTrackEnded() {
+        guard currentTrack != nil else { return }
+        onTrackEnded?()
+        if repeatMode == .one {
+            seek(to: 0)
+            player?.play()
+            isPlaying = true
+            return
+        }
+        if queueIndex + 1 < queue.count {
+            playAt(index: queueIndex + 1)
+        } else if repeatMode == .all, queue.count > 1 {
+            playAt(index: 0)
+        } else {
+            // 最后一首播完停住。
+            isPlaying = false
+            player?.pause()
+            updateNowPlayingInfo()
+        }
+    }
+
+    // MARK: - 歌词当前行
+
+    private func updateLyricIndex() {
+        guard !lyrics.isEmpty else {
+            if currentLyricIndex != -1 { currentLyricIndex = -1 }
+            return
+        }
+        let ms = currentTime
+        var idx = -1
+        for (i, line) in lyrics.enumerated() {
+            if line.time <= ms { idx = i } else { break }
+        }
+        if idx != currentLyricIndex { currentLyricIndex = idx }
+    }
+
+    // MARK: - 后台播放
+
+    private func setupAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+        } catch {
+            // 后台音频失败不挡前台播放；错误留在日志里。
+            print("[PlayerEngine] audio session failed: \(error)")
+        }
+    }
+
+    private func setupRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.currentTrack != nil, !self.isPlaying else { return }
+                self.toggle()
+            }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isPlaying else { return }
+                self.toggle()
+            }
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.toggle() }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.next() }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.previous() }
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            Task { @MainActor in self?.seek(to: event.positionTime) }
+            return .success
+        }
+    }
+
+    private func fetchArtwork(for track: Track) async {
+        guard let url = track.coverURL, artworkTrackId != track.id else { return }
+        artworkTrackId = track.id
+        guard let data = try? await URLSession.shared.data(from: url).0,
+              !data.isEmpty, UIImage(data: data) != nil else { return }
+        await MainActor.run {
+            guard self.currentTrack?.id == track.id else { return }
+            self.artworkData = data
+            self.updateNowPlayingInfo()
+        }
+    }
+
+    private func updateNowPlayingInfo() {
+        var info: [String: Any] = [:]
+        if let track = currentTrack {
+            info[MPMediaItemPropertyTitle] = track.title
+            info[MPMediaItemPropertyArtist] = track.artist
+            info[MPMediaItemPropertyAlbumTitle] = track.album
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+            info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+            if let data = artworkData, let image = UIImage(data: data) {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info.isEmpty ? nil : info
+    }
+}
+
+// MARK: - LRC 解析（平台组实现 lyrics(for:) 时可直接用）
+
+/// 最小 LRC 解析：`[mm:ss.xx]歌词` 行；一行多个时间戳会拆成多行；
+/// 无时间戳 / 空行跳过；不编假词，解析不到返回空数组。
+enum ColderLyricsParser {
+    static func parseLRC(_ lrc: String) -> [LyricLine] {
+        var out: [LyricLine] = []
+        let pattern = #"\[(\d+):(\d+(?:[.:]\d+)?)\]"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        for raw in lrc.components(separatedBy: "\n") {
+            let ns = raw as NSString
+            let matches = regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { continue }
+            var text = regex.stringByReplacingMatches(
+                in: raw, range: NSRange(location: 0, length: ns.length), withTemplate: ""
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            text = text.replacingOccurrences(of: #"<\d+:\d+(?:\.\d+)?>"#, with: "",
+                                             options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            for m in matches {
+                guard m.numberOfRanges == 3 else { continue }
+                let mm = Double(Int(ns.substring(with: m.range(at: 1))) ?? 0)
+                let ss = Double(ns.substring(with: m.range(at: 2))
+                    .replacingOccurrences(of: ":", with: ".")) ?? 0
+                out.append(LyricLine(time: mm * 60 + ss, text: text))
+            }
+        }
+        out.sort { $0.time < $1.time }
+        return out
+    }
+
+    /// 当前行下标（还没开唱返回 -1）。
+    static func currentLineIndex(lines: [LyricLine], at time: TimeInterval) -> Int {
+        var idx = -1
+        for (i, line) in lines.enumerated() {
+            if line.time <= time { idx = i } else { break }
+        }
+        return idx
     }
 }

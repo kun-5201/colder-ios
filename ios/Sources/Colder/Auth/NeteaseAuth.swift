@@ -1,0 +1,455 @@
+import Foundation
+import Security
+import CommonCrypto
+
+// MARK: - 网易云音乐：扫码登录（unikey）
+//
+// 流程（只学接口与流程，不抄任何第三方代码）：
+//   取码  POST https://music.163.com/eapi/login/qrcode/unikey（type 3）
+//   轮询  POST https://music.163.com/eapi/login/qrcode/client/login（1.2s 一轮）
+//         状态 800 过期 / 801 等待 / 802 已扫（带昵称）/ 803 成功
+//         803 时响应 Set-Cookie 由本类吸收进 Keychain（绝不写明文 cookies.json）
+//   画像  weapi POST /w/nuser/account/get（昵称 / 头像 / vipType）
+//   续期  eapi /login/token/refresh，每天最多一次（Coda 同款口径）
+// eapi 加密：AES-128-ECB（key "e82ckenh8dichen8"），明文 = 路径 + 分隔符 + JSON + 分隔符 + MD5 摘要。
+// weapi 加密：双层 AES-128-CBC + RSA 原始加密（固定公钥，标准 NeteaseCrypto 做法）。
+
+@MainActor
+final class NeteaseAuth: ObservableObject, QRLoginFlow {
+    let platform: Platform = .netease
+    var scanHint: String { "请用网易云音乐 App 扫码登录（单设备：截图二维码，到 App 扫一扫里选相册识别）" }
+    var pollInterval: TimeInterval { 1.2 }
+
+    private(set) var qrContent: String?
+    private(set) var qrImageData: Data? = nil
+
+    private var unikey: String?
+    private var cookieJar: [String: String] = [:]
+    private var csrf: String { cookieJar["__csrf"] ?? "" }
+    private var cancelled = false
+
+    struct Credential: Codable {
+        var cookies: [String: String]
+        var userId: String
+        var nickname: String
+        var avatarURL: String
+        var vipLabel: String?
+        var lastTokenRefreshDay: String  // yyyy-MM-dd，token/refresh 每日一次
+        var savedAt: TimeInterval
+    }
+
+    // MARK: QRLoginFlow
+
+    func fetchQR() async throws {
+        cancelled = false
+        let (obj, _) = try await eapiRequest(path: "/login/qrcode/unikey", payload: ["type": 3])
+        guard let key = jsonStr(jsonDict(obj["data"]), "unikey").nilIfEmpty
+                ?? jsonStr(obj, "unikey").nilIfEmpty else {
+            throw AuthError.invalidResponse("取二维码失败：上游未返回 unikey")
+        }
+        unikey = key
+        qrContent = "https://music.163.com/login?codekey=\(key)"
+    }
+
+    func pollOnce() async throws -> QRLoginState {
+        guard let key = unikey else { throw AuthError.invalidResponse("二维码未生成") }
+        let (obj, setCookies) = try await eapiRequest(
+            path: "/login/qrcode/client/login",
+            payload: ["key": key, "type": 3]
+        )
+        AuthHTTP.mergeSetCookies(setCookies, into: &cookieJar)
+        switch jsonInt(obj, "code") {
+        case 800: return .expired
+        case 801: return .waiting
+        case 802:
+            let nickname = jsonStr(jsonDict(obj["data"]), "nickname")
+                .nilIfEmpty ?? jsonStr(obj, "nickname").nilIfEmpty
+            return .scanned(nickname: nickname)
+        case 803:
+            // 成功：Set-Cookie 已吸收；MUSIC_U 必须在罐里，否则不算登录成功
+            guard cookieJar["MUSIC_U"] != nil else {
+                return .failed("扫码成功但未拿到登录 Cookie，请重新扫码")
+            }
+            return .confirmed
+        default:
+            return .failed("扫码状态异常（code \(jsonInt(obj, "code"))）")
+        }
+    }
+
+    func finishLogin(auth: AuthStore) async throws -> AuthStore.Account {
+        let profile = try await fetchProfile()
+        let credential = Credential(
+            cookies: cookieJar,
+            userId: profile.userId,
+            nickname: profile.nickname,
+            avatarURL: profile.avatarURL?.absoluteString ?? "",
+            vipLabel: profile.vipLabel,
+            lastTokenRefreshDay: "",
+            savedAt: Date().timeIntervalSince1970
+        )
+        ColderKeychain.save(credential, for: .netease)
+        let account = AuthStore.Account(
+            platform: .netease,
+            nickname: profile.nickname,
+            avatarURL: profile.avatarURL,
+            vipLabel: profile.vipLabel
+        )
+        auth.setAccount(account)
+        return account
+    }
+
+    func cancel() {
+        cancelled = true
+        unikey = nil
+        qrContent = nil
+    }
+
+    func logout(auth: AuthStore) {
+        // 隔离请求撤销服务端会话，失败也不阻塞本地登出
+        Task {
+            let jar = cookieJar
+            _ = try? await eapiRequest(path: "/logout", payload: [:], cookies: jar)
+        }
+        cookieJar = [:]
+        ColderKeychain.delete(for: .netease)
+        auth.logout(.netease)
+    }
+
+    // MARK: 画像 / 续期（供总协调的刷新入口调用）
+
+    struct Profile {
+        var userId: String
+        var nickname: String
+        var avatarURL: URL?
+        var vipLabel: String?
+    }
+
+    /// weapi /w/nuser/account/get 取画像；Cookie 来自 Keychain 里的已存凭证
+    func fetchProfile() async throws -> Profile {
+        guard let saved: Credential = ColderKeychain.load(Credential.self, for: .netease)
+                ?? currentCredentialSnapshot() else {
+            throw AuthError.invalidResponse("没有网易登录凭证")
+        }
+        cookieJar = saved.cookies
+        let (obj, setCookies) = try await weapiRequest(path: "/nuser/account/get", payload: [:])
+        AuthHTTP.mergeSetCookies(setCookies, into: &cookieJar)
+        let data = jsonDict(obj["data"])
+        let profileRaw = data["profile"]
+        let profile = jsonDict(profileRaw is NSNull ? obj["profile"] : profileRaw)
+        let nickname = jsonStr(profile, "nickname")
+        guard !nickname.isEmpty else {
+            throw AuthError.invalidResponse("网易画像返回缺昵称（登录可能已失效）")
+        }
+        let userId = jsonStr(profile, "userId")
+        let avatar = jsonStr(profile, "avatarUrl")
+        let vipType = jsonInt(profile, "vipType")
+        // vipInfo 的 expireTime 参与判定：过期不算 VIP（Coda 同款口径）
+        let vipInfo = jsonDict(data["vipInfo"])
+        let vipExpire = jsonDouble(vipInfo, "expireTime")
+        let vipActive = vipExpire <= 0 || vipExpire > Date().timeIntervalSince1970 * 1000
+        let vipLabel: String? = {
+            guard vipActive else { return nil }
+            if vipType >= 10 { return "SVIP" }
+            if vipType > 0 { return "VIP" }
+            return nil
+        }()
+        return Profile(
+            userId: userId,
+            nickname: nickname,
+            avatarURL: URL(string: avatar),
+            vipLabel: vipLabel
+        )
+    }
+
+    /// token/refresh：每天最多一次。返回 true 表示已刷新并写回 Keychain。
+    @discardableResult
+    func refreshTokenIfNeeded() async throws -> Bool {
+        guard var saved: Credential = ColderKeychain.load(Credential.self, for: .netease) else {
+            return false
+        }
+        let today = Self.dayString(Date())
+        guard saved.lastTokenRefreshDay != today else { return false }
+        cookieJar = saved.cookies
+        let (_, setCookies) = try await eapiRequest(path: "/login/token/refresh", payload: [:])
+        AuthHTTP.mergeSetCookies(setCookies, into: &cookieJar)
+        saved.cookies = cookieJar
+        saved.lastTokenRefreshDay = today
+        ColderKeychain.save(saved, for: .netease)
+        return true
+    }
+
+    /// 启动时恢复已存会话（只恢复 Cookie，不自动判登录；画像由调用方另行校验）
+    func restoreSession() {
+        if let saved: Credential = ColderKeychain.load(Credential.self, for: .netease) {
+            cookieJar = saved.cookies
+        }
+    }
+
+    // MARK: 内部请求
+
+    private func currentCredentialSnapshot() -> Credential? {
+        guard !cookieJar.isEmpty else { return nil }
+        return Credential(cookies: cookieJar, userId: "", nickname: "", avatarURL: "",
+                          vipLabel: nil, lastTokenRefreshDay: "", savedAt: Date().timeIntervalSince1970)
+    }
+
+    private func eapiRequest(path: String, payload: [String: Any],
+                             cookies: [String: String]? = nil) async throws -> (obj: [String: Any], setCookies: [String]) {
+        let apiPath = path.hasPrefix("/api") ? path : "/api" + path
+        guard let params = NetEaseCrypto.eapi(apiPath: apiPath, object: payload, csrf: csrf) else {
+            throw AuthError.invalidResponse("eapi 加密失败")
+        }
+        guard let url = URL(string: "https://music.163.com/eapi\(path)") else {
+            throw AuthError.invalidResponse("请求地址构造失败")
+        }
+        var headers: [String: String] = [
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Referer": "https://music.163.com",
+            "Origin": "https://music.163.com",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        ]
+        let jar = cookies ?? cookieJar
+        if !jar.isEmpty { headers["Cookie"] = AuthHTTP.cookieHeader(jar) }
+        return try await AuthHTTP.json(url: url, method: "POST", headers: headers,
+                                       body: AuthHTTP.formBody([("params", params)]))
+    }
+
+    private func weapiRequest(path: String, payload: [String: Any]) async throws -> (obj: [String: Any], setCookies: [String]) {
+        guard let enc = NetEaseCrypto.weapi(payload) else {
+            throw AuthError.invalidResponse("weapi 加密失败")
+        }
+        let apiPath = path.hasPrefix("/api") ? path : "/api" + path
+        guard let url = URL(string: "https://music.163.com/weapi\(apiPath)") else {
+            throw AuthError.invalidResponse("请求地址构造失败")
+        }
+        var headers: [String: String] = [
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Referer": "https://music.163.com",
+            "Origin": "https://music.163.com",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        ]
+        if !cookieJar.isEmpty { headers["Cookie"] = AuthHTTP.cookieHeader(cookieJar) }
+        return try await AuthHTTP.json(url: url, method: "POST", headers: headers,
+                                       body: AuthHTTP.formBody([("params", enc.params), ("encSecKey", enc.encSecKey)]))
+    }
+
+    private static func dayString(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone.current
+        return f.string(from: date)
+    }
+}
+
+// MARK: - 网易 eapi / weapi 加密（标准算法实现，不抄任何第三方代码）
+
+enum NetEaseCrypto {
+    private static let presetKey = "0CoJUm6Qyw8W8jud"
+    private static let iv = "0102030405060708"
+    private static let pubKeyHex = "010001"
+    private static let modulusHex = "00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7"
+    private static let eapiKey = "e82ckenh8dichen8"
+    private static let eapiSep = "-36cd479b6b5-"
+    /// 固定设备 id（网易把进程内随机 id 当不可信客户端）
+    private static let deviceId = "kumone"
+
+    private static let base62 = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+
+    static func randomKey() -> String {
+        (0..<16).map { _ in String(base62[Int.random(in: 0..<62)]) }.joined()
+    }
+
+    // MARK: AES
+
+    private static func aesEncrypt(_ data: Data, key: Data, iv: Data?, mode: CCOptions) -> Data? {
+        var outLen = 0
+        let outCapacity = data.count + kCCBlockSizeAES128
+        var out = Data(count: outCapacity)
+        let status: CCCryptorStatus = out.withUnsafeMutableBytes { outPtr in
+            data.withUnsafeBytes { dataPtr in
+                key.withUnsafeBytes { keyPtr in
+                    if let iv {
+                        return iv.withUnsafeBytes { ivPtr in
+                            CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES128), mode,
+                                    keyPtr.baseAddress, key.count, ivPtr.baseAddress,
+                                    dataPtr.baseAddress, data.count,
+                                    outPtr.baseAddress, outCapacity, &outLen)
+                        }
+                    }
+                    return CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES128), mode,
+                                   keyPtr.baseAddress, key.count, nil,
+                                   dataPtr.baseAddress, data.count,
+                                   outPtr.baseAddress, outCapacity, &outLen)
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        out.count = outLen
+        return out
+    }
+
+    /// AES-128-CBC + PKCS7，返回 base64
+    static func aesCBC(_ text: String, key: String) -> String? {
+        guard let data = text.data(using: .utf8),
+              let keyData = key.data(using: .utf8),
+              let ivData = iv.data(using: .utf8),
+              let enc = aesEncrypt(data, key: keyData, iv: ivData, mode: CCOptions(kCCOptionPKCS7Padding)) else { return nil }
+        return enc.base64EncodedString()
+    }
+
+    /// AES-128-ECB + PKCS7，返回大写 hex
+    static func aesECBHex(_ text: String) -> String? {
+        guard let data = text.data(using: .utf8),
+              let keyData = eapiKey.data(using: .utf8),
+              let enc = aesEncrypt(data, key: keyData, iv: nil, mode: CCOptions(kCCOptionECBMode | kCCOptionPKCS7Padding)) else { return nil }
+        return enc.map { String(format: "%02X", $0) }.joined()
+    }
+
+    // MARK: weapi / eapi
+
+    /// weapi：{ params, encSecKey }
+    static func weapi(_ object: [String: Any]) -> (params: String, encSecKey: String)? {
+        guard let json = try? JSONSerialization.data(withJSONObject: object),
+              let text = String(data: json, encoding: .utf8) else { return nil }
+        let key = randomKey()
+        guard let step1 = aesCBC(text, key: presetKey),
+              let params = aesCBC(step1, key: key),
+              let encSecKey = rsaEncrypt(key) else { return nil }
+        return (params, encSecKey)
+    }
+
+    /// eapi：明文 = 路径 + 分隔符 + JSON（含 header）+ 分隔符 + MD5 摘要，AES-128-ECB 后大写 hex
+    static func eapi(apiPath: String, object: [String: Any], csrf: String = "") -> String? {
+        var merged = object
+        merged["header"] = eapiHeader(csrf: csrf)
+        guard let json = try? JSONSerialization.data(withJSONObject: merged),
+              let text = String(data: json, encoding: .utf8) else { return nil }
+        let digest = MD5.hex("nobody" + apiPath + "use" + text + "md5forencrypt")
+        let plain = apiPath + eapiSep + text + eapiSep + digest
+        return aesECBHex(plain)
+    }
+
+    private static func eapiHeader(csrf: String = "") -> [String: Any] {
+        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        return [
+            "osver": "Microsoft-Windows-10-Professional-build-19045-64bit",
+            "deviceId": deviceId,
+            "appver": "3.1.17.204416",
+            "versioncode": "140",
+            "mobilename": "",
+            "buildver": String(nowMs / 1000),
+            "resolution": "1920x1080",
+            "__csrf": csrf,
+            "os": "pc",
+            "channel": "netease",
+            "requestId": "\(nowMs)_\(String(format: "%04d", Int.random(in: 0..<1000)))",
+        ]
+    }
+
+    // MARK: RSA 原始加密（m^e mod n，SecKey RSAEncryptionRaw）
+
+    private static var cachedPublicKey: SecKey?
+    private static let publicKeyLock = NSLock()
+
+    private static func rsaPublicKey() -> SecKey? {
+        publicKeyLock.lock()
+        defer { publicKeyLock.unlock() }
+        if let k = cachedPublicKey { return k }
+        let modulus = hexToData(modulusHex)
+        let exponent = hexToData(pubKeyHex)
+        var inner = Data()
+        inner.append(derInteger(modulus))
+        inner.append(derInteger(exponent))
+        let rsaSeq = derSequence(inner)
+        var algId = Data()
+        algId.append(derOID([1, 2, 840, 113549, 1, 1, 1]))
+        algId.append(derNull())
+        let algSeq = derSequence(algId)
+        var bitStringContent = Data([0x00])
+        bitStringContent.append(rsaSeq)
+        var spki = Data()
+        spki.append(algSeq)
+        spki.append(derBitString(bitStringContent))
+        let spkiSeq = derSequence(spki)
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
+        ]
+        guard let key = SecKeyCreateWithData(spkiSeq as CFData, attrs as CFDictionary, nil) else { return nil }
+        cachedPublicKey = key
+        return key
+    }
+
+    /// weapi encSecKey：密钥倒序 → 右对齐 128 字节 → 原始 RSA → 256 位 hex
+    static func rsaEncrypt(_ text: String) -> String? {
+        let reversed = String(text.reversed())
+        guard let reversedData = reversed.data(using: .utf8),
+              let key = rsaPublicKey() else { return nil }
+        let modulusLen = 128
+        var plain = Data(count: modulusLen)
+        guard reversedData.count <= modulusLen else { return nil }
+        plain.replaceSubrange(modulusLen - reversedData.count..<modulusLen, with: reversedData)
+        var error: Unmanaged<CFError>?
+        guard let cipher = SecKeyCreateEncryptedData(
+            key, .rsaEncryptionRaw, plain as CFData, &error) as Data? else { return nil }
+        return cipher.map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: DER 小工具
+
+    static func hexToData(_ hex: String) -> Data {
+        var data = Data()
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let next = hex.index(idx, offsetBy: 2, limitedBy: hex.endIndex) ?? hex.endIndex
+            if let b = UInt8(hex[idx..<next], radix: 16) { data.append(b) }
+            idx = next
+        }
+        return data
+    }
+
+    private static func derLength(_ n: Int) -> Data {
+        if n < 128 { return Data([UInt8(n)]) }
+        var bytes: [UInt8] = []
+        var v = n
+        while v > 0 { bytes.insert(UInt8(v & 0xff), at: 0); v >>= 8 }
+        return Data([UInt8(0x80 | bytes.count)] + bytes)
+    }
+
+    private static func derInteger(_ data: Data) -> Data {
+        var body = [UInt8](data)
+        var start = 0
+        while start + 1 < body.count && body[start] == 0x00 { start += 1 }
+        body = Array(body[start...])
+        if body.isEmpty { body = [0x00] }
+        if body[0] & 0x80 != 0 { body = [0x00] + body }
+        return Data([0x02]) + derLength(body.count) + Data(body)
+    }
+
+    private static func derSequence(_ body: Data) -> Data {
+        Data([0x30]) + derLength(body.count) + body
+    }
+
+    private static func derBitString(_ body: Data) -> Data {
+        Data([0x03]) + derLength(body.count) + body
+    }
+
+    private static func derNull() -> Data { Data([0x05, 0x00]) }
+
+    private static func derOID(_ arcs: [Int]) -> Data {
+        var body = Data([UInt8(arcs[0] * 40 + arcs[1])])
+        for arc in arcs.dropFirst(2) {
+            var stack: [UInt8] = [UInt8(arc & 0x7f)]
+            var v = arc >> 7
+            while v > 0 { stack.insert(UInt8((v & 0x7f) | 0x80), at: 0); v >>= 7 }
+            body.append(contentsOf: stack)
+        }
+        return Data([0x06]) + derLength(body.count) + body
+    }
+}
+
+// MARK: - 小工具
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

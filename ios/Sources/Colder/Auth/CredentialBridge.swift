@@ -1,0 +1,89 @@
+import Foundation
+
+/// 登录凭证 → 平台接口的桥（总协调接线文件）。
+///
+/// 实现 `ColderCredentialProvider`：各平台 API 只从这里读凭证字段，
+/// 字段值由本文件从 Keychain 读出；未登录的平台返回 [:]，各服务自动走游客态。
+/// 凭证只读，不写 Keychain、不记日志。
+final class ColderCredentialBridge: ColderCredentialProvider {
+    static let shared = ColderCredentialBridge()
+    private init() {}
+
+    func credentialFields(for platform: Platform) -> [String: String] {
+        switch platform {
+        case .netease:
+            guard let c: NeteaseAuth.Credential = ColderKeychain.load(NeteaseAuth.Credential.self, for: .netease) else { return [:] }
+            return [
+                "MUSIC_U": c.cookies["MUSIC_U"] ?? "",
+                "__csrf": c.cookies["__csrf"] ?? "",
+                "cookie": AuthHTTP.cookieHeader(c.cookies),
+            ]
+        case .qq:
+            guard let c: QQAuth.Credential = ColderKeychain.load(QQAuth.Credential.self, for: .qq) else { return [:] }
+            return [
+                "musickey": c.musickey,
+                "uin": c.cookies["uin"] ?? c.musicid,
+                "loginType": String(c.loginType),
+                "cookie": AuthHTTP.cookieHeader(c.cookies),
+            ]
+        case .kugou:
+            guard let c: KugouAuth.Credential = ColderKeychain.load(KugouAuth.Credential.self, for: .kugou) else { return [:] }
+            return [
+                "token": c.token,
+                "userid": c.userid,
+                "vip_type": String(c.vipType),
+                "cookie": KugouAuth.cookieHeader(),
+            ]
+        case .qishui:
+            guard let c: QishuiAuth.Credential = ColderKeychain.load(QishuiAuth.Credential.self, for: .qishui) else { return [:] }
+            return [
+                "ticket": c.ticket,
+                "guardKey": c.guardKey,
+                "guardCert": c.guardCert,
+                "guardTsSign": c.guardTsSign,
+                "accessCode": c.accessCode,
+                "deviceId": c.deviceId,
+                "userId": c.userId,
+            ]
+        case .bodian:
+            guard let c: BodianAuth.Credential = ColderKeychain.load(BodianAuth.Credential.self, for: .bodian) else { return [:] }
+            return ["uid": c.uid, "token": c.token]
+        case .lx:
+            return [:]
+        }
+    }
+
+    /// 启动时把 Keychain 里已存账号恢复进 AuthStore（只恢复显示态，不判有效性；
+    /// 有效性由各平台画像/续期流程在使用时校验）。
+    @MainActor
+    static func restoreAccounts(into auth: AuthStore) {
+        if let c: NeteaseAuth.Credential = ColderKeychain.load(NeteaseAuth.Credential.self, for: .netease), !c.cookies.isEmpty {
+            auth.setAccount(.init(platform: .netease, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.vipLabel))
+        }
+        if let c: QQAuth.Credential = ColderKeychain.load(QQAuth.Credential.self, for: .qq), !c.musickey.isEmpty {
+            auth.setAccount(.init(platform: .qq, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.vipLabel))
+        }
+        if let c: KugouAuth.Credential = ColderKeychain.load(KugouAuth.Credential.self, for: .kugou), !c.token.isEmpty {
+            auth.setAccount(.init(platform: .kugou, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.vipType > 0 ? "VIP" : nil))
+        }
+        if let c: QishuiAuth.Credential = ColderKeychain.load(QishuiAuth.Credential.self, for: .qishui), !c.ticket.isEmpty {
+            auth.setAccount(.init(platform: .qishui, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.isVip ? "VIP" : nil))
+        }
+        if let c: BodianAuth.Credential = ColderKeychain.load(BodianAuth.Credential.self, for: .bodian), !c.token.isEmpty {
+            auth.setAccount(.init(platform: .bodian, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: nil))
+        }
+    }
+
+    /// 登出：清 Keychain 里本平台凭证 + AuthStore（只清本地，服务端撤销由各平台 logout 自己尽力做）。
+    @MainActor
+    static func logout(_ platform: Platform, auth: AuthStore) {
+        switch platform {
+        case .netease: NeteaseAuth().logout(auth: auth)
+        case .qq: QQAuth().logout(auth: auth)
+        case .kugou: KugouAuth().logout(auth: auth)
+        case .qishui: QishuiAuth().logout(auth: auth)
+        case .bodian: BodianAuth().logout(auth: auth)
+        case .lx: break
+        }
+    }
+}

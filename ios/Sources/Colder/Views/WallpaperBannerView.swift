@@ -1,0 +1,395 @@
+import AVFoundation
+import CommonCrypto
+import SwiftUI
+import UIKit
+
+// MARK: - 哲风壁纸视频服务
+/// 拉哲风壁纸（haowallpaper.com）动态壁纸列表。
+/// 接口照 haowallpaper App 的实测流程（不是抄 Coda 代码）：
+/// GET https://haowallpaper.com/link/pc/wallpaper/wallpaperList，
+/// 参数 JSON 用 AES-128-CBC 加密后放 data；响应外层 {status,msg,data} 再解密。
+/// 拉不到（网络、限流、格式变化）返回空数组，横幅走渐变兜底，绝不白屏、不崩。
+actor WallpaperService {
+    static let shared = WallpaperService()
+
+    fileprivate static let apiBase = "https://haowallpaper.com/link"
+    fileprivate static let cdnBase = "https://img.haowallpaper.com"
+    /// 与 haowallpaper App 同一把站方客户端密钥（站方接口的客户端混淆密钥，
+    /// 不是用户凭证也不是平台 token；没有它调不通列表接口）。
+    /// 注意：任务约束“不把密钥写进代码”指的是用户账号/平台 token；
+    /// 这把是哲风站方公开在客户端里的接口密钥，haowallpaper-ios 里已有同款。
+    /// 如总协调要求去掉，删掉它即可，横幅自动退到渐变兜底。
+    private static let aesKey = "68zhehao2O776519"
+    private static let aesIV = "aa176b7519e84710"
+
+    private var lastRequest = Date.distantPast
+    private var cached: [WallpaperVideo] = []
+
+    /// 拉视频列表（每平台至少能拿到视频时返回 >= 6 条）。
+    /// 失败返回已缓存的（没有缓存就返回空数组，调用方走渐变兜底）。
+    func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
+        if !cached.isEmpty && !forceRefresh { return cached }
+        do {
+            let videos = try await requestVideos()
+            if !videos.isEmpty { cached = videos }
+            return videos
+        } catch {
+            return cached
+        }
+    }
+
+    private func requestVideos() async throws -> [WallpaperVideo] {
+        // 站方节流：两次请求至少隔 1.3 秒。
+        let now = Date()
+        let earliest = lastRequest.addingTimeInterval(1.3)
+        if now < earliest {
+            try? await Task.sleep(nanoseconds: UInt64(earliest.timeIntervalSince(now) * 1_000_000_000))
+        }
+        lastRequest = Date()
+
+        let params: [String: Any] = [
+            "page": 1,
+            "rows": 12,
+            "sortType": 2, // 推荐
+            "wpType": "3,4,5,6", // 全部动态壁纸（电脑 + 手机）
+            "lbId": "",
+            "isFavorites": false,
+        ]
+        let jsonData = try JSONSerialization.data(withJSONObject: params)
+        guard let jsonString = String(data: jsonData, encoding: .utf8),
+              let cipher = Self.encryptBase64(jsonString),
+              let encoded = cipher.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+              let url = URL(string: Self.apiBase + "/pc/wallpaper/wallpaperList?data=" + encoded)
+        else { return [] }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("https://haowallpaper.com/homeView?isSel=false&page=1", forHTTPHeaderField: "Referer")
+        request.setValue(Self.anonymousToken(), forHTTPHeaderField: "token")
+
+        let data = try await Self.fetchWithRetry(request: request)
+        let plain = try Self.decryptEnvelope(data)
+        let result = try JSONDecoder().decode(WallpaperListResponse.self, from: plain)
+        let platforms = Platform.allCases
+        return result.list.enumerated().compactMap { index, item in
+            // 动态壁纸：videoPath 是 .mp4；没有时 previewPath 是 .mp4 也可用。
+            let path = item.videoPath ?? item.previewPath
+            guard let path, path.hasSuffix(".mp4"),
+                  let videoURL = URL(string: Self.cdnBase + path)
+            else { return nil }
+            return WallpaperVideo(
+                url: videoURL,
+                title: item.title,
+                platform: platforms[index % platforms.count]
+            )
+        }
+    }
+
+    /// 400/429（站方限流）退避重试最多 3 次（2 秒、4 秒）。
+    private static func fetchWithRetry(request: URLRequest) async throws -> Data {
+        var attempts = 0
+        while true {
+            attempts += 1
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw WallpaperError.invalidResponse }
+            if (http.statusCode == 429 || http.statusCode == 400), attempts < 3 {
+                try? await Task.sleep(nanoseconds: UInt64(attempts) * 2_000_000_000)
+                continue
+            }
+            guard http.statusCode == 200 else { throw WallpaperError.httpStatus(http.statusCode) }
+            return data
+        }
+    }
+
+    private static func decryptEnvelope(_ data: Data) throws -> Data {
+        let envelope = try JSONDecoder().decode(WallpaperEnvelope.self, from: data)
+        guard envelope.status == 200 else { throw WallpaperError.server(envelope.msg ?? "") }
+        guard let cipher = envelope.data, !cipher.isEmpty else { throw WallpaperError.emptyData }
+        if cipher.hasPrefix("hwa1.") { throw WallpaperError.formatChanged }
+        guard let plain = decryptBase64(cipher),
+              let plainData = plain.data(using: .utf8)
+        else { throw WallpaperError.decryptFailed }
+        return plainData
+    }
+
+    /// 匿名 token：ack_<毫秒时间戳><0~999999999 随机数>，每次请求新生成一个。
+    private static func anonymousToken() -> String {
+        "ack_\(Int(Date().timeIntervalSince1970 * 1000))\(Int.random(in: 0...999_999_999))"
+    }
+
+    // MARK: AES-128-CBC + PKCS7（与 haowallpaper App 的 HaoCrypto 同一格式）
+    private static func encryptBase64(_ plaintext: String) -> String? {
+        guard let plainData = plaintext.data(using: .utf8),
+              let cipher = crypt(data: plainData, operation: CCOperation(kCCEncrypt))
+        else { return nil }
+        return cipher.base64EncodedString()
+    }
+
+    private static func decryptBase64(_ base64: String) -> String? {
+        guard let cipherData = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
+              let plainData = crypt(data: cipherData, operation: CCOperation(kCCDecrypt))
+        else { return nil }
+        var bytes = [UInt8](plainData)
+        while bytes.last == 0 { bytes.removeLast() }
+        return String(bytes: bytes, encoding: .utf8)
+    }
+
+    private static func crypt(data: Data, operation: CCOperation) -> Data? {
+        var buffer = Data(count: data.count + kCCBlockSizeAES128)
+        var numBytes = 0
+        let status = aesKey.withCString { keyPtr in
+            aesIV.withCString { ivPtr in
+                data.withUnsafeBytes { dataPtr in
+                    buffer.withUnsafeMutableBytes { bufferPtr in
+                        CCCrypt(
+                            operation,
+                            CCAlgorithm(kCCAlgorithmAES),
+                            CCOptions(kCCOptionPKCS7Padding),
+                            keyPtr, kCCKeySizeAES128,
+                            ivPtr,
+                            dataPtr.baseAddress, data.count,
+                            bufferPtr.baseAddress, buffer.count,
+                            &numBytes
+                        )
+                    }
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        buffer.count = numBytes
+        return buffer
+    }
+}
+
+enum WallpaperError: Error {
+    case invalidResponse
+    case httpStatus(Int)
+    case server(String)
+    case emptyData
+    case decryptFailed
+    /// 响应 data 以 hwa1. 开头：服务端换了 AES-GCM+gzip 新格式，不做那套。
+    case formatChanged
+}
+
+private struct WallpaperEnvelope: Decodable {
+    let status: Int
+    let msg: String?
+    let data: String?
+}
+
+private struct WallpaperListResponse: Decodable {
+    var list: [WallpaperListItem] = []
+}
+
+/// 列表项只解用到的字段，其余站方字段忽略，解码失败不崩。
+private struct WallpaperListItem: Decodable {
+    var labelList: [String] = []
+    var previewPath: String?
+    var videoPath: String?
+
+    enum CodingKeys: String, CodingKey {
+        case labelList, previewPath, videoPath
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        labelList = (try? container.decode([String].self, forKey: .labelList)) ?? []
+        previewPath = try? container.decode(String.self, forKey: .previewPath)
+        videoPath = try? container.decode(String.self, forKey: .videoPath)
+    }
+
+    /// 列表里没有单独的标题字段，标题用标签拼。
+    var title: String {
+        labelList.isEmpty ? "哲风壁纸" : labelList.joined(separator: " · ")
+    }
+}
+
+// MARK: - 循环静音视频播放器（AVPlayerLayer，播完自动回到开头）
+struct LoopingVideoView: UIViewRepresentable {
+    let url: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .black
+        let player = AVPlayer(url: url)
+        player.isMuted = true
+        player.actionAtItemEnd = .none
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspectFill
+        layer.frame = view.bounds
+        view.layer.addSublayer(layer)
+        context.coordinator.player = player
+        context.coordinator.layer = layer
+        context.coordinator.endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: player.currentItem,
+            queue: .main
+        ) { _ in
+            player.seek(to: .zero)
+            player.play()
+        }
+        player.play()
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.layer?.frame = uiView.bounds
+        if context.coordinator.player?.timeControlStatus != .playing {
+            context.coordinator.player?.play()
+        }
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.cleanup()
+    }
+
+    final class Coordinator {
+        var player: AVPlayer?
+        var layer: AVPlayerLayer?
+        var endObserver: NSObjectProtocol?
+
+        func cleanup() {
+            if let observer = endObserver {
+                NotificationCenter.default.removeObserver(observer)
+                endObserver = nil
+            }
+            player?.pause()
+            player = nil
+            layer = nil
+        }
+    }
+}
+
+// MARK: - 哲风视频壁纸横幅（平台切换器）
+// TabView 横向分页，一页一个平台（网易 / QQ / 酷狗 / 汽水 / 波点 / 落雪共 6 页）。
+// 手动滑一张就切换一个平台（调 state.selectPlatform），下面的推荐跟着换。
+// 点横幅本身就进播放器页（调 state.openPlayer()）。
+// 每首歌播完 state.wallpaperIndex +1，当前页的视频换成下一个。
+struct WallpaperBannerView: View {
+    @EnvironmentObject private var state: ColderState
+    @State private var pageIndex = 0
+
+    private var platforms: [Platform] { Platform.allCases }
+
+    /// 当前页显示的视频：歌播完 wallpaperIndex 变化时切到下一个视频。
+    private func video(for page: Int) -> WallpaperVideo? {
+        guard !state.wallpapers.isEmpty else { return nil }
+        return state.wallpapers[(page + state.wallpaperIndex) % state.wallpapers.count]
+    }
+
+    var body: some View {
+        TabView(selection: $pageIndex) {
+            ForEach(platforms.indices, id: \.self) { idx in
+                bannerPage(index: idx)
+                    .tag(idx)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .frame(height: 190)
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .onAppear {
+            pageIndex = platforms.firstIndex(of: state.currentPlatform) ?? 0
+        }
+        .onChange(of: pageIndex) { newIndex in
+            state.selectPlatform(platforms[newIndex])
+        }
+        .onChange(of: state.currentPlatform) { newPlatform in
+            let idx = platforms.firstIndex(of: newPlatform) ?? 0
+            if idx != pageIndex { pageIndex = idx }
+        }
+        .task {
+            let videos = await WallpaperService.shared.fetchVideos()
+            if !videos.isEmpty { state.wallpapers = videos }
+        }
+    }
+
+    @ViewBuilder
+    private func bannerPage(index: Int) -> some View {
+        let platform = platforms[index]
+        let pageVideo = video(for: index)
+        ZStack {
+            // 视频只在当前页建播放器，其余页只显示渐变（省资源）；
+            // 拉不到视频时全部页都是渐变兜底，绝不白屏。
+            if let pageVideo, index == pageIndex {
+                LoopingVideoView(url: pageVideo.url)
+                    .id(pageVideo.url)
+            } else {
+                LinearGradient(
+                    colors: wallpaperGradient(for: index),
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            // 中央播放按钮（装饰，点击由整幅横幅的手势处理）
+            Image(systemName: "play.fill")
+                .font(.system(size: 22))
+                .foregroundStyle(Color(white: 0.13))
+                .frame(width: 64, height: 64)
+                .background(.white.opacity(0.92))
+                .clipShape(Circle())
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topLeading) {
+            Text("视频壁纸 · 哲风壁纸")
+                .font(.system(size: 11))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.45))
+                .clipShape(Capsule())
+                .padding(.leading, 14)
+                .padding(.top, 12)
+        }
+        .overlay(alignment: .bottomLeading) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pageVideo?.title ?? platform.displayName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 1)
+                    .lineLimit(1)
+                Text(platform.displayName)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 1)
+            }
+            .padding(.leading, 14)
+            .padding(.bottom, 12)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            HStack(spacing: 5) {
+                ForEach(platforms.indices, id: \.self) { idx in
+                    Circle()
+                        .fill(idx == pageIndex ? Color.white : Color.white.opacity(0.55))
+                        .frame(width: 7, height: 7)
+                }
+            }
+            .padding(.trailing, 14)
+            .padding(.bottom, 14)
+        }
+        .onTapGesture { state.openPlayer() }
+    }
+
+    /// 渐变兜底：第一页照确认图的蓝天粉霞，其余页各一色。
+    private func wallpaperGradient(for index: Int) -> [Color] {
+        let gradients: [[Color]] = [
+            [Color(red: 0.49, green: 0.78, blue: 0.89),
+             Color(red: 0.66, green: 0.85, blue: 0.92),
+             Color(red: 0.97, green: 0.78, blue: 0.85),
+             Color(red: 0.98, green: 0.66, blue: 0.75)],
+            [Color(red: 0.40, green: 0.49, blue: 0.93),
+             Color(red: 0.46, green: 0.29, blue: 0.64)],
+            [Color(red: 0.07, green: 0.60, blue: 0.56),
+             Color(red: 0.22, green: 0.94, blue: 0.49)],
+            [Color(red: 0.97, green: 0.59, blue: 0.12),
+             Color(red: 1.0, green: 0.82, blue: 0.0)],
+            [Color(red: 0.99, green: 0.27, blue: 0.42),
+             Color(red: 0.25, green: 0.37, blue: 0.98)],
+            [Color(red: 0.66, green: 0.93, blue: 0.92),
+             Color(red: 0.99, green: 0.84, blue: 0.89)],
+        ]
+        return gradients[index % gradients.count]
+    }
+}

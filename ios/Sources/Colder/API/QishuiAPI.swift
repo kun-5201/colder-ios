@@ -1,0 +1,424 @@
+import Foundation
+import CryptoKit
+
+// MARK: - 汽水音乐（LunaOpenSDK）
+//
+// 路由（Lizi Qishui.swift 校验过的通道，只学流程；这里按接口重写）：
+// - 平台基址 https://open.douyin.com/api/luna/v1/platform；client_token 基址
+//   https://open.qishui.com/api/luna/v1/platform；UA LunaOpenSDK/1.0.10。
+// - 通用查询 qsCommon（aid 765213 / app_id 765213 / … / ac wifi）+ device_id /
+//   did / iid / vehicle_id:qishui-<deviceId> / _timestamp（秒）/ _nonce（0~65535）。
+// - 游客态：先 GET …/client/token/get/?<通用>&trigger_type=cold_start 取
+//   client_token（顶层优先、data 兜底，单例缓存），之后平台 POST 带头
+//   access-token: <client_token>；err_no 28001008 时清 token 重试一次
+//   （仅 /search/、/playlist/detail/、/media/mget/、/media/mcheck/、
+//   /artist/detail/、/artist/tracks/、/feed/mode/、/feed/song-tab/ 可重试）。
+// - 登录态：头 access-token: ticket + bd-ticket-guard-version: 1 +
+//   bd-ticket-guard-client-cert + bd-ticket-guard-client-data（base64 JSON
+//   {ts_sign, req_content:"ticket,path,timestamp", req_sign, timestamp}；
+//   req_sign 为 ECDSA P-256 + SHA-256（DER 编码 (r,s)，base64），签名内容
+//   ticket=<ticket>&path=/api/luna/v1/platform<path>&timestamp=<秒>，
+//   密钥为会话里的 guardKey PEM）。
+// - 搜索：POST /search/，取 result_groups 里 id=="tracks" 组的
+//   data[].entity.track；上游软失败（err_no==0 但缺 result_groups）时换新
+//   _timestamp/_nonce 重试一次，仍缺则报搜索暂不可用。
+// - 推荐：POST /feed/song-tab/（游客可用），body played_media/is_first_request/
+//   with_client_cache/is_did_first_request/count/feed_preference → items。
+// - 取链：无独立端点，先 POST /media/mget/ 取 track_entity，再 resolveAudio：
+//   player_info.full 再 preview；video_model 的 video_list 逐项（跳过加密项、
+//   空 main_url），档位映射 medium→standard、higher/highest→high、
+//   lossless→lossless、hi_res→hires；无 video_model 时取 url_player_info 再拉
+//   一次取 PlayInfoList；选档规则：取 rank ≤ 请求档的最高档，同档比 bitrate。
+//   只出未加密资源，最高 high；仅 preview 可用时抛错（不把试听当正片交出去）。
+// - 歌词：复用 /media/mget/ 取 display_info；lyric_info.lyric_entity.content
+//   为歌词原文（KRC 形 [数字,数字] 开头时用 krcToLrc）。
+// 凭证（ticket/guardKey/guardCert/guardTsSign/accessCode/deviceId/userId）
+// 只从 ColderCredentials 读。
+final class QishuiAPIService: PlatformService {
+    var platform: Platform { .qishui }
+
+    private static let qsUA = "LunaOpenSDK/1.0.10"
+    private static let qsPrefix = "/api/luna/v1/platform"
+    private static let qsPlatformBase = "https://open.douyin.com/api/luna/v1/platform"
+    private static let qsPublicBase = "https://open.qishui.com/api/luna/v1/platform"
+    private static let authCodes: Set<Int> = [28001003, 28001007, 28001008, 10007]
+    private static let retryableReads: Set<String> = ["/search/", "/playlist/detail/", "/media/mget/",
+                                                       "/media/mcheck/", "/artist/detail/", "/artist/tracks/",
+                                                       "/feed/mode/", "/feed/song-tab/"]
+    private static let mediaHosts: Set<String> = ["365yg.com", "douyinvod.com", "douyinscdn.com", "bytefcdn.com",
+                                                   "bytecdn.cn", "byteicdn.com", "ibytedtos.com", "pstatp.com",
+                                                   "snssdk.com", "bytedance.com", "bytetos.com", "volcvideo.com",
+                                                   "volccdn.com", "volces.com", "volcengineapi.com", "douyin.com",
+                                                   "qishui.com", "zijieapi.com", "zjcdn.com"]
+
+    private static let qsCommon: [(String, String)] = [
+        ("aid", "765213"), ("app_id", "765213"), ("app_name", "byte_autoservice_lite"),
+        ("version_code", "100010"), ("version_name", "1.0.10"), ("channel", "bydSong"),
+        ("sdk_aid", "753999"), ("caller_name", "luna_open_sdk"), ("sdk_version_code", "100000100"),
+        ("sdk_version_name", "0.0.1"), ("sdk_channel", "Test"), ("vehicle_type", "BYD"),
+        ("device_brand", "BYD"), ("device_type", "BYD"), ("device_platform", "android"),
+        ("resolution", "1920x1080"), ("os_version", "13"), ("ac", "wifi"),
+    ]
+
+    // MARK: 设备与会话
+
+    private var clientTokenCache: String?
+
+    private func deviceId() -> String {
+        ColderDevice.persistedID(key: "colder.qishui.deviceId") {
+            var bytes = [UInt8](repeating: 0, count: 8)
+            for i in 0..<8 { bytes[i] = UInt8.random(in: 0...255) }
+            var value: UInt64 = 0
+            for b in bytes { value = (value << 8) | UInt64(b) }
+            return String(value % 9_000_000_000_000_000_000 + 1_000_000_000_000_000_000)
+        }
+    }
+
+    private var session: [String: String]? {
+        let f = ColderCredentials.fields(for: .qishui)
+        guard !(f["ticket"] ?? "").isEmpty, !(f["guardKey"] ?? "").isEmpty,
+              !(f["guardCert"] ?? "").isEmpty, !(f["guardTsSign"] ?? "").isEmpty,
+              !(f["accessCode"] ?? "").isEmpty else { return nil }
+        return f
+    }
+
+    private var isLoggedIn: Bool { session != nil }
+
+    // MARK: 通用查询与请求
+
+    private func qishuiParams(deviceId: String) -> String {
+        var pairs = Self.qsCommon
+        pairs.append(contentsOf: [
+            ("device_id", deviceId), ("did", deviceId), ("iid", deviceId),
+            ("vehicle_id", "qishui-\(deviceId)"),
+            ("_timestamp", String(Int(Date().timeIntervalSince1970))),
+            ("_nonce", String(Int.random(in: 0...65535))),
+        ])
+        return pairs.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
+    }
+
+    private func checkResponse(_ obj: [String: Any]) throws -> [String: Any] {
+        var code = 0
+        if let n = obj["err_no"] as? NSNumber { code = n.intValue }
+        else if let d = obj["data"] as? [String: Any], let n = d["error_code"] as? NSNumber { code = n.intValue }
+        guard code == 0 else {
+            let msg = cdStr(obj, "err_msg").isEmpty
+                ? cdStr(cdDict(obj, "data"), "err_msg") : cdStr(obj, "err_msg")
+            // 28001008 是 token 失效：platform() 里清 token 重试一次，
+            // 所以这里必须把码留在文案里，不能直接判成登录失效。
+            if code == 28001008 { throw colderError(msg.isEmpty ? "汽水会话过期（28001008）" : "\(msg)（28001008）") }
+            if Self.authCodes.contains(code) { throw colderError("汽水登录已失效，请重新登录") }
+            throw colderError(msg.isEmpty ? "汽水接口失败（\(code)）" : msg)
+        }
+        return obj
+    }
+
+    private func qsFetch(url: URL, headers: [String: String], method: String = "GET", body: Data? = nil) async throws -> Data {
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers, method: method, body: body, timeout: 25)
+        if resp.statusCode == 429 { throw colderError("汽水接口限流（429）") }
+        if resp.statusCode == 401 || resp.statusCode == 403 { throw colderError("汽水登录已失效，请重新登录") }
+        guard (200...299).contains(resp.statusCode) else { throw colderError("汽水 HTTP \(resp.statusCode)") }
+        return data
+    }
+
+    private func clientToken() async throws -> String {
+        if let t = clientTokenCache, !t.isEmpty { return t }
+        let urlStr = "\(Self.qsPublicBase)/client/token/get/?\(qishuiParams(deviceId: deviceId()))&trigger_type=cold_start"
+        guard let url = URL(string: urlStr) else { throw colderError("汽水 client_token 请求构造失败") }
+        let data = try await qsFetch(url: url, headers: ["user-agent": Self.qsUA])
+        guard let obj = ColderHTTP.jsonObject(data) else { throw colderError("汽水 client_token 返回无法解析") }
+        let checked = try checkResponse(obj)
+        let token = cdStr(checked, "client_token").isEmpty
+            ? cdStr(cdDict(checked, "data"), "client_token") : cdStr(checked, "client_token")
+        guard !token.isEmpty else { throw colderError("汽水 client_token 缺失") }
+        clientTokenCache = token
+        return token
+    }
+
+    /// ticket-guard 请求头：content = ticket=&path=/api/luna/v1/platform{path}&timestamp=（秒）；
+    /// req_sign 为 ECDSA P-256 + SHA-256（DER 编码 (r,s)，base64）；
+    /// body JSON {ts_sign, req_content:"ticket,path,timestamp", req_sign, timestamp} 整体 base64。
+    private func guardHeaders(credential: [String: String], path: String) throws -> [String: String] {
+        guard let ticket = credential["ticket"], !ticket.isEmpty, ticket.count <= 16384,
+              let guardKey = credential["guardKey"], !guardKey.isEmpty, guardKey.count <= 16384,
+              let guardCert = credential["guardCert"], !guardCert.isEmpty, guardCert.count <= 16384,
+              let guardTsSign = credential["guardTsSign"], !guardTsSign.isEmpty, guardTsSign.count <= 16384 else {
+            throw colderError("汽水 guard 凭证不完整")
+        }
+        let key: P256.Signing.PrivateKey
+        do {
+            key = try P256.Signing.PrivateKey(pemRepresentation: guardKey)
+        } catch {
+            throw colderError("汽水 guard 密钥无效")
+        }
+        let timestamp = Int(Date().timeIntervalSince1970)
+        let content = "ticket=\(ticket)&path=\(Self.qsPrefix)\(path)&timestamp=\(timestamp)"
+        let sig = try key.signature(for: Data(content.utf8))
+        let body: [String: Any] = ["ts_sign": guardTsSign, "req_content": "ticket,path,timestamp",
+                                   "req_sign": sig.derRepresentation.base64EncodedString(), "timestamp": timestamp]
+        guard let bodyData = ColderHTTP.jsonData(body) else { throw colderError("汽水 guard 请求构造失败") }
+        return ["access-token": ticket, "bd-ticket-guard-version": "1",
+                "bd-ticket-guard-client-cert": guardCert,
+                "bd-ticket-guard-client-data": bodyData.base64EncodedString()]
+    }
+
+    /// platform(path)：POST open.douyin.com/api/luna/v1/platform{path}?{公共查询}。
+    /// body 平铺业务参数 + common_params（登录时含 user_id）；28001008 仅可重试路径重试一次。
+    private func platform(path: String, body: [String: Any] = [:], attempt: Int = 0) async throws -> [String: Any] {
+        let cred = session
+        let devId = cred?["deviceId"]?.isEmpty == false ? cred!["deviceId"]! : deviceId()
+        var fullBody = body
+        if let uid = cred?["userId"], !uid.isEmpty {
+            fullBody["common_params"] = ["user_id": uid]
+        } else {
+            fullBody["common_params"] = [:] as [String: Any]
+        }
+        guard let url = URL(string: "\(Self.qsPlatformBase)\(path)?\(qishuiParams(deviceId: devId))"),
+              let bodyData = ColderHTTP.jsonData(fullBody) else {
+            throw colderError("汽水请求构造失败")
+        }
+        var headers: [String: String] = ["user-agent": Self.qsUA, "content-type": "application/json"]
+        if let c = cred {
+            for (k, v) in try guardHeaders(credential: c, path: path) { headers[k] = v }
+        } else {
+            headers["access-token"] = try await clientToken()
+        }
+        do {
+            let data = try await qsFetch(url: url, headers: headers, method: "POST", body: bodyData)
+            guard let obj = ColderHTTP.jsonObject(data) else { throw colderError("汽水返回无法解析") }
+            let checked = try checkResponse(obj)
+            guard let d = checked["data"] as? [String: Any] else { throw colderError("汽水返回缺 data") }
+            return d
+        } catch let e as NSError where e.domain == "colder" {
+            // err_no 28001008：清 token 重试一次（仅可重试路径）。
+            if e.localizedDescription.contains("28001008"), attempt == 0, Self.retryableReads.contains(path) {
+                clientTokenCache = nil
+                return try await platform(path: path, body: body, attempt: 1)
+            }
+            throw e
+        }
+    }
+
+    // MARK: 归一化
+
+    private static func qsMediaURL(_ raw: String) -> String? {
+        guard let url = URL(string: raw), url.scheme == "https",
+              url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443,
+              let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        for allowed in mediaHosts {
+            if host == allowed || host.hasSuffix("." + allowed) { return raw }
+        }
+        return nil
+    }
+
+    private static func qsPickCover(_ raw: [String: Any]) -> String {
+        // 新形态 cover_url：{uri, urls[], template_prefix, template} →
+        // urls[0] + uri + "~" + prefix + "-" + (template 或 resize:480:480.image)。
+        // 实测：该拼法回 200 image/jpeg；裸拼 urls[0]+uri 回 400。
+        if let uri = raw["uri"] as? String, !uri.isEmpty,
+           let urls = raw["urls"] as? [String], let host = urls.first, !host.isEmpty {
+            let prefix = cdStr(raw, "template_prefix")
+            let template = cdStr(raw, "template")
+            let suffix = template.isEmpty ? "resize:480:480.image" : template
+            if !prefix.isEmpty {
+                return "\(host)\(uri)~\(prefix)-\(suffix)"
+            }
+            return "\(host)\(uri)"
+        }
+        // 旧形态 cover：template_prefix 存在时加 `~<prefix>-<template>` 后缀；
+        // template 为空时用 `~<prefix>-resize:480:480.image`。
+        guard let prefix = raw["template_prefix"] as? String, !prefix.isEmpty else { return "" }
+        let template = cdStr(raw, "template")
+        if template.isEmpty { return "\(prefix)~\(prefix)-resize:480:480.image" }
+        return "\(prefix)~\(prefix)-\(template)"
+    }
+
+    private func qishuiTrack(_ raw: [String: Any]) -> Track? {
+        let track = (raw["track_entity"] as? [String: Any])
+            ?? ((raw["entity"] as? [String: Any])?["media"] as? [String: Any])?["track_entity"] as? [String: Any]
+            ?? ((raw["entity"] as? [String: Any])?["track"] as? [String: Any])
+            ?? (raw["track"] as? [String: Any]) ?? raw
+        let base = cdDict(track, "base_info")
+        let rel = cdDict(track, "related_info")
+        let display = cdDict(track, "display_info")
+        let artists = cdArr(rel, "artist_links").compactMap { cdStr($0, "name") }
+        let album = cdDict(rel, "album_link")
+        // 封面：先读 display_info.cover_url（新形态，uri+urls+模板后缀拼图，
+        // 实测 200 image/jpeg），再读旧形态 display_info.cover。
+        let coverRaw = (display["cover_url"] as? [String: Any])
+            ?? (display["cover"] as? [String: Any]) ?? [:]
+        let cover = Self.qsPickCover(coverRaw)
+        // 封面规则（SPEC.md）：无真实封面的歌不进 recommend/search 列表；
+        // 旧形态拼出的相对串（无 https 头）不算真实封面地址，同样丢弃。
+        guard cover.hasPrefix("https://"), URL(string: cover) != nil else { return nil }
+        let id = cdStr(base, "id").isEmpty ? cdStr(track, "id") : cdStr(base, "id")
+        guard !id.isEmpty else { return nil }
+        return Track(
+            sid: id, platform: .qishui,
+            title: cdStr(base, "name"),
+            artist: artists.isEmpty ? "未知歌手" : artists.joined(separator: " / "),
+            album: cdStr(album, "name"),
+            coverURL: URL(string: cover),
+            duration: TimeInterval(cdInt(base, "duration_ms")) / 1000
+        )
+    }
+
+    // MARK: PlatformService
+
+    func recommend() async throws -> [Track] {
+        let data = try await platform(path: "/feed/song-tab/", body: [
+            "played_media": [], "is_first_request": true,
+            "with_client_cache": false, "is_did_first_request": false, "count": 20,
+            "feed_preference": ["scene_mode_id": NSNull(), "scene_mode_select_time": NSNull(),
+                                "preference_mode": NSNull(), "total_request_count": 1,
+                                "preference_mode_request_count": 1, "current_mode_request_count": 1],
+        ])
+        guard let items = data["items"] as? [[String: Any]] else { return [] }
+        let tracks = items.filter { cdStr($0, "type").isEmpty || cdStr($0, "type") == "track" }
+            .compactMap { qishuiTrack($0) }
+        if !tracks.isEmpty { return Array(tracks.prefix(30)) }
+        // 退回方案：搜索热门词顶上。
+        return try await search("周杰伦")
+    }
+
+    func search(_ query: String) async throws -> [Track] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        let searchId = UUID().uuidString
+        let body: [String: Any] = [
+            "q": q, "cursor": "0", "search_id": searchId, "from_search_id": searchId,
+            "search_method": "input", "search_type": "track", "search_scene": "normal",
+            "scene_name": "search", "ab_param": "", "last_viewed_media": [:] as [String: Any],
+        ]
+        // 上游软失败（err_no==0 但缺 result_groups）时换新 _timestamp/_nonce 重试一次。
+        for attempt in 1...2 {
+            let data = try await platform(path: "/search/", body: body)
+            if let groups = data["result_groups"] as? [[String: Any]] {
+                let group = groups.first { cdStr($0, "id") == "tracks" } ?? groups.first ?? [:]
+                let rows = (group["data"] as? [[String: Any]]) ?? []
+                let tracks = rows.compactMap { ($0["entity"] as? [String: Any])?["track"] as? [String: Any] }
+                    .compactMap { qishuiTrack($0) }
+                return tracks
+            }
+            if attempt == 1 { try? await Task.sleep(nanoseconds: 500_000_000) }
+        }
+        throw colderError("汽水搜索暂不可用")
+    }
+
+    // MARK: 取链
+
+    private func songDetail(id: String) async throws -> [String: Any] {
+        let data = try await platform(path: "/media/mget/", body: [
+            "media_list": [["id": id, "type": "track"]], "card_context": [:] as [String: Any],
+        ])
+        guard let list = data["media_list"] as? [[String: Any]] else {
+            throw colderError("汽水歌曲详情缺 media_list")
+        }
+        for item in list {
+            let mid = String(cdInt(item, "media_id"))
+            let tid = cdStr(cdDict(cdDict(item, "track_entity"), "base_info"), "id")
+            guard mid == id || tid == id else { continue }
+            guard let track = item["track_entity"] as? [String: Any] else {
+                throw colderError("汽水歌曲不可播")
+            }
+            return track
+        }
+        throw colderError("汽水未找到该歌曲")
+    }
+
+    private func resolveAudio(track: [String: Any], requested req: String) async throws -> StreamInfo {
+        guard let player = track["player_info"] as? [String: Any] else {
+            throw colderError("汽水无播放信息")
+        }
+        let levels: [String: String] = ["medium": "standard", "higher": "high", "highest": "high",
+                                         "lossless": "lossless", "hi_res": "hires"]
+        func rank(_ q: String) -> Int { ["standard", "high", "lossless", "hires"].firstIndex(of: q) ?? -1 }
+        func encrypted(_ item: [String: Any]) -> Bool {
+            let ei = cdDict(item, "encrypt_info")
+            return (ei["encrypt"] as? NSNumber)?.boolValue == true
+                || (ei["spade_a"] as? NSNumber)?.boolValue == true
+                || item["PlayAuth"] != nil || cdInt(item, "Encrypt") != 0
+        }
+        for variant in ["full", "preview"] {
+            guard let info = (player[variant] as? [String: Any])?["video_model_info"] as? [String: Any] else { continue }
+            var candidates: [(url: String, quality: String, bitrate: Int)] = []
+            var skipped = false
+            func add(_ raw: String?, quality: String, bitrate: Int) {
+                guard let raw = raw, let url = Self.qsMediaURL(raw) else { skipped = true; return }
+                candidates.append((url, levels[quality] ?? "standard", bitrate))
+            }
+            if let modelRaw = info["video_model"] {
+                let model: [String: Any]?
+                if let s = modelRaw as? String { model = ColderHTTP.jsonObject(Data(s.utf8)) }
+                else { model = modelRaw as? [String: Any] }
+                guard let m = model else { throw colderError("汽水播放模型无效") }
+                for item in (m["video_list"] as? [[String: Any]]) ?? [] {
+                    if encrypted(item) || cdStr(item, "main_url").isEmpty { continue }
+                    let meta = cdDict(item, "video_meta")
+                    add(cdStr(item, "main_url"), quality: cdStr(meta, "quality"), bitrate: cdInt(meta, "bitrate"))
+                }
+            }
+            if candidates.isEmpty, let playInfo = info["url_player_info"] as? String, let url = Self.qsMediaURL(playInfo) {
+                let data = try await qsFetch(url: URL(string: url)!, headers: ["user-agent": Self.qsUA])
+                guard let obj = ColderHTTP.jsonObject(data) else { throw colderError("汽水 PlayInfoList 缺失") }
+                let list = (((obj["Result"] as? [String: Any])?["Data"] as? [String: Any])?["PlayInfoList"] as? [[String: Any]])
+                    ?? ((obj["data"] as? [String: Any])?["PlayInfoList"] as? [[String: Any]])
+                    ?? (obj["PlayInfoList"] as? [[String: Any]])
+                guard let list = list else { throw colderError("汽水 PlayInfoList 缺失") }
+                for item in list {
+                    if encrypted(item) || cdStr(item, "MainPlayUrl").isEmpty { continue }
+                    add(cdStr(item, "MainPlayUrl"), quality: cdStr(item, "Quality"), bitrate: cdInt(item, "Bitrate"))
+                }
+            } else if candidates.isEmpty, info["url_player_info"] != nil { skipped = true }
+            if candidates.isEmpty {
+                if skipped { throw colderError("汽水媒体地址不在白名单内") }
+                continue
+            }
+            let allowed = candidates.filter { rank($0.quality) <= rank(req) }
+            let chosen = (allowed.isEmpty ? candidates : allowed).sorted {
+                rank($0.quality) != rank($1.quality) ? rank($0.quality) > rank($1.quality) : $0.bitrate > $1.bitrate
+            }[0]
+            if variant == "preview" {
+                // 仅试听可用时抛错，不把试听当正片交出去。
+                throw colderError("汽水仅提供试听")
+            }
+            return StreamInfo(url: URL(string: chosen.url)!, quality: chosen.quality, fromLX: false)
+        }
+        throw colderError("汽水只返回了加密音频，无法播放")
+    }
+
+    func streamURL(for track: Track) async throws -> StreamInfo {
+        let detail = try await songDetail(id: track.sid)
+        let req: String
+        switch track.quality?.lowercased() {
+        case "flac", "lossless", "hires": req = "lossless"
+        case "320k", "high": req = "high"
+        default: req = "lossless" // 请求 lossless 即取最佳可用档（rank ≤ 请求档的最高档）
+        }
+        return try await resolveAudio(track: detail, requested: req)
+    }
+
+    // MARK: 歌词
+
+    func lyrics(for track: Track) async throws -> [LyricLine] {
+        do {
+            let detail = try await songDetail(id: track.sid)
+            let display = cdDict(detail, "display_info")
+            let lyricInfo = cdDict(display, "lyric_info")
+            let entity = cdDict(lyricInfo, "lyric_entity")
+            let content = cdStr(entity, "content")
+            guard !content.isEmpty else { return [] }
+            // KRC 形 [数字,数字] 开头时转行级 LRC，否则当 LRC 直读。
+            if content.hasPrefix("[") {
+                let head = content.prefix(32)
+                if head.range(of: #"^\[\d+,\d+\]"#, options: .regularExpression) != nil {
+                    return parseLRC(krcToLrc(content))
+                }
+            }
+            return parseLRC(content)
+        } catch {
+            return []
+        }
+    }
+}

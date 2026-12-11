@@ -1,0 +1,418 @@
+import Foundation
+import CommonCrypto
+import Security
+
+// MARK: - 网易云 weapi / eapi 加密
+//
+// 流程与常量见 ~/workspace/lizi-ios/specs/netease.md §3、§4（Lizi 自家实现，
+// 只学流程；这里按规格重写）。
+// - weapi：AES-128-CBC 两段式（PRESET_KEY → 随机 key）+ RSA 模幂 encSecKey。
+// - eapi：明文 = 路径 + "-36cd479b6b5-" + JSON(含 header) + "-36cd479b6b5-" + MD5，
+//   AES-128-ECB 加密后转大写 hex；签名路径用 /api/... 形式，实际打到 /eapi/...。
+// - 密钥、token、账号绝不写进代码；MUSIC_U/__csrf 只从 ColderCredentials 读。
+enum ColderNetEaseCrypto {
+    static let presetKey = "0CoJUm6Qyw8W8jud"
+    static let iv = "0102030405060708"
+    static let pubKey = "010001"
+    static let modulus = "00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7"
+    static let eapiKey = "e82ckenh8dichen8"
+    static let eapiSep = "-36cd479b6b5-"
+
+    private static let base62 = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+
+    static func randomKey() -> String {
+        (0..<16).map { _ in String(base62[Int.random(in: 0..<62)]) }.joined()
+    }
+
+    private static func aesEncrypt(_ data: Data, key: Data, iv: Data?, mode: CCOptions) -> Data? {
+        var outLen = 0
+        var out = Data(count: data.count + kCCBlockSizeAES128)
+        let outCapacity = out.count
+        let status: CCCryptorStatus = out.withUnsafeMutableBytes { outPtr in
+            data.withUnsafeBytes { dataPtr in
+                key.withUnsafeBytes { keyPtr in
+                    if let iv {
+                        return iv.withUnsafeBytes { ivPtr in
+                            CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES128), mode,
+                                    keyPtr.baseAddress, key.count, ivPtr.baseAddress,
+                                    dataPtr.baseAddress, data.count,
+                                    outPtr.baseAddress, outCapacity, &outLen)
+                        }
+                    }
+                    return CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES128), mode,
+                                   keyPtr.baseAddress, key.count, nil,
+                                   dataPtr.baseAddress, data.count,
+                                   outPtr.baseAddress, outCapacity, &outLen)
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        out.count = outLen
+        return out
+    }
+
+    static func aesCBC(_ text: String, key: String) -> String? {
+        guard let data = text.data(using: .utf8),
+              let keyData = key.data(using: .utf8),
+              let ivData = iv.data(using: .utf8),
+              let enc = aesEncrypt(data, key: keyData, iv: ivData, mode: CCOptions(kCCOptionPKCS7Padding)) else { return nil }
+        return enc.base64EncodedString()
+    }
+
+    static func aesECBHex(_ text: String) -> String? {
+        guard let data = text.data(using: .utf8),
+              let keyData = eapiKey.data(using: .utf8),
+              let enc = aesEncrypt(data, key: keyData, iv: nil, mode: CCOptions(kCCOptionECBMode | kCCOptionPKCS7Padding)) else { return nil }
+        return enc.map { String(format: "%02X", $0) }.joined()
+    }
+
+    // MARK: RSA（原始 RSA：m^e mod n）
+
+    private static var cachedPublicKey: SecKey?
+    private static let publicKeyLock = NSLock()
+
+    static func rsaPublicKey() -> SecKey? {
+        publicKeyLock.lock()
+        defer { publicKeyLock.unlock() }
+        if let k = cachedPublicKey { return k }
+        let modulusBytes = hexToData(modulus)
+        let exponentBytes = hexToData(pubKey)
+        var inner = Data()
+        inner.append(derInteger(modulusBytes))
+        inner.append(derInteger(exponentBytes))
+        let rsaSeq = derSequence(inner)
+        var algId = Data()
+        algId.append(derOID([1, 2, 840, 113549, 1, 1, 1]))
+        algId.append(derNull())
+        let algSeq = derSequence(algId)
+        var bitStringContent = Data([0x00])
+        bitStringContent.append(rsaSeq)
+        var spki = Data()
+        spki.append(algSeq)
+        spki.append(derBitString(bitStringContent))
+        let spkiSeq = derSequence(spki)
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
+        ]
+        guard let key = SecKeyCreateWithData(spkiSeq as CFData, attrs as CFDictionary, nil) else { return nil }
+        cachedPublicKey = key
+        return key
+    }
+
+    private static func derLength(_ n: Int) -> Data {
+        if n < 128 { return Data([UInt8(n)]) }
+        var bytes: [UInt8] = []
+        var v = n
+        while v > 0 { bytes.insert(UInt8(v & 0xff), at: 0); v >>= 8 }
+        return Data([UInt8(0x80 | bytes.count)] + bytes)
+    }
+
+    private static func derInteger(_ data: Data) -> Data {
+        let bytes = [UInt8](data)
+        var start = 0
+        while start + 1 < bytes.count && bytes[start] == 0x00 { start += 1 }
+        var body: [UInt8] = bytes.isEmpty ? [0x00] : Array(bytes[start...])
+        if body[0] & 0x80 != 0 { body = [0x00] + body }
+        return Data([0x02]) + derLength(body.count) + Data(body)
+    }
+
+    private static func derSequence(_ body: Data) -> Data { Data([0x30]) + derLength(body.count) + body }
+    private static func derBitString(_ body: Data) -> Data { Data([0x03]) + derLength(body.count) + body }
+    private static func derNull() -> Data { Data([0x05, 0x00]) }
+
+    private static func derOID(_ arcs: [Int]) -> Data {
+        var body = Data([UInt8(arcs[0] * 40 + arcs[1])])
+        for arc in arcs.dropFirst(2) {
+            var stack: [UInt8] = [UInt8(arc & 0x7f)]
+            var v = arc >> 7
+            while v > 0 { stack.insert(UInt8((v & 0x7f) | 0x80), at: 0); v >>= 7 }
+            body.append(contentsOf: stack)
+        }
+        return Data([0x06]) + derLength(body.count) + body
+    }
+
+    static func hexToData(_ hex: String) -> Data {
+        var data = Data()
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let next = hex.index(idx, offsetBy: 2, limitedBy: hex.endIndex) ?? hex.endIndex
+            if let b = UInt8(hex[idx..<next], radix: 16) { data.append(b) }
+            idx = next
+        }
+        return data
+    }
+
+    static func rsaEncrypt(_ text: String) -> String? {
+        let reversed = String(text.reversed())
+        guard let reversedData = reversed.data(using: .utf8),
+              let key = rsaPublicKey() else { return nil }
+        let modulusLen = 128
+        var plain = Data(count: modulusLen)
+        if reversedData.count > modulusLen { return nil }
+        plain.replaceSubrange(modulusLen - reversedData.count..<modulusLen, with: reversedData)
+        var error: Unmanaged<CFError>?
+        guard let cipher = SecKeyCreateEncryptedData(key, .rsaEncryptionRaw, plain as CFData, &error) as Data? else { return nil }
+        return cipher.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func weapi(_ object: [String: Any]) -> (params: String, encSecKey: String)? {
+        guard let json = try? JSONSerialization.data(withJSONObject: object),
+              let text = String(data: json, encoding: .utf8) else { return nil }
+        let key = randomKey()
+        guard let step1 = aesCBC(text, key: presetKey),
+              let params = aesCBC(step1, key: key),
+              let encSecKey = rsaEncrypt(key) else { return nil }
+        return (params, encSecKey)
+    }
+
+    // eapi header：deviceId 固定 "kumone"（Moumusic 同款固定值；
+    // 进程内随机 id 会被网易当不可信客户端）。
+    static func eapiHeader(csrf: String = "") -> [String: Any] {
+        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        return [
+            "osver": "Microsoft-Windows-10-Professional-build-19045-64bit",
+            "deviceId": "kumone",
+            "appver": "3.1.17.204416",
+            "versioncode": "140",
+            "mobilename": "",
+            "buildver": String(nowMs / 1000).prefix(10).description,
+            "resolution": "1920x1080",
+            "__csrf": csrf,
+            "os": "pc",
+            "channel": "netease",
+            "requestId": "\(nowMs)_\(String(format: "%04d", Int.random(in: 0..<1000)))",
+        ]
+    }
+
+    static func eapi(apiPath: String, object: [String: Any], csrf: String = "") -> String? {
+        var merged = object
+        merged["header"] = eapiHeader(csrf: csrf)
+        guard let json = try? JSONSerialization.data(withJSONObject: merged),
+              let text = String(data: json, encoding: .utf8) else { return nil }
+        let digest = ColderCrypto.md5Hex("nobody" + apiPath + "use" + text + "md5forencrypt")
+        let plain = apiPath + eapiSep + text + eapiSep + digest
+        return aesECBHex(plain)
+    }
+}
+
+// MARK: - 网易云服务
+//
+// 路由（Lizi 规格 netease.md + Lizi NetEase.swift 校验过的通道）：
+// - 推荐：weapi /personalized/newsong（新歌速递，匿名可用）
+// - 搜索：eapi /cloudsearch/pc type 1（回的歌自带 al.picUrl，不用再补封面）
+// - 取链：eapi /song/enhance/player/url/v1（encodeType 恒 flac；未登录上游
+//   仍降级到 exhigh 320k，返回的 level/br 原样透传、如实显示）
+// - 歌词：weapi /song/lyric/v1（逐字 yrc 只在登录后下发，匿名只有行级 lrc）
+// 游客态全程可用；登录后 MUSIC_U 进 Cookie 头，音质与逐字歌词随之上线。
+final class NeteaseAPIService: PlatformService {
+    var platform: Platform { .netease }
+
+    private static let baseURL = "https://music.163.com"
+    private static let weapiUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    private static let neteaseUA = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.1.17.204416"
+
+    private var csrf: String { ColderCredentials.fields(for: .netease)["__csrf"] ?? "" }
+
+    private var cookieHeader: String {
+        let f = ColderCredentials.fields(for: .netease)
+        var parts: [String] = []
+        if let m = f["MUSIC_U"], !m.isEmpty { parts.append("MUSIC_U=\(m)") }
+        if let c = f["__csrf"], !c.isEmpty { parts.append("__csrf=\(c)") }
+        return parts.joined(separator: "; ")
+    }
+
+    // MARK: 传输
+
+    private func fetchUpstream(url: URL, headers: [String: String], body: Data,
+                               timeout: TimeInterval = 15, attempts: Int = 2) async throws -> [String: Any] {
+        var lastError: Error?
+        for attempt in 0..<max(1, attempts) {
+            do {
+                var req = URLRequest(url: url, timeoutInterval: timeout)
+                req.httpMethod = "POST"
+                for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+                req.httpBody = body
+                let (data, resp) = try await ColderHTTP.session.data(for: req)
+                guard let http = resp as? HTTPURLResponse else {
+                    throw colderError("网易无 HTTP 响应")
+                }
+                guard let obj = ColderHTTP.jsonObject(data) else {
+                    throw colderError("网易返回无法解析")
+                }
+                _ = http
+                return obj
+            } catch {
+                lastError = error
+                if attempt < max(1, attempts) - 1 {
+                    try? await Task.sleep(nanoseconds: UInt64(400 * (attempt + 1)) * 1_000_000)
+                }
+            }
+        }
+        throw lastError ?? colderError("网易上游失败")
+    }
+
+    /// form-urlencoded：必须用严格字符集（.urlQueryAllowed 不转义 +，
+    /// 而 weapi 的 params 是 base64（含 +），+ 会被服务端解成空格 →
+    /// base64 损坏 → AES 解密失败）。
+    private func formBody(_ fields: [(String, String)]) -> Data {
+        let strict = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        let s = fields.map { k, v in
+            "\(k)=\(v.addingPercentEncoding(withAllowedCharacters: strict) ?? "")"
+        }.joined(separator: "&")
+        return Data(s.utf8)
+    }
+
+    private func weapiRequest(_ apiPath: String, _ payload: [String: Any]) async throws -> [String: Any] {
+        var obj = payload
+        obj["csrf_token"] = csrf
+        guard let enc = ColderNetEaseCrypto.weapi(obj) else {
+            throw colderError("weapi 加密失败")
+        }
+        let url = URL(string: Self.baseURL + "/weapi" + apiPath)!
+        let headers: [String: String] = [
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Referer": "https://music.163.com",
+            "User-Agent": Self.weapiUA,
+            "Cookie": cookieHeader,
+            "X-Real-IP": "118.88.88.88",
+            "X-Forwarded-For": "118.88.88.88",
+        ]
+        let body = formBody([("params", enc.params), ("encSecKey", enc.encSecKey), ("csrf_token", csrf)])
+        return try await fetchUpstream(url: url, headers: headers, body: body)
+    }
+
+    private func eapiRequest(_ apiPath: String, _ payload: [String: Any]) async throws -> [String: Any] {
+        let signedPath = apiPath.hasPrefix("/api") ? apiPath : "/api" + apiPath
+        guard let params = ColderNetEaseCrypto.eapi(apiPath: signedPath, object: payload, csrf: csrf) else {
+            throw colderError("eapi 加密失败")
+        }
+        let url = URL(string: Self.baseURL + "/eapi" + apiPath)!
+        let headers: [String: String] = [
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Referer": "https://music.163.com",
+            "Origin": "https://music.163.com",
+            "User-Agent": Self.neteaseUA,
+            "Cookie": cookieHeader,
+        ]
+        let body = formBody([("params", params)])
+        return try await fetchUpstream(url: url, headers: headers, body: body)
+    }
+
+    // MARK: 归一化
+
+    private func toTrack(_ s: [String: Any]) -> Track? {
+        guard let id = s["id"] as? Int ?? (s["id"] as? NSNumber)?.intValue else { return nil }
+        let artists = (s["ar"] as? [[String: Any]]) ?? (s["artists"] as? [[String: Any]]) ?? []
+        let album = (s["al"] as? [String: Any]) ?? (s["album"] as? [String: Any]) ?? [:]
+        let names = artists.compactMap { $0["name"] as? String }
+        let cover = cdFirstStr(album, "picUrl", "blurPicUrl")
+        var coverStr = cover.isEmpty ? cdFirstStr(s, "picUrl", "coverImgUrl") : cover
+        // 封面 http 升 https（ATS 默认拦 http；p1.music.126.net 支持 https）。
+        if coverStr.hasPrefix("http://") {
+            coverStr = "https://" + coverStr.dropFirst("http://".count)
+        }
+        // 封面规则（SPEC.md）：recommend/search 返回的每首歌必须有真实专辑封面；
+        // 拿不到封面的歌不进列表，宁可少一首也不拿没封面的顶。
+        guard !coverStr.isEmpty, URL(string: coverStr) != nil else { return nil }
+        let dt = cdInt(s, "dt") != 0 ? cdInt(s, "dt") : cdInt(s, "duration")
+        return Track(
+            sid: String(id), platform: .netease,
+            title: cdStr(s, "name"),
+            artist: names.joined(separator: " / ").isEmpty ? "未知歌手" : names.joined(separator: " / "),
+            album: cdStr(album, "name"),
+            coverURL: URL(string: coverStr),
+            duration: TimeInterval(dt) / 1000
+        )
+    }
+
+    // MARK: PlatformService
+
+    func recommend() async throws -> [Track] {
+        do {
+            let data = try await weapiRequest("/personalized/newsong", [:])
+            let items = cdArr(data, "result")
+            let tracks = items.map { cdDict($0, "song").isEmpty ? $0 : cdDict($0, "song") }
+                .compactMap { toTrack($0) }
+            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
+        } catch { /* 推荐接口不通时退回热门搜索，不抛错 */ }
+        return try await search("周杰伦")
+    }
+
+    func search(_ query: String) async throws -> [Track] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        let data = try await eapiRequest("/cloudsearch/pc", ["s": q, "type": 1, "limit": 30, "offset": 0, "total": true])
+        let result = cdDict(data, "result")
+        return cdArr(result, "songs").compactMap { toTrack($0) }
+    }
+
+    /// 取链：按档位从高到低重试，返回上游实际给的档位（绝不谎报质量）。
+    /// 档位表：lossless / exhigh / higher / standard；encodeType 恒 flac
+    ///（lossless/hires 配 mp3 时上游只给 exhigh）。
+    /// 未登录时上游降级到 exhigh 320k，level/br 原样透传。
+    func streamURL(for track: Track) async throws -> StreamInfo {
+        guard let id = Int(track.sid) else { throw colderError("网易歌曲 id 无效") }
+        let ladder = ["lossless", "exhigh", "higher", "standard"]
+        let startIdx: Int
+        switch track.quality?.lowercased() {
+        case "flac", "lossless", "hires": startIdx = 0
+        case "320k", "exhigh": startIdx = 1
+        case "192k", "higher": startIdx = 2
+        case "128k", "standard": startIdx = 3
+        default: startIdx = 0
+        }
+        var lastError: Error?
+        for i in startIdx..<ladder.count {
+            let level = ladder[i]
+            do {
+                let data = try await eapiRequest("/song/enhance/player/url/v1",
+                                                 ["ids": "[\(id)]", "level": level, "encodeType": "flac"])
+                guard let item = cdArr(data, "data").first else { continue }
+                if let urlStr = item["url"] as? String, !urlStr.isEmpty,
+                   let url = URL(string: urlStr) {
+                    // 上游实际档位：level 字段优先，缺了按 br 估（320000→320k）。
+                    let served = cdStr(item, "level")
+                    let quality = served.isEmpty ? qualityFromBR(cdInt(item, "br")) : qualityFromLevel(served)
+                    return StreamInfo(url: url, quality: quality, fromLX: false)
+                }
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? colderError("网易取链失败")
+    }
+
+    private func qualityFromLevel(_ level: String) -> String {
+        switch level {
+        case "lossless", "hires", "jymaster", "jyeffect": return "flac"
+        case "exhigh": return "320k"
+        case "higher": return "192k"
+        default: return "128k"
+        }
+    }
+
+    private func qualityFromBR(_ br: Int) -> String {
+        if br >= 900_000 { return "flac" }
+        if br >= 300_000 { return "320k" }
+        if br >= 180_000 { return "192k" }
+        return "128k"
+    }
+
+    func lyrics(for track: Track) async throws -> [LyricLine] {
+        guard let id = Int(track.sid) else { return [] }
+        do {
+            let data = try await weapiRequest("/song/lyric/v1",
+                                              ["id": id, "cp": false, "lv": -1, "tv": -1, "rv": -1,
+                                               "kv": -1, "yv": -1, "ytv": -1, "yrv": -1])
+            let main = cdStr(cdDict(data, "lrc"), "lyric")
+            if !main.isEmpty { return parseLRC(main) }
+            // 逐字 yrc 只在登录后下发；无行级 lrc 时用它转回行级。
+            let yrc = cdStr(cdDict(data, "yrc"), "lyric")
+            if !yrc.isEmpty { return parseLRC(yrcToLrc(yrc)) }
+            return []
+        } catch {
+            return []
+        }
+    }
+}

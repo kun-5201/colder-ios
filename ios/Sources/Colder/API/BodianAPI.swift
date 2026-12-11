@@ -1,0 +1,312 @@
+import Foundation
+
+// MARK: - 波点音乐（bd-api.kuwo.cn，bodian-music-api 移植）
+//
+// 路由（Lizi Bodian.swift 校验过的通道，只学流程；这里按接口重写）：
+// - 基址 https://bd-api.kuwo.cn；歌词基址 https://mlyric.kuwo.cn；deviceId
+//   为 32 位小写 hex（16 字节随机），持久化复用。
+// - 签名 signQuery：query = URLSearchParams(params)；seed = "kuwotest" +
+//   query 中全部字母数字字符排序拼接；有 body 时 seed += md5(body +
+//   "kuwotest")；sign = md5(seed + path)（path 仅路径本身）。
+// - 请求头（桌面端）：UA Dart/3.3 (dart:io)，plat: win/channel: W1/ver:
+//   1.1.7/svrver: 13/api-ver: application/json/brand: Windows/net: wifi/
+//   devid/qimei36（均为 deviceId）；登录时加 uid/token 头。每次调用 query
+//   恒带 uid（会话 uid 或 -1）与 token（无会话为空）；signed 时先加
+//   timestamp（毫秒）再算 sign。GET 一律不带 body（iOS URLSession 拒绝
+//   GET+body，报 -1103；query 里已有全部参数，上游照样回 200）。
+// - 响应 code 须为 200，否则 407 地域限制、11012 需登录、20018 不可播、
+//   其他 invalid-response；HTTP 401 → auth-required。
+// - 搜索：GET /api/search/music/list（keyword/correct:1/pn（0 起）/rn）→
+//   data.resultList。
+// - 推荐：POST/GET /api/service/music/recommendList（个人 FM）→
+//   data.musicList；备选 /api/service/home/aiPlaylistDetail?index=0
+//   （「潮趣日推」，data.musicList）。
+// - 取链：① checkRight（signed GET，{musicId, freeSign}）→ data.status：
+//   3 = 试听（preview.{start,end,https|url}，实际档位未知不编）；7 = 需额外
+//   权益；无 status = 不可播；② audioUrl（signed GET，{devId, musicId,
+//   format, br, freeSign}）→ audioHttpsUrl/audioUrl。档位映射：
+//   standard=mp3/128kmp3、high=mp3/320kmp3、lossless=flac/2000kflac
+//   （hires 归一为 lossless；未传默认 high）。ladder：lossless → high →
+//   standard；auth-required 与 region-restricted 是门禁，不重试降档。
+//   试听不作为正式播放地址（协议无 preview 概念，拿不到整首就抛错走 LX 兜底）。
+// - 歌词：GET mlyric /mobi.s?f=bodian&q=<base64>&uid=&token=（未签名），q 明文
+//   type=lyric&req=2&lrcx=1&rid={id}&songname=&artist=&corp=kuwo&fromchannel=bodian；
+//   响应 data.content（result.data.content 也认）先 base64 解码再
+//   bdDecodeLyrics：mainText 去全部 `<-?\d+,-?\d+>` 与全部 `[kuwo:…]` 标签；
+//   含逐字时间戳时 wordByWord 按 [kuwo:([0-7]+)] 第一组八进制解析 factors。
+//   LyricLine 只需行级：解析 mainText 的 [mm:ss.xx] 行即可（先去 <...> 标签）。
+// 凭证（uid/token）只从 ColderCredentials 读。
+final class BodianAPIService: PlatformService {
+    var platform: Platform { .bodian }
+
+    private static let bdBase = "https://bd-api.kuwo.cn"
+    private static let bdLyricBase = "https://mlyric.kuwo.cn"
+    private static let maxResponseBytes = 8 * 1024 * 1024
+
+    // MARK: 设备与会话
+
+    private func deviceId() -> String {
+        ColderDevice.persistedID(key: "colder.bodian.deviceId") {
+            (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+        }
+    }
+
+    private var session: (uid: String, token: String)? {
+        let f = ColderCredentials.fields(for: .bodian)
+        guard let uid = f["uid"], !uid.isEmpty, let token = f["token"], !token.isEmpty else { return nil }
+        return (uid, token)
+    }
+
+    private var isLoggedIn: Bool { session != nil }
+
+    // MARK: 签名与通用请求
+
+    private static func signQuery(path: String, query: String, body: String) -> String {
+        let alnum = query.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        let seed = "kuwotest" + String(String.UnicodeScalarView(alnum.sorted()))
+        var fullSeed = seed
+        if !body.isEmpty { fullSeed += ColderCrypto.md5Hex(body + "kuwotest") }
+        return ColderCrypto.md5Hex(fullSeed + path)
+    }
+
+    private func desktopHeaders(loggedIn: Bool) -> [String: String] {
+        var h: [String: String] = [
+            "User-Agent": "Dart/3.3 (dart:io)", "plat": "win", "channel": "W1", "ver": "1.1.7",
+            "svrver": "13", "api-ver": "application/json", "brand": "Windows", "net": "wifi",
+            "devid": deviceId(), "qimei36": deviceId(),
+            "Content-Type": "application/json", "Accept-Encoding": "gzip",
+        ]
+        if loggedIn, let s = session {
+            h["uid"] = s.uid
+            h["token"] = s.token
+        }
+        return h
+    }
+
+    /// call：path 以 / 开头；query 恒带 uid（会话 uid 或 -1）与 token（无会话为空）；
+    /// signed 时先加 timestamp（毫秒）再算 sign；GET 一律不带 body；
+    /// 响应 code 须为 200，否则 407 地域限制、11012 需登录、20018 不可播、
+    /// 其他 invalid-response；HTTP 401 → auth-required。
+    private func call(path: String, params: [(String, String)] = [], body: [String: Any]? = nil,
+                     signed: Bool = false, base: String = bdBase, method: String = "GET") async throws -> [String: Any] {
+        guard path.hasPrefix("/"), !path.contains("..") else {
+            throw colderError("非法波点路径")
+        }
+        let sess = session
+        var pairs: [(String, String)] = [
+            ("uid", sess == nil ? "-1" : sess!.uid),
+            ("token", sess == nil ? "" : sess!.token),
+        ]
+        pairs.append(contentsOf: params)
+        let effectiveBody: [String: Any]? = (method.uppercased() == "GET") ? nil : body
+        let bodyText: String
+        if let effectiveBody = effectiveBody {
+            guard let data = ColderHTTP.jsonData(effectiveBody),
+                  let s = String(data: data, encoding: .utf8) else {
+                throw colderError("波点请求体构造失败")
+            }
+            bodyText = s
+        } else { bodyText = "" }
+        if signed { pairs.append(("timestamp", String(Int(Date().timeIntervalSince1970 * 1000)))) }
+        var query = colderFormEncodePairs(pairs)
+        if signed {
+            let sign = Self.signQuery(path: path, query: query, body: bodyText)
+            query += "&sign=\(sign)"
+        }
+        guard let url = URL(string: "\(base)\(path)?\(query)") else {
+            throw colderError("波点请求构造失败")
+        }
+        var headers = desktopHeaders(loggedIn: sess != nil)
+        if effectiveBody != nil { headers["Content-Type"] = "application/json" }
+        let (rawData, resp) = try await ColderHTTP.fetch(url: url, headers: headers, method: method,
+                                                         body: effectiveBody == nil ? nil : Data(bodyText.utf8),
+                                                         timeout: 15)
+        if resp.statusCode == 401 { throw colderError("波点登录已失效，请重新登录") }
+        guard (200...299).contains(resp.statusCode) else { throw colderError("波点 HTTP \(resp.statusCode)") }
+        guard rawData.count <= Self.maxResponseBytes else { throw colderError("波点响应超过 8 MiB") }
+        guard let obj = ColderHTTP.jsonObject(rawData) else { throw colderError("波点返回无法解析") }
+        let code = cdInt(obj, "code")
+        guard code == 200 else {
+            let msg = cdStr(obj, "msg").isEmpty ? cdStr(obj, "message") : cdStr(obj, "msg")
+            switch code {
+            case 407: throw colderError(msg.isEmpty ? "由于版权保护，该资源仅限中国大陆地区使用" : msg)
+            case 11012: throw colderError(msg.isEmpty ? "需要登录波点" : msg)
+            case 20018: throw colderError(msg.isEmpty ? "波点歌曲不可播" : msg)
+            default: throw colderError(msg.isEmpty ? "波点请求被拒（code \(code)）" : msg)
+            }
+        }
+        return obj
+    }
+
+    private func dataOf(path: String, params: [(String, String)] = [], body: [String: Any]? = nil,
+                        signed: Bool = false, method: String = "GET") async throws -> [String: Any] {
+        let obj = try await call(path: path, params: params, body: body, signed: signed, method: method)
+        return cdDict(obj, "data")
+    }
+
+    // MARK: 归一化
+
+    private func bodianTrack(_ it: [String: Any]) -> Track? {
+        let id = cdStr(it, "id").isEmpty ? cdStr(it, "musicRid") : cdStr(it, "id")
+        guard !id.isEmpty else { return nil }
+        let cover = cdStr(it, "albumPic").isEmpty ? cdStr(it, "albumPic120") : cdStr(it, "albumPic")
+        // 封面规则（SPEC.md）：无真实封面的歌不进 recommend/search 列表。
+        guard !cover.isEmpty, URL(string: cover) != nil else { return nil }
+        let artists: [String]
+        if let a = it["artist"] as? String, !a.isEmpty { artists = [a] }
+        else {
+            let names = cdArr(it, "artists").compactMap { cdStr($0, "name") }
+            artists = names.isEmpty ? ["未知歌手"] : names
+        }
+        let name = cdStr(it, "name").isEmpty
+            ? (cdStr(it, "songName").isEmpty ? cdStr(it, "FSONGNAME") : cdStr(it, "songName"))
+            : cdStr(it, "name")
+        let durationMs = cdInt(it, "duration") // 上游 duration 单位是毫秒
+        return Track(
+            sid: id, platform: .bodian,
+            title: name.isEmpty ? "未知歌曲" : name,
+            artist: artists.joined(separator: " / "),
+            album: cdStr(it, "album"),
+            coverURL: URL(string: cover),
+            duration: TimeInterval(durationMs) / 1000
+        )
+    }
+
+    // MARK: PlatformService
+
+    func search(_ query: String) async throws -> [Track] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, q.count <= 500 else { return [] }
+        let data = try await dataOf(path: "/api/search/music/list",
+                                    params: [("keyword", q), ("correct", "1"), ("pn", "0"), ("rn", "30")])
+        return cdArr(data, "resultList").compactMap { bodianTrack($0) }
+    }
+
+    func recommend() async throws -> [Track] {
+        // 1) 个人 FM（GET；POST 会被上游拒 500 Service error，实测确认）
+        do {
+            let data = try await dataOf(path: "/api/service/music/recommendList")
+            let tracks = cdArr(data, "musicList").compactMap { bodianTrack($0) }
+            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
+        } catch { /* 掉到备选 */ }
+        // 2) 「潮趣日推」
+        do {
+            let data = try await dataOf(path: "/api/service/home/aiPlaylistDetail",
+                                        params: [("index", "0")])
+            let tracks = cdArr(data, "musicList").compactMap { bodianTrack($0) }
+            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
+        } catch { /* 掉到热门搜索 */ }
+        // 退回方案：搜索热门词顶上。
+        return try await search("周杰伦")
+    }
+
+    // MARK: 取链
+
+    private static func bdValidateAudioURL(_ raw: String) -> Bool {
+        guard let url = URL(string: raw),
+              url.scheme == "http" || url.scheme == "https",
+              url.user == nil, url.password == nil else { return false }
+        return true
+    }
+
+    /// audioOp：① checkRight → ② audioUrl。status 3（试听）与 7（需额外权益）
+    /// 时抛错，不把试听当正片交出去；返回实际档位（lossless→"flac"、
+    /// high→"320k"、standard→"128k"）。
+    private func audioOp(id: String, quality req: String, freeSign: String = "") async throws -> (url: String, quality: String) {
+        let map: [String: (format: String, br: String)] = ["standard": ("mp3", "128kmp3"),
+                                                           "high": ("mp3", "320kmp3"),
+                                                           "lossless": ("flac", "2000kflac")]
+        let q: String
+        if req == "hires" { q = "lossless" }
+        else if map[req] != nil { q = req }
+        else if req.isEmpty { q = "high" }
+        else { throw colderError("不支持的波点音质") }
+        let (format, br) = map[q]!
+        let checkData = try await dataOf(path: "/api/play/music/v2/checkRight",
+                                         params: [("musicId", id), ("freeSign", freeSign)], signed: true)
+        guard checkData["status"] != nil else {
+            // 无 status 但有 audition：该歌仅提供试听（不是登录失效）。
+            if checkData["audition"] != nil {
+                throw colderError("波点仅提供试听")
+            }
+            throw colderError(isLoggedIn ? "波点歌曲不可播" : "波点登录已失效，请重新登录")
+        }
+        let st = cdInt(checkData, "status")
+        if st == 3 {
+            // 试听：协议无 preview 概念，拿不到整首就抛错走 LX 兜底。
+            throw colderError("波点仅提供试听")
+        }
+        if st == 7 {
+            throw colderError(isLoggedIn ? "波点需要额外播放权益" : "波点登录已失效，请重新登录")
+        }
+        let audioData = try await dataOf(path: "/api/play/music/v2/audioUrl",
+                                         params: [("devId", deviceId()), ("musicId", id), ("format", format),
+                                                  ("br", br), ("freeSign", freeSign)], signed: true)
+        guard let url = (audioData["audioHttpsUrl"] as? String) ?? (audioData["audioUrl"] as? String),
+              !url.isEmpty, Self.bdValidateAudioURL(url) else {
+            throw colderError("波点音频地址无效")
+        }
+        let label: String
+        switch q {
+        case "lossless": label = "flac"
+        case "high": label = "320k"
+        default: label = "128k"
+        }
+        return (url, label)
+    }
+
+    func streamURL(for track: Track) async throws -> StreamInfo {
+        let ladder = ["lossless", "high", "standard"]
+        let startIdx: Int
+        switch track.quality?.lowercased() {
+        case "flac", "lossless", "hires": startIdx = 0
+        case "320k", "high": startIdx = 1
+        case "128k", "standard": startIdx = 2
+        default: startIdx = 0
+        }
+        var lastError: Error?
+        for i in startIdx..<ladder.count {
+            do {
+                let r = try await audioOp(id: track.sid, quality: ladder[i])
+                return StreamInfo(url: URL(string: r.url)!, quality: r.quality, fromLX: false)
+            } catch let e as NSError where e.domain == "colder" {
+                lastError = e
+                // 门禁（登录失效/地域限制）不重试降档，直接停。
+                if e.localizedDescription.contains("登录已失效") || e.localizedDescription.contains("版权保护") {
+                    throw e
+                }
+                continue
+            }
+        }
+        throw lastError ?? colderError("波点取链失败")
+    }
+
+    // MARK: 歌词
+
+    /// decodeLyrics：mainText 去全部 `<-?\d+,-?\d+>` 与全部 `[kuwo:…]` 标签。
+    private static func bdDecodeLyrics(_ content: String) -> String {
+        content.replacingOccurrences(of: "<-?\\d+,-?\\d+>|\\[kuwo:[^\\]]*\\]",
+                                     with: "", options: .regularExpression)
+    }
+
+    func lyrics(for track: Track) async throws -> [LyricLine] {
+        do {
+            let plain = "type=lyric&req=2&lrcx=1&rid=\(track.sid)&songname=&artist=&corp=kuwo&fromchannel=bodian"
+            let q = Data(plain.utf8).base64EncodedString()
+            let obj = try await call(path: "/mobi.s",
+                                     params: [("f", "bodian"), ("q", q),
+                                              ("uid", session == nil ? "-1" : session!.uid),
+                                              ("token", session == nil ? "" : session!.token)],
+                                     base: Self.bdLyricBase)
+            let content = (cdDict(obj, "data")["content"] as? String)
+                ?? (cdDict(cdDict(obj, "result"), "data")["content"] as? String)
+            guard let content,
+                  let decoded = Data(base64Encoded: content),
+                  let text = String(data: decoded, encoding: .utf8) else { return [] }
+            let mainText = Self.bdDecodeLyrics(text)
+            return parseLRC(mainText)
+        } catch {
+            return []
+        }
+    }
+}

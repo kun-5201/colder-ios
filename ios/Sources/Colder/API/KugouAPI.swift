@@ -1,0 +1,769 @@
+import Foundation
+import CommonCrypto
+import Security
+
+// MARK: - 酷狗音乐
+//
+// 路由（Lizi FoliaKugou.swift 校验过的通道，只学流程；这里按接口重写）：
+// - 网关 https://gateway.kugou.com，概念版（lite）appid 3116 / clientver
+//   11440；签名 Android-lite：MD5(盐 + 按 key 排好序的 key=value 串 + body
+//   + 盐)，盐 LnT6xpN3khm36zse0QzvmgTZ3waWdRSA。
+// - 搜索：登录态走网关 /v3/search/song；匿名走
+//   https://complexsearch.kugou.com/v2/search/song（mid=MD5(当前毫秒)）。
+//   登录态第 1 页回空时退回匿名。
+// - 推荐：POST /youth/v1/song/single_card_recommend；备选每日推荐
+//   /everyday_song_recommend、新歌速递 /musicadservice/container/v1/newsong_publish。
+// - 取链：GET 网关 /v5/url（key=signKey，MD5(hash + 盐
+//   185672dd44712f60bb1736df5a377e82 + appid + mid + userid)）；档位
+//   ladder 128→[128]、320→[320,128]、flac→[flac,320,128]、
+//   high/hires→[high,flac,320,128]；401/403/errcode 152 立刻认需登录；
+//   20018 只是「该档位不给地址」，只降档不映射成 VIP；失败兜底 legacy
+//   playInfo → 网页 getdata。
+// - 歌词：不走网关，走 lyrics.kugou.com：/v1/search 取 id/accesskey →
+//   /download（fmt krc），KRC 解码（base64 → 跳 krc1 头 → XOR 16 字节密钥
+//   → zlib 解压）→ krcToLrc。
+// 游客态可用；登录后 token/userid 进网关参数、整罐 Cookie 进请求头。
+// 凭证（token/userid/vip_type/vip_token/整罐 Cookie）只从 ColderCredentials 读。
+// 注意：Track 不带 album_id / album_audio_id，/v5/url 目前只走 hash-only
+// 变体（album_id=0）；总协调若给 Track 补上这两个字段，可恢复「先带
+// album_id 再 hash-only」的两变体。
+final class KugouAPIService: PlatformService {
+    var platform: Platform { .kugou }
+
+    private static let gatewayBase = "https://gateway.kugou.com"
+    private static let liteAppid = "3116"
+    private static let liteClientver = "11440"
+    private static let gatewayUA = "Android15-1070-11083-46-0-DiscoveryDRADprotocol-wifi"
+    private static let anonSearchUA = "Android14-1070-11070-201-0-SearchSong-wifi"
+    private static let lyricUA = "Android14-1070-11070-201-0-Lyric-wifi"
+    private static let androidLiteSalt = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA"
+    private static let signKeyLiteSalt = "185672dd44712f60bb1736df5a377e82"
+    private static let krcKey: [UInt8] = [64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105]
+    private static let liteRSAPublicKeyB64 = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDECi0Np2UR87scwrvTr72L6oO01rBbbBPriSDFPxr3Z5syug0O24QyQO8bg27+0+4kBzTBTBOZ/WWU0WryL1JSXRTXLgFVxtzIY41Pe7lPOgsfTCn5kZcvKhYKJesKnnJDNr5/abvTGf+rHG3YRwsCHcQ08/q6ifSioBszvb3QiwIDAQAB"
+
+    // MARK: 设备与登录态
+
+    private var device: (guid: String, mid: String, dfid: String) {
+        let guid = ColderDevice.persistedID(key: "colder.kugou.guid") {
+            UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        }
+        let mid = Self.hexToDecimal(ColderCrypto.md5Hex(guid))
+        let dfid = UserDefaults.standard.string(forKey: "colder.kugou.dfid") ?? "-"
+        return (guid, mid, dfid.isEmpty ? "-" : dfid)
+    }
+
+    private func saveDfid(_ dfid: String) {
+        UserDefaults.standard.set(dfid, forKey: "colder.kugou.dfid")
+    }
+
+    private var login: (token: String, userid: String, vipType: String, vipToken: String) {
+        let f = ColderCredentials.fields(for: .kugou)
+        return (f["token"] ?? "", f["userid"] ?? "", f["vip_type"] ?? "", f["vip_token"] ?? "")
+    }
+
+    private var isLoggedIn: Bool { !login.token.isEmpty }
+
+    private var webCookieHeader: String? {
+        guard let cookie = ColderCredentials.cookieHeader(for: .kugou), !cookie.isEmpty else { return nil }
+        var jar: [String: String] = [:]
+        var order: [String] = []
+        for seg in cookie.split(separator: ";") {
+            let kv = seg.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { continue }
+            let k = kv[0].trimmingCharacters(in: .whitespaces)
+            let v = kv[1].trimmingCharacters(in: .whitespaces)
+            guard !k.isEmpty, !v.isEmpty else { continue }
+            if jar[k] == nil { order.append(k) }
+            jar[k] = v
+        }
+        let dev = device
+        if dev.dfid != "-" { jar["dfid"] = dev.dfid; if !order.contains("dfid") { order.append("dfid") } }
+        if !login.token.isEmpty { jar["token"] = login.token; if !order.contains("token") { order.append("token") } }
+        if !login.userid.isEmpty { jar["userid"] = login.userid; if !order.contains("userid") { order.append("userid") } }
+        guard !order.isEmpty else { return nil }
+        return order.map { "\($0)=\(jar[$0]!)" }.joined(separator: "; ")
+    }
+
+    // MARK: - 有序 JSON（签名要与 body 字节一致；JSONSerialization 会按键排序，签不过）
+
+    private indirect enum JVal {
+        case s(String)
+        case i(Int)
+        case b(Bool)
+        case n
+        case a([JVal])
+        case o([(String, JVal)])
+    }
+
+    private static func jsonString(_ v: JVal) -> String {
+        switch v {
+        case .s(let s):
+            var out = "\""
+            for ch in s {
+                switch ch {
+                case "\"": out += "\\\""
+                case "\\": out += "\\\\"
+                case "\n": out += "\\n"
+                case "\r": out += "\\r"
+                case "\t": out += "\\t"
+                default: out.append(ch)
+                }
+            }
+            return out + "\""
+        case .i(let n): return String(n)
+        case .b(let b): return b ? "true" : "false"
+        case .n: return "null"
+        case .a(let arr): return "[" + arr.map { jsonString($0) }.joined(separator: ",") + "]"
+        case .o(let pairs): return "{" + pairs.map { jsonString(.s($0.0)) + ":" + jsonString($0.1) }.joined(separator: ",") + "}"
+        }
+    }
+
+    // MARK: - 签名与加密
+
+    private static func sortedParamString(_ params: [String: String]) -> String {
+        params.keys.sorted().map { "\($0)=\(params[$0] ?? "")" }.joined()
+    }
+
+    private static func androidSignature(_ params: [String: String], body: Data?) -> String {
+        var all = Data(androidLiteSalt.utf8)
+        all.append(Data(sortedParamString(params).utf8))
+        all.append(body ?? Data())
+        all.append(Data(androidLiteSalt.utf8))
+        return ColderCrypto.md5Hex(all)
+    }
+
+    private static func signKey(hash: String, mid: String, userid: String, appid: String) -> String {
+        ColderCrypto.md5Hex(hash + signKeyLiteSalt + appid + mid + (userid.isEmpty ? "0" : userid))
+    }
+
+    private static func hexToDecimal(_ hex: String) -> String {
+        var digits: [Int] = [0]
+        for ch in hex.lowercased() {
+            guard let v = Int(String(ch), radix: 16) else { continue }
+            var carry = v
+            for i in (0..<digits.count).reversed() {
+                let cur = digits[i] * 16 + carry
+                digits[i] = cur % 10
+                carry = cur / 10
+            }
+            while carry > 0 { digits.insert(carry % 10, at: 0); carry /= 10 }
+        }
+        return digits.map(String.init).joined()
+    }
+
+    private static func litePublicKey() -> SecKey? {
+        guard let der = Data(base64Encoded: liteRSAPublicKeyB64) else { return nil }
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
+            kSecAttrKeySizeInBits as String: 1024,
+        ]
+        return SecKeyCreateWithData(der as CFData, attrs as CFDictionary, nil)
+    }
+
+    private func rsaPKCS1EncryptHex(_ json: String) -> String? {
+        guard let key = Self.litePublicKey(),
+              let plain = json.data(using: .utf8),
+              let cipher = SecKeyCreateEncryptedData(key, .rsaEncryptionPKCS1, plain as CFData, nil) as Data? else { return nil }
+        return cipher.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func aesEncryptJSON(_ json: String) -> (key: String, base64: String)? {
+        let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        var key = ""
+        for _ in 0..<6 { key.append(alphabet[Int.random(in: 0..<alphabet.count)]) }
+        let md5 = ColderCrypto.md5Hex(key)
+        guard let keyData = String(md5.prefix(16)).data(using: .utf8),
+              let ivData = String(md5.dropFirst(16).prefix(16)).data(using: .utf8),
+              let plain = json.data(using: .utf8) else { return nil }
+        var out = Data(count: plain.count + kCCBlockSizeAES128)
+        var outLen = 0
+        let outCapacity = out.count
+        let status = keyData.withUnsafeBytes { kPtr in
+            ivData.withUnsafeBytes { ivPtr in
+                plain.withUnsafeBytes { pPtr in
+                    out.withUnsafeMutableBytes { oPtr in
+                        CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
+                                kPtr.baseAddress, keyData.count, ivPtr.baseAddress,
+                                pPtr.baseAddress, plain.count, oPtr.baseAddress, outCapacity, &outLen)
+                    }
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        out.count = outLen
+        return (key, out.base64EncodedString())
+    }
+
+    private static func aesDecryptJSON(_ base64: String, key: String) -> [String: Any]? {
+        let md5 = ColderCrypto.md5Hex(key)
+        guard let keyData = String(md5.prefix(16)).data(using: .utf8),
+              let ivData = String(md5.dropFirst(16).prefix(16)).data(using: .utf8),
+              let cipher = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { return nil }
+        var out = Data(count: cipher.count + kCCBlockSizeAES128)
+        var outLen = 0
+        let outCapacity = out.count
+        let status = keyData.withUnsafeBytes { kPtr in
+            ivData.withUnsafeBytes { ivPtr in
+                cipher.withUnsafeBytes { cPtr in
+                    out.withUnsafeMutableBytes { oPtr in
+                        CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
+                                kPtr.baseAddress, keyData.count, ivPtr.baseAddress,
+                                cPtr.baseAddress, cipher.count, oPtr.baseAddress, outCapacity, &outLen)
+                    }
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        out.count = outLen
+        return ColderHTTP.jsonObject(out)
+    }
+
+    // MARK: - 网关
+
+    private struct KGResponse {
+        var httpStatus: Int
+        var json: [String: Any]?
+        var raw: Data
+    }
+
+    private func gateway(path: String, baseURL: String = gatewayBase, method: String = "GET",
+                         params: [String: String] = [:], body: JVal? = nil, bodyRaw: Data? = nil,
+                         xRouter: String? = nil, encryptKey: Bool = false,
+                         clearDefault: Bool = false, skipSignature: Bool = false) async throws -> KGResponse {
+        let dev = device
+        let clienttime = String(Int(Date().timeIntervalSince1970))
+        var allParams: [String: String] = [:]
+        if !clearDefault {
+            allParams["dfid"] = dev.dfid
+            allParams["mid"] = dev.mid
+            allParams["uuid"] = "-"
+            allParams["appid"] = Self.liteAppid
+            allParams["clientver"] = Self.liteClientver
+            allParams["clienttime"] = clienttime
+            if !login.token.isEmpty { allParams["token"] = login.token }
+            if !login.userid.isEmpty { allParams["userid"] = login.userid }
+        }
+        for (k, v) in params { allParams[k] = v }
+        if encryptKey {
+            allParams["key"] = Self.signKey(hash: (allParams["hash"] ?? "").lowercased(),
+                                            mid: dev.mid, userid: login.userid,
+                                            appid: allParams["appid"] ?? Self.liteAppid)
+        }
+        let bodyData: Data? = bodyRaw ?? (body.map { Data(Self.jsonString($0).utf8) })
+        if !skipSignature {
+            allParams["signature"] = Self.androidSignature(allParams, body: bodyData)
+        }
+        var comps = URLComponents(string: baseURL + path)
+        comps?.queryItems = allParams.map { URLQueryItem(name: $0.key, value: $0.value) }
+        guard let url = comps?.url else { throw colderError("酷狗网关请求构造失败") }
+        var headers: [String: String] = [
+            "dfid": dev.dfid, "clienttime": clienttime, "mid": dev.mid,
+            "kg-rc": "1", "kg-thash": "5d816a0", "kg-rec": "1",
+            "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F",
+            "User-Agent": Self.gatewayUA,
+        ]
+        if let xRouter { headers["x-router"] = xRouter }
+        if let cookie = webCookieHeader(), !cookie.isEmpty { headers["Cookie"] = cookie }
+        if method.uppercased() != "GET", body != nil, headers["Content-Type"] == nil {
+            headers["Content-Type"] = "application/json"
+        }
+        let (data, http) = try await ColderHTTP.fetch(url: url, headers: headers, method: method, body: bodyData, timeout: 20)
+        return KGResponse(httpStatus: http.statusCode, json: ColderHTTP.jsonObject(data), raw: data)
+    }
+
+    private static func upstreamStatus(_ json: [String: Any]?) -> Int {
+        guard let json else { return 0 }
+        if let s = json["status"] as? Int { return s }
+        if let s = json["status"] as? NSNumber { return s.intValue }
+        if let e = json["error_code"] as? Int { return e == 0 ? 1 : 0 }
+        if let e = json["error_code"] as? NSNumber { return e.intValue == 0 ? 1 : 0 }
+        if let e = json["errcode"] as? Int { return e == 0 ? 1 : 0 }
+        if let e = json["errcode"] as? NSNumber { return e.intValue == 0 ? 1 : 0 }
+        if let e = json["errcode"] as? String { return (Int(e) ?? 0) == 0 ? 1 : 0 }
+        return 1
+    }
+
+    private static func upstreamErrorCode(_ json: [String: Any]?) -> Int {
+        guard let json else { return 0 }
+        for key in ["error_code", "errcode"] {
+            if let e = json[key] as? Int { return e }
+            if let e = json[key] as? NSNumber { return e.intValue }
+            if let e = json[key] as? String, let n = Int(e) { return n }
+        }
+        return 0
+    }
+
+    private static func needsVerify(_ json: [String: Any]?) -> Bool {
+        guard let json else { return false }
+        guard upstreamStatus(json) == 0 else { return false }
+        if upstreamErrorCode(json) == 20028 { return true }
+        let msg = cdFirstStr(json, "error", "error_msg", "msg")
+        return msg.contains("本次请求需要验证")
+    }
+
+    private func withRegisterRetry(_ work: () async throws -> KGResponse) async throws -> KGResponse {
+        let first = try await work()
+        guard Self.needsVerify(first.json) else { return first }
+        _ = await registerDevice()
+        return try await work()
+    }
+
+    /// 设备注册：POST userservice.kugou.com/risk/v2/r_register_dev；
+    /// body 是 AES 加密的设备信息 JSON（base64），`p` 是 RSA PKCS1 加密的
+    /// {aes key, uid, token}（小写 hex）；回包同样 AES 解密，data.dfid 存下。
+    private func registerDevice() async -> Bool {
+        let dev = device
+        let info: JVal = .o([
+            ("availableRamSize", .i(4983533568)), ("availableRomSize", .i(48114719)),
+            ("availableSDSize", .i(48114717)), ("basebandVer", .s("")),
+            ("batteryLevel", .i(100)), ("batteryStatus", .i(3)),
+            ("brand", .s("Redmi")), ("buildSerial", .s("unknown")),
+            ("device", .s("marble")), ("imei", .s(dev.guid)), ("imsi", .s("")),
+            ("manufacturer", .s("Xiaomi")), ("uuid", .s(dev.guid)),
+            ("accelerometer", .b(false)), ("accelerometerValue", .s("")),
+            ("gravity", .b(false)), ("gravityValue", .s("")),
+            ("gyroscope", .b(false)), ("gyroscopeValue", .s("")),
+            ("light", .b(false)), ("lightValue", .s("")),
+            ("magnetic", .b(false)), ("magneticValue", .s("")),
+            ("orientation", .b(false)), ("orientationValue", .s("")),
+            ("pressure", .b(false)), ("pressureValue", .s("")),
+            ("step_counter", .b(false)), ("step_counterValue", .s("")),
+            ("temperature", .b(false)), ("temperatureValue", .s("")),
+        ])
+        guard let aes = Self.aesEncryptJSON(Self.jsonString(info)) else { return false }
+        let pJSON = Self.jsonString(.o([
+            ("aes", .s(aes.key)),
+            ("uid", .i(Int(login.userid) ?? 0)),
+            ("token", .s(login.token)),
+        ]))
+        guard let p = rsaPKCS1EncryptHex(pJSON) else { return false }
+        do {
+            let res = try await gateway(path: "/risk/v2/r_register_dev",
+                                        baseURL: "https://userservice.kugou.com",
+                                        method: "POST",
+                                        params: ["part": "1", "platid": "1", "p": p],
+                                        bodyRaw: Data(aes.base64.utf8))
+            guard let plain = Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key),
+                  Self.upstreamStatus(plain) == 1,
+                  let dfid = cdDict(plain, "data")["dfid"] as? String, !dfid.isEmpty else { return false }
+            saveDfid(dfid)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - 归一化
+
+    private static func firstSongArray(_ json: [String: Any]?) -> [[String: Any]] {
+        let keys = ["song_list", "songlist", "songList", "songs", "audios", "list", "lists", "info", "items"]
+        guard let json else { return [] }
+        for holder in [json["data"], json] {
+            guard let d = holder as? [String: Any] else { continue }
+            for k in keys {
+                if let arr = d[k] as? [[String: Any]], !arr.isEmpty { return arr }
+            }
+        }
+        if let arr = json["data"] as? [[String: Any]] { return arr }
+        return []
+    }
+
+    private static func coverOf(_ raw: [String: Any]) -> String {
+        var value = ""
+        if let albumInfo = raw["album_info"] as? [String: Any] {
+            value = cdFirstStr(albumInfo, "sizable_cover", "cover")
+        }
+        if value.isEmpty, let albumInfo = raw["albumInfo"] as? [String: Any] {
+            value = cdFirstStr(albumInfo, "sizable_cover", "cover")
+        }
+        if value.isEmpty {
+            for key in ["audio_info", "audioInfo"] {
+                if let ai = raw[key] as? [String: Any],
+                   let tp = (ai["trans_param"] as? [String: Any]) ?? (ai["transParam"] as? [String: Any]) {
+                    value = cdStr(tp, "union_cover")
+                    if !value.isEmpty { break }
+                }
+            }
+        }
+        if value.isEmpty, let tp = (raw["trans_param"] as? [String: Any]) ?? (raw["transParam"] as? [String: Any]) {
+            value = cdStr(tp, "union_cover")
+        }
+        if value.isEmpty {
+            value = cdFirstStr(raw, "sizable_cover", "Image", "image", "img", "pic", "picUrl", "cover", "coverUrl", "sizable_avatar")
+        }
+        guard !value.isEmpty else { return "" }
+        let cover = value.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "{size}", with: "1024")
+        let lower = cover.lowercased()
+        let isBareFile = (lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")
+                          || lower.hasSuffix(".png") || lower.hasSuffix(".webp"))
+            && cover.count >= 8 && cover.prefix(8).allSatisfy({ $0.isNumber })
+            && !cover.contains("/")
+        if isBareFile {
+            return "https://c1.kgimg.com/stdmusic/1024/\(cover.prefix(8))/\(cover)"
+        }
+        if cover.hasPrefix("//") { return "https:" + cover }
+        if cover.hasPrefix("http://") { return "https://" + cover.dropFirst("http://".count) }
+        return cover
+    }
+
+    private static func artistsOf(_ raw: [String: Any]) -> [String] {
+        for key in ["Singers", "singers", "singerinfo", "authors", "artists"] {
+            if let arr = raw[key] as? [[String: Any]] {
+                return arr.compactMap { a in
+                    let base = (a["base"] as? [String: Any]) ?? a
+                    let n = cdFirstStr(base, "name", "author_name", "singername")
+                    return n.isEmpty ? nil : n
+                }
+            }
+        }
+        if let arr = raw["Singers"] as? [String] { return arr.filter { !$0.isEmpty } }
+        if let arr = raw["singers"] as? [String] { return arr.filter { !$0.isEmpty } }
+        let names = cdFirstStr(raw, "SingerName", "singername", "author_name", "Singer")
+        guard !names.isEmpty else { return [] }
+        return names.components(separatedBy: CharacterSet(charactersIn: "、,&/"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    private func kugouTrack(_ raw: [String: Any]) -> Track? {
+        let base = cdDict(raw, "base")
+        let audioInfo = (raw["audio_info"] as? [String: Any]) ?? (raw["audioInfo"] as? [String: Any]) ?? [:]
+        let hash = cdFirstStr(raw, "FileHash", "fileHash", "hash", "Hash", "audio_hash", "audioHash", "kgHash").uppercased()
+        let hash2 = cdFirstStr(audioInfo, "hash", "hash_128").uppercased()
+        let finalHash = hash.isEmpty ? hash2 : hash
+        guard !finalHash.isEmpty else { return nil }
+        // 封面规则（SPEC.md）：无真实封面的歌不进 recommend/search 列表。
+        let cover = Self.coverOf(raw)
+        guard !cover.isEmpty, URL(string: cover) != nil else { return nil }
+        var rawTitle = cdFirstStr(raw, "SongName", "songname", "songName", "ori_audio_name", "oriAudioName",
+                                  "OriSongName", "ori_song_name", "oriSongName", "FileName", "filename", "fileName",
+                                  "name", "audio_name")
+        if rawTitle.isEmpty { rawTitle = cdFirstStr(audioInfo, "ori_audio_name", "oriAudioName", "audio_name", "audioName") }
+        if rawTitle.isEmpty { rawTitle = cdFirstStr(base, "SongName", "songname", "songName", "audio_name", "audioName") }
+        var artists = Self.artistsOf(raw)
+        var title = rawTitle
+        if artists.isEmpty, let dash = rawTitle.range(of: " - ") {
+            let left = String(rawTitle[..<dash.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let right = String(rawTitle[dash.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if !left.isEmpty && !right.isEmpty {
+                artists = left.components(separatedBy: CharacterSet(charactersIn: "、,&/"))
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                title = right
+            }
+        }
+        let nestedAlbum = (raw["album_info"] as? [String: Any]) ?? (raw["albumInfo"] as? [String: Any])
+            ?? (raw["albuminfo"] as? [String: Any]) ?? (raw["album"] as? [String: Any]) ?? [:]
+        var albumName = cdFirstStr(raw, "AlbumName", "album_name", "albumName", "albumname")
+        if albumName.isEmpty { albumName = cdFirstStr(nestedAlbum, "name", "album_name", "albumName") }
+        if albumName.isEmpty { albumName = cdFirstStr(base, "album_name", "albumName") }
+        var duration = cdFirstInt(raw, "Duration", "duration", "timelen", "timeLength", "timelength", "time_length")
+        if duration == 0 { duration = cdFirstInt(audioInfo, "duration", "timelength", "duration_128") }
+        if duration > 0 && duration < 10000 { duration *= 1000 }
+        return Track(
+            sid: finalHash, platform: .kugou,
+            title: title.isEmpty ? "未知歌曲" : title,
+            artist: artists.isEmpty ? "未知歌手" : artists.joined(separator: " / "),
+            album: albumName,
+            coverURL: URL(string: cover),
+            duration: TimeInterval(duration) / 1000
+        )
+    }
+
+    // MARK: - 搜索
+
+    private func anonymousSearch(keyword: String, page: Int = 1, pagesize: Int = 30) async throws -> [Track] {
+        let ms = Int(Date().timeIntervalSince1970 * 1000)
+        let sec = ms / 1000
+        var params: [String: String] = [
+            "sorttype": "0", "keyword": keyword, "pagesize": String(pagesize), "page": String(page),
+            "userid": "0", "appid": Self.liteAppid, "token": "", "clienttime": String(sec),
+            "iscorrection": "1", "uuid": "-", "mid": ColderCrypto.md5Hex(String(ms)),
+            "dfid": "-", "clientver": "11070", "platform": "AndroidFilter",
+        ]
+        params["signature"] = ColderCrypto.md5Hex(Self.androidLiteSalt + Self.sortedParamString(params) + Self.androidLiteSalt)
+        var comps = URLComponents(string: "https://complexsearch.kugou.com/v2/search/song")
+        comps?.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
+        guard let url = comps?.url else { return [] }
+        let headers: [String: String] = [
+            "User-Agent": Self.anonSearchUA, "KG-Rec": "1", "KG-RC": "1",
+            "KG-CLIENTTIMEMS": String(ms), "mid": params["mid"] ?? "",
+            "x-router": "complexsearch.kugou.com",
+        ]
+        let (data, _) = try await ColderHTTP.fetch(url: url, headers: headers, timeout: 20)
+        guard let json = ColderHTTP.jsonObject(data) else { return [] }
+        return Self.firstSongArray(json).compactMap { kugouTrack($0) }
+    }
+
+    func search(_ query: String) async throws -> [Track] {
+        let s = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return [] }
+        if isLoggedIn {
+            do {
+                let res = try await gateway(path: "/v3/search/song", method: "GET",
+                                            params: ["albumhide": "0", "iscorrection": "1",
+                                                     "keyword": s, "nocollect": "0",
+                                                     "page": "1", "pagesize": "30",
+                                                     "platform": "AndroidFilter"],
+                                            xRouter: "complexsearch.kugou.com")
+                let tracks = Self.firstSongArray(res.json).compactMap { kugouTrack($0) }
+                if !tracks.isEmpty { return tracks }
+                // 登录态第 1 页回空：退回匿名。
+            } catch { /* 登录态搜索抛错时退回匿名 */ }
+        }
+        return try await anonymousSearch(keyword: s)
+    }
+
+    // MARK: - 推荐
+
+    func recommend() async throws -> [Track] {
+        // 1) 单曲卡片推荐
+        do {
+            let res = try await gateway(path: "/youth/v1/song/single_card_recommend", method: "POST",
+                                        params: ["card_id": "3005", "area_code": "1", "platform": "ios",
+                                                 "module_id": "1", "ver": "v2", "pagesize": "20"],
+                                        body: .o([("tagid", .s("")), ("u_info", .s("")), ("source_mixsong", .s(""))]))
+            let tracks = Self.firstSongArray(res.json).compactMap { kugouTrack($0) }
+            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
+        } catch { /* 掉到备选 */ }
+        // 2) 每日推荐（可能已废弃，回 error 200101 时继续掉）
+        do {
+            let res = try await gateway(path: "/everyday_song_recommend", method: "POST",
+                                        params: ["platform": "ios"],
+                                        xRouter: "everydayrec.service.kugou.com")
+            let tracks = Self.firstSongArray(res.json).compactMap { kugouTrack($0) }
+            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
+        } catch { /* 掉到备选 */ }
+        // 3) 新歌速递
+        do {
+            let res = try await gateway(path: "/musicadservice/container/v1/newsong_publish", method: "POST",
+                                        body: .o([("rank_id", .i(21608))]))
+            let tracks = Self.firstSongArray(res.json).compactMap { kugouTrack($0) }
+            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
+        } catch { /* 掉到热门搜索 */ }
+        // 退回方案：搜索热门词顶上。
+        return try await search("周杰伦")
+    }
+
+    // MARK: - 取链
+
+    private static func qualityTiers(_ q: String?) -> [String] {
+        switch (q ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
+        case "128", "128k", "standard": return ["128"]
+        case "320", "320k", "higher", "exhigh": return ["320", "128"]
+        case "flac", "lossless", "master": return ["flac", "320", "128"]
+        case "high", "hires": return ["high", "flac", "320", "128"]
+        default: return ["flac", "320", "128"]
+        }
+    }
+
+    private static func servedQualityLabel(_ served: String?, requested: String) -> String {
+        guard let s = served, !s.isEmpty else { return requestedLabel(requested) }
+        switch s.lowercased() {
+        case "flac", "lossless", "high", "hires": return "flac"
+        case "320": return "320k"
+        default: return "128k"
+        }
+    }
+
+    private static func requestedLabel(_ tier: String) -> String {
+        switch tier {
+        case "flac", "high": return "flac"
+        case "320": return "320k"
+        default: return "128k"
+        }
+    }
+
+    private static func audioUrlOf(_ raw: Any?) -> String? {
+        guard let raw else { return nil }
+        let values: [String]
+        if let arr = raw as? [String] { values = arr }
+        else if let s = raw as? String { values = [s] }
+        else { return nil }
+        for v in values {
+            for part in v.components(separatedBy: ",") {
+                let c = part.trimmingCharacters(in: .whitespaces)
+                guard (c.hasPrefix("http://") || c.hasPrefix("https://")), URL(string: c) != nil else { continue }
+                return c
+            }
+        }
+        return nil
+    }
+
+    /// /v5/url 一次尝试。回 (url, authRequired, servedQuality)。
+    private func fetchSongURL(hash: String, quality: String) async throws -> (url: String?, authRequired: Bool, servedQuality: String?) {
+        let params: [String: String] = [
+            "area_code": "1", "hash": hash.lowercased(),
+            "ssa_flag": "is_fromtrack", "version": "11430", "page_id": "967177915",
+            "quality": quality, "behavior": "play",
+            "pid": "411", "cmd": "26", "pidversion": "3001", "IsFreePart": "0",
+            "ppage_id": "356753938,823673182,967485191", "cdnBackup": "1",
+            "module": "", "clientver": "11430",
+        ]
+        let res = try await withRegisterRetry {
+            try await gateway(path: "/v5/url", method: "GET", params: params,
+                              xRouter: "trackercdn.kugou.com", encryptKey: true)
+        }
+        if res.httpStatus == 401 || res.httpStatus == 403 || Self.upstreamErrorCode(res.json) == 152 {
+            return (nil, true, nil)
+        }
+        if Self.needsVerify(res.json) {
+            // register_dev 重试后仍是 20028：直接认需要登录，不再降档。
+            return (nil, true, nil)
+        }
+        let rawData = res.json?["data"]
+        var payload: [String: Any] = [:]
+        if let arr = rawData as? [[String: Any]], let first = arr.first { payload = first }
+        else if let d = rawData as? [String: Any] { payload = d }
+        else if let d = res.json { payload = d }
+        let served = cdFirstStr(payload, "quality", "audio_quality", "quality_level")
+        let servedQuality: String? = served.isEmpty ? nil : served
+        if let url = Self.audioUrlOf(payload["play_url"] ?? payload["playUrl"] ?? payload["url"]) {
+            return (url, false, servedQuality)
+        }
+        if let arr = rawData as? [[String: Any]], let first = arr.first,
+           let url = Self.audioUrlOf(first["url"] ?? first["play_url"]) {
+            let firstServed = cdFirstStr(first, "quality", "audio_quality", "quality_level")
+            return (url, false, firstServed.isEmpty ? servedQuality : firstServed)
+        }
+        return (nil, false, nil)
+    }
+
+    /// legacy playInfo（m.kugou.com，浏览器 UA）。
+    private func legacyPlayInfo(hash: String) async -> String? {
+        guard let url = URL(string: "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=\(hash)") else { return nil }
+        do {
+            let (data, _) = try await ColderHTTP.fetch(
+                url: url,
+                headers: ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"],
+                timeout: 15)
+            guard let json = ColderHTTP.jsonObject(data) else { return nil }
+            return Self.audioUrlOf(json["url"] ?? json["backup_url"])
+        } catch {
+            return nil
+        }
+    }
+
+    /// 网页 getdata（wwwapi.kugou.com，hash 大写；实际档位未知，回 ""）。
+    private func webPlayURL(hash: String) async -> String? {
+        var comps = URLComponents(string: "https://wwwapi.kugou.com/yy/index.php")
+        comps?.queryItems = [
+            URLQueryItem(name: "r", value: "play/getdata"),
+            URLQueryItem(name: "hash", value: hash.uppercased()),
+            URLQueryItem(name: "appid", value: "1014"),
+            URLQueryItem(name: "platid", value: "4"),
+        ]
+        guard let url = comps?.url else { return nil }
+        do {
+            let (data, _) = try await ColderHTTP.fetch(url: url, timeout: 15)
+            guard let json = ColderHTTP.jsonObject(data) else { return nil }
+            let d = cdDict(json, "data")
+            return Self.audioUrlOf(d["play_url"] ?? d["play_backup_url"] ?? d["url"])
+        } catch {
+            return nil
+        }
+    }
+
+    func streamURL(for track: Track) async throws -> StreamInfo {
+        let hash = track.sid.uppercased()
+        guard !hash.isEmpty else { throw colderError("酷狗歌曲 hash 无效") }
+        for tier in Self.qualityTiers(track.quality) {
+            do {
+                let r = try await fetchSongURL(hash: hash, quality: tier)
+                if r.authRequired { throw colderError("酷狗登录已失效，请重新登录") }
+                if let urlStr = r.url, let url = URL(string: urlStr) {
+                    return StreamInfo(url: url, quality: Self.servedQualityLabel(r.servedQuality, requested: tier), fromLX: false)
+                }
+                // 20018（该档位不给地址）只降档，不映射成 VIP。
+            } catch let e as NSError where e.domain == "colder" {
+                throw e
+            } catch {
+                continue
+            }
+        }
+        // 兜底：legacy → 网页。实际档位未知，quality 回 ""（绝不谎报）。
+        if let urlStr = await legacyPlayInfo(hash: hash), let url = URL(string: urlStr) {
+            return StreamInfo(url: url, quality: "", fromLX: false)
+        }
+        if let urlStr = await webPlayURL(hash: hash), let url = URL(string: urlStr) {
+            return StreamInfo(url: url, quality: "", fromLX: false)
+        }
+        throw colderError("酷狗取链失败")
+    }
+
+    // MARK: - 歌词
+
+    private func lyricRequest(path: String, params: [String: String], timeout: TimeInterval = 15) async throws -> [String: Any] {
+        var all = params
+        all["appid"] = Self.liteAppid
+        all["clientver"] = "11070"
+        all["signature"] = ColderCrypto.md5Hex(Self.androidLiteSalt + Self.sortedParamString(all) + Self.androidLiteSalt)
+        var comps = URLComponents(string: "https://lyrics.kugou.com" + path)
+        comps?.queryItems = all.map { URLQueryItem(name: $0.key, value: $0.value) }
+        guard let url = comps?.url else { throw colderError("酷狗歌词请求构造失败") }
+        let ms = Int(Date().timeIntervalSince1970 * 1000)
+        let headers: [String: String] = [
+            "User-Agent": Self.lyricUA, "KG-Rec": "1", "KG-RC": "1",
+            "KG-CLIENTTIMEMS": String(ms), "mid": ColderCrypto.md5Hex(String(ms)),
+        ]
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers, timeout: timeout)
+        guard resp.statusCode == 200, let json = ColderHTTP.jsonObject(data) else {
+            throw colderError("酷狗歌词上游错误")
+        }
+        return json
+    }
+
+    /// KRC 解码：base64 → 跳过 krc1 头 4 字节 → XOR 16 字节密钥 → zlib 解压。
+    private static func krcDecode(_ base64: String) -> String? {
+        guard var bytes = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { return nil }
+        if bytes.count >= 4, bytes.prefix(4) == Data("krc1".utf8) { bytes = bytes.dropFirst(4) }
+        var out = Data(count: bytes.count)
+        for i in 0..<bytes.count {
+            out[i] = bytes[i] ^ krcKey[i % krcKey.count]
+        }
+        guard let inflated = colderZlibInflate(out) else { return nil }
+        return String(data: inflated, encoding: .utf8)
+    }
+
+    func lyrics(for track: Track) async throws -> [LyricLine] {
+        let hash = track.sid.uppercased()
+        guard !hash.isEmpty else { return [] }
+        do {
+            let searchParams: [String: String] = [
+                "duration": String(Int(track.duration * 1000)),
+                "lrctxt": "1", "man": "no",
+                "hash": hash, "keyword": "\(track.artist) \(track.title)",
+            ]
+            let search = try await lyricRequest(path: "/v1/search", params: searchParams)
+            var candidates = (search["candidates"] as? [[String: Any]]) ?? []
+            if candidates.isEmpty, let d = search["data"] as? [String: Any] {
+                candidates = (d["candidates"] as? [[String: Any]]) ?? []
+            }
+            guard let first = candidates.first else { return [] }
+            let id = cdStrOrNum(first, "id")
+            let accesskey = cdStr(first, "accesskey")
+            guard !id.isEmpty, !accesskey.isEmpty else { return [] }
+            let download = try await lyricRequest(path: "/download", params: [
+                "ver": "1", "client": "mobi", "id": id, "accesskey": accesskey,
+                "fmt": "krc", "charset": "utf8",
+            ])
+            let d = cdDict(download, "data")
+            let content = cdStr(download, "content").isEmpty ? cdStr(d, "content") : cdStr(download, "content")
+            guard !content.isEmpty else { return [] }
+            // 解码分支（Folia decodeKugouDownloadedLyric 同款）：content 两种
+            // 情况都是 base64；先解码，contenttype == 2 或解码后无 krc1 头
+            // 才是明文，否则走 KRC 解码。
+            guard let bytes = Data(base64Encoded: content, options: .ignoreUnknownCharacters) else { return [] }
+            let contentType = cdInt(download, "contenttype") == 0 ? cdInt(d, "contenttype") : cdInt(download, "contenttype")
+            let hasKrcHeader = bytes.count >= 4 && bytes.prefix(4) == Data("krc1".utf8)
+            if contentType == 2 || !hasKrcHeader {
+                guard let text = String(data: bytes, encoding: .utf8), !text.isEmpty else { return [] }
+                return parseLRC(text)
+            }
+            guard let decoded = Self.krcDecode(content) else { return [] }
+            return parseLRC(krcToLrc(decoded))
+        } catch {
+            return []
+        }
+    }
+}

@@ -9,6 +9,12 @@ targets:
     platform: iOS
     sources:
       - path: Sources/Colder
+        excludes:
+          - Resources
+      # 舞台 HTML 按目录打进包（stages/ + stages/assets/ 结构保留，
+      # 504 依赖相对路径 assets/custom-bg.js）
+      - path: Sources/Colder/Resources
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.colder

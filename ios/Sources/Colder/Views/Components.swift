@@ -1,0 +1,132 @@
+import SwiftUI
+
+// MARK: - 共用小组件（首页 / 搜索页 / 历史页 / “我”页共用）
+// 规则：文字先显示、封面后渲染——歌名/歌手是普通 Text 立即出，
+// 封面用 AsyncImage 懒加载，加载前显示按歌曲 id 固定取色的渐变底 + 音符。
+
+// MARK: - 封面渐变（按歌曲 id 的字符和固定取色，同一首歌每次同一颜色）
+private let coverGradients: [[Color]] = [
+    [Color(red: 0.97, green: 0.34, blue: 0.65), Color(red: 1.0, green: 0.35, blue: 0.35)],
+    [Color(red: 0.40, green: 0.49, blue: 0.93), Color(red: 0.46, green: 0.29, blue: 0.64)],
+    [Color(red: 0.07, green: 0.60, blue: 0.56), Color(red: 0.22, green: 0.94, blue: 0.49)],
+    [Color(red: 0.97, green: 0.59, blue: 0.12), Color(red: 1.0, green: 0.82, blue: 0.0)],
+    [Color(red: 0.22, green: 0.42, blue: 0.99), Color(red: 0.16, green: 0.28, blue: 1.0)],
+    [Color(red: 0.99, green: 0.27, blue: 0.42), Color(red: 0.25, green: 0.37, blue: 0.98)],
+    [Color(red: 0.66, green: 0.93, blue: 0.92), Color(red: 0.99, green: 0.84, blue: 0.89)],
+    [Color(red: 1.0, green: 0.60, blue: 0.62), Color(red: 0.99, green: 0.81, blue: 0.94)],
+]
+
+func gradientForTrack(_ track: Track) -> [Color] {
+    let sum = track.id.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+    return coverGradients[sum % coverGradients.count]
+}
+
+/// 平台配色（“我”页圆点、平台切换 chips 用）。
+func platformColor(_ platform: Platform) -> Color {
+    switch platform {
+    case .netease: return .red
+    case .qq: return .green
+    case .kugou: return .blue
+    case .qishui: return .orange
+    case .bodian: return .purple
+    case .lx: return .teal
+    }
+}
+
+func formatDuration(_ seconds: TimeInterval) -> String {
+    guard seconds > 0 else { return "" }
+    let total = Int(seconds)
+    return String(format: "%d:%02d", total / 60, total % 60)
+}
+
+// MARK: - 封面图
+struct CoverImageView: View {
+    let track: Track
+    var cornerRadius: CGFloat = 12
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: gradientForTrack(track),
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            if let url = track.coverURL {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFill()
+                    case .failure, .empty:
+                        Image(systemName: "music.note")
+                            .foregroundStyle(.white.opacity(0.85))
+                    @unknown default:
+                        EmptyView()
+                    }
+                }
+            } else {
+                Image(systemName: "music.note")
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+    }
+}
+
+// MARK: - 推荐卡片（首页网格用：封面 4/5 + 播放角标 + 歌名 + 歌手）
+struct TrackCardView: View {
+    let track: Track
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                CoverImageView(track: track, cornerRadius: 14)
+                    .aspectRatio(4 / 5, contentMode: .fit)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color(white: 0.13))
+                    .frame(width: 36, height: 36)
+                    .background(.white.opacity(0.92))
+                    .clipShape(Circle())
+            }
+            // 文字先显示：歌名/歌手是 Text，封面还在加载时也已可见。
+            Text(track.title)
+                .font(.system(size: 14, weight: .medium))
+                .lineLimit(1)
+                .padding(.top, 7)
+            Text(track.artist)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.top, 2)
+        }
+    }
+}
+
+// MARK: - 列表行（搜索结果 / 历史 / 最近播放用：封面 + 歌名 + 歌手 · 平台）
+struct TrackRowView: View {
+    let track: Track
+
+    var body: some View {
+        HStack(spacing: 12) {
+            CoverImageView(track: track, cornerRadius: 8)
+                .frame(width: 48, height: 48)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.title)
+                    .font(.system(size: 15))
+                    .lineLimit(1)
+                Text("\(track.artist) · \(track.platform.displayName)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            let durationText = formatDuration(track.duration)
+            if !durationText.isEmpty {
+                Text(durationText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+}
