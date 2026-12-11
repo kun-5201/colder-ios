@@ -78,11 +78,13 @@ struct Playlist: Identifiable, Hashable {
     var ownerId: String
 
     init(sid: String, platform: Platform, name: String, coverURL: URL? = nil,
+         coverFallbackURL: URL? = nil,
          trackCount: Int = 0, creator: String = "", ownerId: String = "") {
         self.sid = sid
         self.platform = platform
         self.name = name
         self.coverURL = coverURL
+        self.coverFallbackURL = coverFallbackURL
         self.trackCount = trackCount
         self.creator = creator
         self.ownerId = ownerId
