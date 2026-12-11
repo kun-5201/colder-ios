@@ -68,11 +68,11 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS="" || {
+            set +e
             echo "=== ARCHIVE FAILED: built app Info.plist ==="
-            APP="$(find $HOME/Library/Developer/Xcode/DerivedData/Colder-*/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications -maxdepth 1 -name '*.app' -print -quit)"
+            APP="$(find $HOME/Library/Developer/Xcode/DerivedData/Colder-*/Build/Intermediates.noindex/ArchiveIntermediates/Colder/InstallationBuildProductsLocation/Applications -maxdepth 1 -name '*.app' -print -quit 2>/dev/null)"
             echo "app: $APP"
-            /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist" || echo "CFBundleIdentifier READ FAILED"
-            /usr/libexec/PlistBuddy -c "Print" "$APP/Info.plist"
+            if [ -n "$APP" ]; then /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist"; fi
             echo "=== ARCHIVE FAILED: xcresult detail ==="
             XC="$(ls -dt /var/folders/*/T/ResultBundle_*.xcresult 2>/dev/null | head -1)"
             echo "xcresult: $XC"
