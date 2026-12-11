@@ -23,7 +23,8 @@ private struct PlayerContentView: View {
     @StateObject private var bridge = StageBridge()
     @State private var showQueue = false
     @State private var showStagePicker = false
-    @State private var showStageSettings = false
+    @State private var showStagePage = false
+    @State private var stageMountID = 0
     @State private var stageEnabled = true
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
@@ -38,7 +39,7 @@ private struct PlayerContentView: View {
             ZStack(alignment: .topLeading) {
                 // 背景：舞台开时是舞台画面，关时是深色渐变。
                 if stageEnabled {
-                    StageView(bridge: bridge)
+                    StageView(bridge: bridge).id(stageMountID)
                 } else {
                     LinearGradient(
                         colors: [Color(red: 0.12, green: 0.12, blue: 0.18),
@@ -118,19 +119,6 @@ private struct PlayerContentView: View {
                 }
                 .frame(width: width, height: geo.size.height, alignment: .topLeading)
 
-                // 舞台控制器浮层：就地盖在画面上（竖屏横屏同一面板），
-                // 点面板外空白关闭；歌不停、不跳页面。
-                if showStageSettings {
-                    Color.black.opacity(0.25)
-                        .ignoresSafeArea()
-                        .onTapGesture { showStageSettings = false }
-                    StageSettingsPanel(bridge: bridge) { showStageSettings = false }
-                        .frame(width: min(340, width - 32))
-                        .frame(maxHeight: geo.size.height * (isLandscape ? 0.86 : 0.62))
-                        .padding(.top, isLandscape ? 56 : 64)
-                        .padding(.trailing, 16)
-                        .frame(width: width, height: geo.size.height, alignment: .topTrailing)
-                }
             }
             .frame(width: width, height: geo.size.height, alignment: .topLeading)
         }
@@ -146,6 +134,13 @@ private struct PlayerContentView: View {
         }
         .sheet(isPresented: $showStagePicker) {
             stagePickerSheet
+        }
+        .fullScreenCover(isPresented: $showStagePage, onDismiss: {
+            // 舞台页的 WKWebView 已解绑；重挂播放页舞台层让新 webView
+            // 接管 bridge 并按当前形态重新加载，歌不停、选择同步。
+            stageMountID += 1
+        }) {
+            StagePageView(engine: engine, bridge: bridge, stageEnabled: $stageEnabled)
         }
     }
 
@@ -227,15 +222,17 @@ private struct PlayerContentView: View {
                 .colderGlass(cornerRadius: 18, dark: true)
             }
             .accessibilityLabel("选择舞台特效")
-            // 舞台控制器齿轮：和选舞台特效是两个单独入口，不合并。
-            Button { showStageSettings.toggle() } label: {
-                Image(systemName: "gearshape")
+            // 单独舞台页入口（照 lizikun 舞台页：齿轮控制器+九宫格选特效
+            // 都在舞台页顶行；这里静雪按钮选特效、这个按钮进舞台页，
+            // 两个单独入口）。竖屏横屏顶栏同一套，都有入口。
+            Button { showStagePage = true } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
                     .colderGlassCircle(dark: true)
             }
-            .accessibilityLabel("舞台控制器")
+            .accessibilityLabel("打开舞台页")
             Button { showQueue.toggle() } label: {
                 Image(systemName: "list.bullet")
                     .font(.system(size: 16, weight: .medium))

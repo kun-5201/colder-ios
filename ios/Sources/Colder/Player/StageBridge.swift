@@ -662,7 +662,7 @@ final class StageWebViewCoordinator: NSObject, WKNavigationDelegate, UIGestureRe
         webView.configuration.userContentController.removeScriptMessageHandler(forName: StageBridge.messageHandlerName)
         webView.navigationDelegate = nil
         Task { @MainActor [weak self] in
-            self?.bridge?.setWebView(nil)
+            self?.bridge?.clearWebView(webView)
         }
     }
 
@@ -709,10 +709,30 @@ final class StageWebViewCoordinator: NSObject, WKNavigationDelegate, UIGestureRe
 
 extension StageBridge {
     /// 供 coordinator 绑定 / 解绑 webView（load(form:) 通过它换文档）。
+    /// 播放页背景与单独舞台页共用一个 bridge、各自一个 WKWebView：
+    /// 新 webView 接管时重置 ready/panel 状态（makeUIView 已按当前形态
+    /// 加载文件，ready 后重新 pushInit + 读面板声明），旧 webView 解绑
+    /// 时只有它还是当前那个才清，避免舞台页返回时把播放页的桥清掉。
     fileprivate func setWebView(_ webView: WKWebView?) {
+        if let webView, self.webView !== webView {
+            isReady = false
+            panelSpec = nil
+            lastInitSig = ""
+            lastLyricIndex = -1
+            loadSettings()
+            self.webView = webView
+            armReadyFallback()
+            return
+        }
         self.webView = webView
         if webView != nil, tickTimer == nil, isReady {
             startTick()
+        }
+    }
+
+    fileprivate func clearWebView(_ webView: WKWebView) {
+        if self.webView === webView {
+            self.webView = nil
         }
     }
 }

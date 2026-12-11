@@ -1,0 +1,458 @@
+import SwiftUI
+
+/// 单独舞台页（用户 2026-12-12 定：像 lizikun 那样，照搬 lizikun
+/// StageView / StagePickerView / StageSettingsView / StageFloatPanel
+/// 那套布局，只适配 colder 接口：PlayerEngine、10 个舞台、状态栏隐藏）。
+///
+/// - 全屏舞台特效画面（StageWebView 复用播放页同一个 bridge，歌词跟着走，
+///   两处选舞台状态同步）。
+/// - 顶行：左返回圆钮；中间播放胶囊（封面+歌名/歌手+上一首/播放暂停/
+///   下一首+进度）；右两个单独圆钮——齿轮（舞台控制器，调当前舞台参数）
+///   和九宫格（选舞台特效）。两个面板互斥，点外面收起，再点按钮收起。
+/// - 横屏顶行照 lizikun：返回胶囊贴左、播放胶囊居中、设置/形态胶囊贴右。
+/// - 左下角当前歌词小行 + 歌手名（照 lizikun）。
+/// - HUD 闲置 2.6 秒自动藏起，点一下屏幕唤醒；面板开着时不藏。
+/// - 返回回播放页，歌不停。
+struct StagePageView: View {
+    @ObservedObject var engine: PlayerEngine
+    @ObservedObject var bridge: StageBridge
+    @Binding var stageEnabled: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var showPicker = false
+    @State private var showSettings = false
+    @State private var hudVisible = true
+    @State private var hudTask: Task<Void, Never>?
+    @State private var isDraggingProgress = false
+    @State private var dragProgress: Double = 0
+
+    private func closePanels() {
+        showPicker = false
+        showSettings = false
+    }
+
+    private func togglePicker() {
+        wakeHUD()
+        showSettings = false
+        showPicker.toggle()
+    }
+
+    private func toggleSettings() {
+        wakeHUD()
+        showPicker = false
+        showSettings.toggle()
+    }
+
+    private func wakeHUD() {
+        hudVisible = true
+        hudTask?.cancel()
+        hudTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            guard !Task.isCancelled else { return }
+            if !showPicker && !showSettings {
+                hudVisible = false
+            }
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if stageEnabled && !bridge.currentForm.isClassic {
+                    StageWebView(bridge: bridge)
+                        .ignoresSafeArea()
+                }
+
+                if !hudVisible {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { wakeHUD() }
+                }
+
+                if showPicker || showSettings {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { closePanels() }
+                }
+
+                VStack(spacing: 0) {
+                    if hudVisible {
+                        topRow(geo: geo, isLandscape: isLandscape)
+                    }
+                    Spacer()
+                    if hudVisible {
+                        bottomCaption(geo: geo)
+                        Spacer().frame(height: geo.size.height * 0.18)
+                    }
+                }
+                .ignoresSafeArea()
+            }
+            .overlay(alignment: .topTrailing) {
+                if showPicker || showSettings {
+                    floatingPanel(geo: geo, isLandscape: isLandscape)
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: showPicker)
+            .animation(.easeOut(duration: 0.18), value: showSettings)
+            .animation(.easeOut(duration: 0.25), value: hudVisible)
+        }
+        .background(Color.black)
+        .navigationBarHidden(true)
+        .statusBar(hidden: true)
+        .onAppear {
+            AppLog.info("舞台", "进入舞台页：\(bridge.currentForm.name)（\(bridge.currentForm.formId)）")
+            wakeHUD()
+        }
+        .onDisappear {
+            AppLog.info("舞台", "离开舞台页回播放页")
+            hudTask?.cancel()
+        }
+        .onChange(of: showPicker) { _ in wakeHUD() }
+        .onChange(of: showSettings) { _ in wakeHUD() }
+    }
+
+    // MARK: - 浮层（九宫格选舞台 / 齿轮调节，同一外壳，互斥）
+
+    @ViewBuilder
+    private func floatingPanel(geo: GeometryProxy, isLandscape: Bool) -> some View {
+        let panelTop: CGFloat = isLandscape ? 72 : 118
+        let horizontalSpace = geo.size.width - 32
+        Group {
+            if showPicker {
+                pickerPanel
+                    .frame(width: min(420, horizontalSpace))
+                    .frame(maxHeight: min(geo.size.height * 0.58, 520))
+            } else {
+                StageSettingsPanel(bridge: bridge) { closePanels() }
+                    .frame(width: min(340, horizontalSpace))
+                    .frame(maxHeight: min(geo.size.height * (isLandscape ? 0.8 : 0.62), 560))
+            }
+        }
+        .transition(.scale(scale: 0.98, anchor: .topTrailing).combined(with: .opacity))
+        .padding(.top, panelTop)
+        .padding(.trailing, 16)
+    }
+
+    /// 选舞台特效浮层：两列网格，10 个舞台 + 关闭舞台，当前高亮打勾，
+    /// 点一个立即切换并收起（照 lizikun StagePickerView）。
+    private var pickerPanel: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)],
+                spacing: 2
+            ) {
+                ForEach(StageCatalog.all) { form in
+                    let isCurrent = form.isClassic
+                        ? !stageEnabled
+                        : (stageEnabled && bridge.currentForm.formId == form.formId)
+                    Button {
+                        AppLog.info("舞台", "舞台页选择舞台：\(form.name)（\(form.formId)）")
+                        closePanels()
+                        if form.isClassic {
+                            stageEnabled = false
+                            dismiss()
+                        } else {
+                            stageEnabled = true
+                            bridge.load(form: form)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(form.name)
+                                .font(.system(size: 15))
+                                .foregroundStyle(isCurrent ? .white : .white.opacity(0.78))
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            if isCurrent {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .frame(height: 44)
+                        .padding(.horizontal, 9)
+                        .background(
+                            isCurrent ? Color.white.opacity(0.14) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 9)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(form.name + (isCurrent ? "，当前舞台" : ""))
+                }
+            }
+            .padding(8)
+        }
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 18).fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 18).fill(Color(white: 0.08).opacity(0.55))
+            }
+        )
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.14), lineWidth: 1))
+        .shadow(color: .black.opacity(0.5), radius: 26, x: 0, y: 12)
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: - 顶行
+
+    @ViewBuilder
+    private func topRow(geo: GeometryProxy, isLandscape: Bool) -> some View {
+        if isLandscape {
+            landscapeTopRow(geo: geo)
+        } else {
+            portraitTopRow(geo: geo)
+        }
+    }
+
+    private func circleButton(systemName: String, label: String,
+                              weight: Font.Weight = .medium,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 15, weight: weight))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 40)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
+        }
+        .accessibilityLabel(label)
+    }
+
+    /// 竖屏顶行：返回圆钮 + 紧凑播放胶囊填中间 + 齿轮 + 九宫格。
+    private func portraitTopRow(geo: GeometryProxy) -> some View {
+        HStack(spacing: 10) {
+            circleButton(systemName: "chevron.left", label: "返回播放页", weight: .semibold) {
+                dismiss()
+            }
+            playerCapsule(width: nil, compact: true)
+                .frame(maxWidth: .infinity)
+            circleButton(systemName: "gearshape", label: "舞台控制器") {
+                toggleSettings()
+            }
+            circleButton(systemName: "square.grid.2x2", label: "选择舞台特效") {
+                togglePicker()
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 52)
+    }
+
+    /// 横屏顶行：返回胶囊贴左、播放胶囊居中、设置/形态胶囊贴右。
+    private func landscapeTopRow(geo: GeometryProxy) -> some View {
+        ZStack {
+            playerCapsule(width: min(360, geo.size.width * 0.42), compact: false)
+            HStack(spacing: 10) {
+                Button { dismiss() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("返回")
+                            .font(.system(size: 14))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 76, height: 40)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 1))
+                }
+                .accessibilityLabel("返回播放页")
+                Spacer(minLength: 0)
+                Button { toggleSettings() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 14, weight: .medium))
+                        Text("设置")
+                            .font(.system(size: 14))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 84, height: 40)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 1))
+                }
+                .accessibilityLabel("舞台控制器")
+                Button { togglePicker() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 14, weight: .medium))
+                        Text("形态")
+                            .font(.system(size: 14))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 84, height: 40)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 1))
+                }
+                .accessibilityLabel("选择舞台特效")
+            }
+            .padding(.horizontal, 20)
+        }
+        .padding(.top, 20)
+    }
+
+    // MARK: - 播放胶囊
+
+    private func playerCapsule(width: CGFloat?, compact: Bool) -> some View {
+        let track = engine.currentTrack
+        return HStack(spacing: compact ? 8 : 10) {
+            if let track {
+                CoverImageView(track: track, cornerRadius: 10)
+                    .frame(width: compact ? 36 : 44, height: compact ? 36 : 44)
+            } else {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(.white.opacity(0.15))
+                    .frame(width: compact ? 36 : 44, height: compact ? 36 : 44)
+                    .overlay(Image(systemName: "music.note").foregroundStyle(.white.opacity(0.7)))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(track?.title ?? "未播放")
+                            .font(.system(size: compact ? 14 : 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(track?.artist.isEmpty == false ? track!.artist : "—")
+                            .font(.system(size: compact ? 11 : 12))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                    }
+                    .frame(minWidth: 20, alignment: .leading)
+                    Spacer(minLength: 6)
+                    transportButton(systemName: "backward.fill", label: "上一首") { engine.previous() }
+                    Button {
+                        wakeHUD()
+                        engine.toggle()
+                    } label: {
+                        Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: compact ? 18 : 20))
+                            .foregroundStyle(.white)
+                            .frame(width: compact ? 32 : 36, height: compact ? 32 : 36)
+                    }
+                    .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
+                    .disabled(track == nil)
+                    transportButton(systemName: "forward.fill", label: "下一首") { engine.next() }
+                }
+                if compact {
+                    progressScrubber()
+                } else {
+                    HStack(spacing: 6) {
+                        Text(formatTime(sliderValue))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .monospacedDigit()
+                        progressScrubber()
+                        Text(formatTime(engine.duration))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, compact ? 10 : 12)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white.opacity(0.28), lineWidth: 1))
+        .frame(width: width)
+    }
+
+    private func transportButton(systemName: String, label: String,
+                                 action: @escaping () -> Void) -> some View {
+        Button {
+            wakeHUD()
+            action()
+        } label: {
+            Image(systemName: systemName)
+                .font(.system(size: 16))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 32)
+        }
+        .accessibilityLabel(label)
+        .disabled(engine.currentTrack == nil)
+    }
+
+    private var sliderValue: Double {
+        isDraggingProgress ? dragProgress : engine.currentTime
+    }
+
+    private func progressScrubber() -> some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let ratio = engine.duration > 0 ? sliderValue / max(engine.duration, 1) : 0
+            let clamped = min(1, max(0, ratio))
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.35)).frame(height: 3)
+                Capsule().fill(.white).frame(width: max(0, width * clamped), height: 3)
+                Circle()
+                    .fill(.white)
+                    .frame(width: 10, height: 10)
+                    .offset(x: max(0, min(width - 10, width * clamped - 5)))
+            }
+            .frame(height: 16)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard engine.duration > 0 else { return }
+                        if !isDraggingProgress {
+                            isDraggingProgress = true
+                            dragProgress = engine.currentTime
+                        }
+                        let r = min(1, max(0, value.location.x / max(width, 1)))
+                        dragProgress = r * engine.duration
+                        wakeHUD()
+                    }
+                    .onEnded { _ in
+                        guard isDraggingProgress else { return }
+                        isDraggingProgress = false
+                        engine.seek(to: dragProgress)
+                        wakeHUD()
+                    }
+            )
+            .disabled(engine.duration <= 0)
+            .accessibilityLabel("播放进度")
+        }
+        .frame(height: 16)
+    }
+
+    // MARK: - 左下角歌词小行 + 歌手
+
+    private func bottomCaption(geo: GeometryProxy) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(currentLyricText)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .shadow(color: .black.opacity(0.6), radius: 4, x: 0, y: 1)
+                Rectangle()
+                    .fill(LinearGradient(colors: [.white.opacity(0.85), .white.opacity(0)],
+                                         startPoint: .leading, endPoint: .trailing))
+                    .frame(width: 46, height: 1)
+                Text(engine.currentTrack?.artist.isEmpty == false ? engine.currentTrack!.artist : "—")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: geo.size.width * 0.62, alignment: .leading)
+            Spacer()
+        }
+        .padding(.leading, 20)
+        .padding(.trailing, 20)
+    }
+
+    private var currentLyricText: String {
+        if engine.currentLyricIndex >= 0,
+           engine.lyrics.indices.contains(engine.currentLyricIndex) {
+            let text = engine.lyrics[engine.currentLyricIndex].text
+            if !text.isEmpty { return text }
+        }
+        return engine.currentTrack?.title ?? "未播放"
+    }
+
+    private func formatTime(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds)
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
