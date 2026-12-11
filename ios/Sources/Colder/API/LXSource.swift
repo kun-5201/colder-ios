@@ -542,7 +542,7 @@ enum LXScriptRuntime {
                     } else if let dict = v.toDictionary() {
                         let ct = headers.first { $0.key.lowercased() == "content-type" }?.value.lowercased() ?? ""
                         if isForm || ct.contains("application/x-www-form-urlencoded") {
-                            httpBody = Data(LXScriptRuntime.formEncode(dict).utf8)
+                            httpBody = Data(LXScriptRuntime.formEncode(Dictionary(uniqueKeysWithValues: dict.compactMap { k, v in (k as? String).map { ($0, v) } })).utf8)
                             if ct.isEmpty { headers["Content-Type"] = "application/x-www-form-urlencoded" }
                         } else if let json = try? JSONSerialization.data(withJSONObject: dict) {
                             httpBody = json
