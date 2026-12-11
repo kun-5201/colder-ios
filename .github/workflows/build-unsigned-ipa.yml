@@ -91,10 +91,11 @@ jobs:
           lipo -archs "$APP_PATH/Colder"
           echo "--- encryption export declaration must be false ---"
           test "$(/usr/libexec/PlistBuddy -c "Print ITSAppUsesNonExemptEncryption" "$APP_PATH/Info.plist")" = "false" || { echo "::error::ITSAppUsesNonExemptEncryption is not false"; exit 1; }
-          echo "--- stage resources present (all 89) ---"
+          echo "--- stage resources present (10) ---"
           ls "$APP_PATH/Resources/stages" | grep -c '\.html$'
-          test "$(ls "$APP_PATH/Resources/stages" | grep -c '\.html$')" = "89" || { echo "::error::stage html count is not 89"; exit 1; }
+          test "$(ls "$APP_PATH/Resources/stages" | grep -c '\.html$')" = "10" || { echo "::error::stage html count is not 10"; exit 1; }
           test -f "$APP_PATH/Resources/stages/assets/custom-bg.js" || { echo "::error::stage assets missing"; exit 1; }
+          test -f "$APP_PATH/Resources/stages/504-imessage-lyric.html" || { echo "::error::504 stage missing"; exit 1; }
           echo "--- platform + login markers present ---"
           for m in netease qq kugou qishui bodian lx musickey Passport; do
             if ! strings "$APP_PATH/Colder" 2>/dev/null | grep -qi "$m"; then echo "::warning::marker missing: $m"; fi

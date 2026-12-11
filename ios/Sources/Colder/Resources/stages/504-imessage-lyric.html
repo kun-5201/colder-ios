@@ -319,7 +319,6 @@ body{font-family:var(--stageFont);
 
         <!-- 对话 -->
         <div class="chat" id="chat">
-          <div class="stamp" id="stamp">今天</div>
           <div class="thread" id="thread">
             <div class="typing l" id="typing"><i></i><i></i><i></i></div>
           </div>
@@ -826,7 +825,7 @@ function tickClock(){
   var s = '今天 ' + t;
   if (s !== lastStamp){
     lastStamp = s;
-    stamp.textContent = s;
+    /* 时间戳已删（用户定）：不再显示 */
   }
 }
 setInterval(tickClock, 1000);
