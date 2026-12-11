@@ -920,3 +920,38 @@ private func qqRandomHex(_ n: Int) -> String {
 private func qqRandomDigits(_ n: Int) -> String {
     (0..<n).map { _ in String(Int.random(in: 0...9)) }.joined()
 }
+
+// MARK: - 排行榜（music.musicToplist.Toplist，2026-12-12 本地实测：
+// GetAll 回 group[].toplist[] 巅峰榜/地区榜等；GetDetail topId/offset/num
+// 回 songInfoList[] 带 mid。匿名可达。）
+extension QQMusicAPIService {
+    func chartBoards() async throws -> [ChartBoard] {
+        let d = try await musicuAnon(module: "music.musicToplist.Toplist",
+                                     method: "GetAll", param: [:])
+        var boards: [ChartBoard] = []
+        for group in cdArr(d, "group") {
+            for it in cdArr(group, "toplist") {
+                let sid = cdStrOrNum(it, "topId")
+                let name = cdStr(it, "title")
+                guard !sid.isEmpty, !name.isEmpty else { continue }
+                let cover = cdArr(it, "song").first.flatMap { cdStr($0, "cover") } ?? ""
+                boards.append(ChartBoard(sid: sid, platform: .qq, name: name,
+                                         coverURL: URL(string: cover),
+                                         subtitle: cdStr(group, "groupName")))
+            }
+        }
+        AppLog.info("排行榜", "QQ 榜单目录 \(boards.count) 个")
+        if boards.isEmpty { throw colderError("QQ 排行榜目录拉取失败") }
+        return boards
+    }
+
+    func chartTracks(topId: String) async throws -> [Track] {
+        let d = try await musicuAnon(module: "music.musicToplist.Toplist",
+                                     method: "GetDetail",
+                                     param: ["topId": Int(topId) ?? 0, "offset": 0, "num": 100])
+        let tracks = cdArr(d, "songInfoList").compactMap { qqTrack($0, requireCover: false) }
+        AppLog.info("排行榜", "QQ 榜单 \(topId) 歌曲 \(tracks.count) 首")
+        if tracks.isEmpty { throw colderError("QQ 榜单歌曲拉取失败") }
+        return tracks
+    }
+}

@@ -618,3 +618,43 @@ final class QishuiAPIService: PlatformService {
         return tracks
     }
 }
+
+// MARK: - 排行榜（luna/pc/charts，Coda 同路径；响应结构未实测，
+// 通用解析 + 日志记键名，拉不到如实报错不编数据。）
+extension QishuiAPIService {
+    func chartBoards() async throws -> [ChartBoard] {
+        let d = try await platform(path: "/luna/pc/charts/")
+        AppLog.info("排行榜", "汽水 charts 键=\(d.keys.sorted().joined(separator: ","))")
+        var rows: [[String: Any]] = []
+        for key in ["charts", "chart_list", "list", "items"] {
+            rows = cdArr(d, key)
+            if !rows.isEmpty { break }
+        }
+        let boards = rows.compactMap { it -> ChartBoard? in
+            let base = cdDict(it, "base_info")
+            let sid = cdFirstStr(it, "id", "chart_id").isEmpty
+                ? cdStrOrNum(base, "id") : cdFirstStr(it, "id", "chart_id")
+            let name = cdFirstStr(it, "name", "title").isEmpty
+                ? cdStr(base, "name") : cdFirstStr(it, "name", "title")
+            guard !sid.isEmpty, !name.isEmpty else { return nil }
+            return ChartBoard(sid: sid, platform: .qishui, name: name, coverURL: nil)
+        }
+        AppLog.info("排行榜", "汽水榜单目录 \(boards.count) 个")
+        if boards.isEmpty { throw colderError("汽水排行榜目录拉取失败（接口未返回榜单）") }
+        return boards
+    }
+
+    func chartTracks(id: String) async throws -> [Track] {
+        let d = try await platform(path: "/luna/pc/charts/\(id)")
+        AppLog.info("排行榜", "汽水 chart \(id) 键=\(d.keys.sorted().joined(separator: ","))")
+        var rows: [[String: Any]] = []
+        for key in ["tracks", "track_list", "list", "items", "songs"] {
+            rows = cdArr(d, key)
+            if !rows.isEmpty { break }
+        }
+        let tracks = rows.compactMap { qishuiTrack($0) }
+        AppLog.info("排行榜", "汽水榜单 \(id) 歌曲 \(tracks.count) 首")
+        if tracks.isEmpty { throw colderError("汽水榜单歌曲拉取失败") }
+        return tracks
+    }
+}

@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// 根视图：底部 tab 首页 / 发现 / 歌单 / 最近 / 我的（搜索在顶部搜索栏进，不占 tab）。
-/// 最近 = 播放历史（最近播放的歌曲）。状态栏在 ColderApp 根视图统一隐藏。
+/// 根视图：底部 tab 首页 / 发现 / 歌单 / 排行榜 / 我的（搜索在顶部搜索栏进，不占 tab）。
+/// 排行榜 = 各平台音乐排行榜（2026-12-12 用户定，替换原「最近」）。状态栏在 ColderApp 根视图统一隐藏。
 struct RootView: View {
     @EnvironmentObject private var state: ColderState
     @State private var tab = 0
@@ -33,8 +33,8 @@ struct RootView: View {
             PlaylistsView()
                 .tabItem { Label("歌单", systemImage: "music.note.list") }
                 .tag(2)
-            HistoryView()
-                .tabItem { Label("最近", systemImage: "clock.fill") }
+            ChartsView()
+                .tabItem { Label("排行榜", systemImage: "chart.bar.fill") }
                 .tag(3)
             MeView()
                 .tabItem { Label("我的", systemImage: "person.fill") }
