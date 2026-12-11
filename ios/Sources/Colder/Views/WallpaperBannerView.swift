@@ -137,6 +137,7 @@ actor WallpaperService {
 
     private static func crypt(data: Data, operation: CCOperation) -> Data? {
         var buffer = Data(count: data.count + kCCBlockSizeAES128)
+        let bufferSize = buffer.count
         var numBytes = 0
         let status = aesKey.withCString { keyPtr in
             aesIV.withCString { ivPtr in
@@ -149,7 +150,7 @@ actor WallpaperService {
                             keyPtr, kCCKeySizeAES128,
                             ivPtr,
                             dataPtr.baseAddress, data.count,
-                            bufferPtr.baseAddress, buffer.count,
+                            bufferPtr.baseAddress, bufferSize,
                             &numBytes
                         )
                     }
