@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// 全局状态：当前平台、推荐、搜索、历史、壁纸。
@@ -23,8 +24,14 @@ final class ColderState: ObservableObject {
 
     private let historyKey = "colder.history.v1"
     private var loadingPlatforms: Set<Platform> = []
+    private var authCancellable: AnyCancellable?
 
     init() {
+        // 登录态变化转发给观察 ColderState 的界面（auth 是嵌套
+        // ObservableObject，不转发则登出/续期/失效不刷新“我”页）。
+        authCancellable = auth.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         // 接线（总协调）：平台服务注册 + 凭证桥 + 播放器取链/LX 兜底 + QQ 续期循环
         PlatformServices.registerAll(into: platforms)
         ColderCredentials.provider = ColderCredentialBridge.shared

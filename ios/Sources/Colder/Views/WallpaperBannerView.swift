@@ -363,7 +363,6 @@ struct WallpaperBannerView: View {
 
     @ViewBuilder
     private func bannerPage(index: Int) -> some View {
-        let platform = platforms[index]
         let pageVideo = video(for: index)
         ZStack {
             // 底：封面图（有就显示）或渐变；视频只在当前页建播放器，
@@ -403,21 +402,7 @@ struct WallpaperBannerView: View {
                 .colderGlassCircle()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .bottomLeading) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(pageVideo?.title ?? platform.displayName)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 1)
-                    .lineLimit(1)
-                Text(platform.displayName)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 1)
-            }
-            .padding(.leading, 14)
-            .padding(.bottom, 12)
-        }
+        // 壁纸上不显示任何文字（标签/标题/平台名全删，用户定），只留画面和小圆点。
         .overlay(alignment: .bottomTrailing) {
             HStack(spacing: 5) {
                 ForEach(platforms.indices, id: \.self) { idx in

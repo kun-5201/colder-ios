@@ -65,6 +65,9 @@ protocol QRLoginFlow: AnyObject {
 /// 绝不写 UserDefaults、绝不写明文 cookies.json、绝不记日志。
 enum ColderKeychain {
     static let service = "colder-accounts"
+    /// 最近一次保存的 OSStatus（失败时带进错误文案，方便真机诊断
+    /// errSecMissingEntitlement -34018 等签名问题）。
+    private(set) static var lastSaveStatus: OSStatus = errSecSuccess
 
     /// 每个平台一条记录，account = 平台 rawValue，value = JSON 编码的凭证。
     /// 返回是否真写进去了：finishLogin 写失败必须报错，不能假装登录成功。
@@ -110,12 +113,15 @@ enum ColderKeychain {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
-        if status == errSecSuccess { return true }
+        if status == errSecSuccess { lastSaveStatus = status; return true }
         if status == errSecItemNotFound {
             var add = query
             add.merge(attrs) { _, new in new }
-            return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+            let addStatus = SecItemAdd(add as CFDictionary, nil)
+            lastSaveStatus = addStatus
+            return addStatus == errSecSuccess
         }
+        lastSaveStatus = status
         return false
     }
 

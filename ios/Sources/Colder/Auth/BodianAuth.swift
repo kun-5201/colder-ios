@@ -123,17 +123,29 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
                                  body: ["authType": 10, "qrCode": key],
                                  signed: true, method: "POST")
         let data = jsonDict(obj["data"])
-        let token = jsonStr(data, "token")
-        // 用户信息可能在 data.user 里，也可能直接在 data 本体
-        let user = jsonDict(data["user"])
-        let merged: [String: Any] = user.isEmpty ? data : user
-        let uid = jsonStr(merged, "id", "uid", "userId")
+        let token = jsonStr(data, "token").isEmpty
+            ? jsonStr(jsonDict(data["user"]), "token") : jsonStr(data, "token")
+        // uid/昵称/头像多处收集：data 本体、data.user、data.userInfo、
+        // data.login 里都可能有（只认一处会把 id 在 data、user 里没 id
+        // 的响应误判成缺 uid）。
+        let holders = [data, jsonDict(data["user"]), jsonDict(data["userInfo"]),
+                       jsonDict(data["login"]), obj]
+        func pick(_ keys: [String]) -> String {
+            for holder in holders {
+                let v = jsonStr(holder, keys[0], keys.count > 1 ? keys[1] : keys[0],
+                                keys.count > 2 ? keys[2] : keys[0],
+                                keys.count > 3 ? keys[3] : keys[0])
+                if !v.isEmpty { return v }
+            }
+            return ""
+        }
+        let uid = pick(["id", "uid", "userId", "user_id"])
         guard !token.isEmpty, !uid.isEmpty,
               uid.range(of: #"^[1-9]\d{0,19}$"#, options: .regularExpression) != nil else {
             throw AuthError.invalidResponse("波点登录返回缺 token/uid")
         }
-        let nickname = jsonStr(merged, "nickname", "nick_name", "name", "username")
-        let avatar = jsonStr(merged, "avatar", "avatar_url", "pic", "head_pic")
+        let nickname = pick(["nickname", "nick_name", "name", "username"])
+        let avatar = pick(["avatar", "avatar_url", "headImg", "avatarUrl"])
         return Credential(
             uid: uid,
             token: token,

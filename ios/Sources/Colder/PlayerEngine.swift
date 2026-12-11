@@ -81,6 +81,7 @@ final class PlayerEngine: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var endObserver: NSObjectProtocol?
     private var artworkData: Data?
+    private var artworkImage: UIImage?
     private var artworkTrackId: String?
 
     init() {
@@ -220,7 +221,7 @@ final class PlayerEngine: ObservableObject {
         loadTask?.cancel()
         currentTrack = track
         currentTime = 0
-        duration = track.duration > 0 ? track.duration : 0
+        duration = (track.duration.isFinite && track.duration > 0) ? min(track.duration, 86400) : 0
         lyrics = []
         currentLyricIndex = -1
         errorMessage = nil
@@ -228,21 +229,23 @@ final class PlayerEngine: ObservableObject {
         isFromLX = false
         isPlaying = false
         artworkData = nil
+        artworkImage = nil
         artworkTrackId = nil
         updateNowPlayingInfo()
 
         loadTask = Task { [weak self] in
             guard let self else { return }
-            // 歌词失败只留空，不挡播放。
-            var lines: [LyricLine] = []
+            // 歌词与取链并行：歌词慢/挂不能挡播放（酷狗歌词两段请求
+            // 最长 30 秒，串行等它等于点歌半分钟没声）。失败只留空。
             if let resolver = self.lyricsResolver {
-                lines = (try? await resolver(track)) ?? []
-            }
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard self.currentTrack?.id == track.id else { return }
-                self.lyrics = lines
-                self.updateLyricIndex()
+                Task { [weak self] in
+                    let lines = (try? await resolver(track)) ?? []
+                    await MainActor.run {
+                        guard let self, self.currentTrack?.id == track.id else { return }
+                        self.lyrics = lines
+                        self.updateLyricIndex()
+                    }
+                }
             }
 
             // 取链：本平台 → LX 兜底。
@@ -401,10 +404,11 @@ final class PlayerEngine: ObservableObject {
         guard let url = track.coverURL, artworkTrackId != track.id else { return }
         artworkTrackId = track.id
         guard let data = try? await URLSession.shared.data(from: url).0,
-              !data.isEmpty, UIImage(data: data) != nil else { return }
+              !data.isEmpty, let image = UIImage(data: data) else { return }
         await MainActor.run {
             guard self.currentTrack?.id == track.id else { return }
             self.artworkData = data
+            self.artworkImage = image
             self.updateNowPlayingInfo()
         }
     }
@@ -418,7 +422,9 @@ final class PlayerEngine: ObservableObject {
             info[MPMediaItemPropertyPlaybackDuration] = duration
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
             info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
-            if let data = artworkData, let image = UIImage(data: data) {
+            // 用缓存好的 UIImage：每 0.25 秒 tick 重新解码整张封面
+            // 是无谓的内存/CPU 压力（酷狗封面尤其大）。
+            if let image = artworkImage {
                 info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             }
         }

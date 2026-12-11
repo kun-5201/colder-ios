@@ -61,7 +61,7 @@ func cdNum(_ v: Any?) -> Int {
     if let n = v as? Int { return n }
     if let n = v as? NSNumber { return n.intValue }
     if let s = v as? String, let n = Int(s) { return n }
-    if let f = v as? Double { return Int(f) }
+    if let f = v as? Double, f.isFinite { return Int(min(max(f, -9e15), 9e15)) }
     return 0
 }
 
@@ -245,8 +245,19 @@ func yrcToLrc(_ yrc: String) -> String {
     return out.joined(separator: "\n")
 }
 
-/// zlib 解压（COMPRESSION_ZLIB；缓冲不够 ×4 再试）。
+/// zlib 解压（COMPRESSION_ZLIB 是裸 DEFLATE；缓冲不够 ×4 再试）。
+/// KRC 解出的是带 78 9c 头的 zlib 包装流：裸解失败时剥 2 字节头 +
+/// 4 字节 Adler 校验再试，否则酷狗歌词一直是空的。
 func colderZlibInflate(_ data: Data) -> Data? {
+    guard !data.isEmpty else { return nil }
+    if let out = colderRawInflate(data) { return out }
+    if data.count > 6, data[0] == 0x78 {
+        return colderRawInflate(data.dropFirst(2).dropLast(4))
+    }
+    return nil
+}
+
+private func colderRawInflate(_ data: Data) -> Data? {
     guard !data.isEmpty else { return nil }
     var size = max(data.count * 8, 65536)
     for _ in 0..<4 {

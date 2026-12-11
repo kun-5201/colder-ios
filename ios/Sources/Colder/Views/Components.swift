@@ -34,7 +34,7 @@ func platformColor(_ platform: Platform) -> Color {
 }
 
 func formatDuration(_ seconds: TimeInterval) -> String {
-    guard seconds > 0 else { return "" }
+    guard seconds.isFinite, seconds > 0, seconds < 86400 else { return "" }
     let total = Int(seconds)
     return String(format: "%d:%02d", total / 60, total % 60)
 }

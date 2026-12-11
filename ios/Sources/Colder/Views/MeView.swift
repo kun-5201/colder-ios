@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// “我”页：账号区（6 个平台各一行：平台名、昵称或“未登录”、会员标签），
+/// “我”页：账号区（5 个平台各一行：平台名、昵称或“未登录”、会员标签；
+/// 落雪自定义源不用登录，不进账号列表，只在下面“音源”区管理），
 /// 点一行弹出登录组的 LoginSheet；下面是“落雪自定义源”入口和“关于 colder”。
 /// 注意：LoginSheet（登录组提供，ios/Sources/Colder/Auth/LoginSheet.swift，
 /// struct LoginSheet: View { init(platform: Platform) }）和
@@ -10,15 +11,20 @@ struct MeView: View {
     @EnvironmentObject private var state: ColderState
     @State private var loginPlatform: Platform?
 
+    /// 账号登录只算五平台（落雪不用登录，不算进平台数）。
+    private var loginPlatforms: [Platform] {
+        Platform.allCases.filter { $0 != .lx }
+    }
+
     private var loggedInCount: Int {
-        state.auth.accounts.count
+        loginPlatforms.filter { state.auth.accounts[$0] != nil }.count
     }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(Platform.allCases) { platform in
+                    ForEach(loginPlatforms) { platform in
                         Button { loginPlatform = platform } label: {
                             accountRow(platform)
                         }
@@ -32,7 +38,7 @@ struct MeView: View {
                         }
                     }
                 } header: {
-                    Text("账号 · 已登录 \(loggedInCount) / \(Platform.allCases.count) 个平台")
+                    Text("账号 · 已登录 \(loggedInCount) / \(loginPlatforms.count) 个平台")
                 } footer: {
                     Text("点一行登录该平台账号；已登录的账号左滑可退出登录。")
                 }

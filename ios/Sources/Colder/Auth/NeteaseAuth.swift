@@ -18,13 +18,19 @@ import CommonCrypto
 final class NeteaseAuth: ObservableObject, QRLoginFlow {
     let platform: Platform = .netease
     var scanHint: String { "请用网易云音乐 App 扫码登录（单设备：截图二维码，到 App 扫一扫里选相册识别）" }
-    var pollInterval: TimeInterval { 1.2 }
+    var pollInterval: TimeInterval { 2 }
 
     private(set) var qrContent: String?
     private(set) var qrImageData: Data? = nil
 
     private var unikey: String?
     private var cookieJar: [String: String] = [:]
+    /// 易盾反作弊 token（X-antiCheatToken）：不带它扫码轮询会被上游
+    /// 风控回 8821「请切换其他登录方式或升级新版本再试」（Lizi 实测，
+    /// 取码/轮询两条都要带）。取不到时不带头继续，不阻塞流程。
+    private var antiCheatToken: String?
+    /// 连续 8821 次数：先刷新 token 重试几轮，不一回就判死。
+    private var consecutive8821 = 0
     private var csrf: String { cookieJar["__csrf"] ?? "" }
     private var cancelled = false
 
@@ -45,7 +51,12 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         // 重新登录先清罐：旧 MUSIC_U 留在罐里会让 803 误判、画像读到旧会话
         cookieJar = [:]
         unikey = nil
-        let (obj, _) = try await eapiRequest(path: "/login/qrcode/unikey", payload: ["type": 3])
+        consecutive8821 = 0
+        antiCheatToken = await Self.fetchAntiCheatToken()
+        let (obj, setCookies) = try await eapiRequest(path: "/login/qrcode/unikey", payload: ["type": 3], checkToken: true)
+        // 取码下发的 NMTID 等匿名 cookie 必须收进罐、轮询带上，
+        // 丢了它上游认不出匿名会话（旧写法直接丢弃）。
+        AuthHTTP.mergeSetCookies(setCookies, into: &cookieJar)
         guard let key = jsonStr(jsonDict(obj["data"]), "unikey").nilIfEmpty
                 ?? jsonStr(obj, "unikey").nilIfEmpty else {
             throw AuthError.invalidResponse("取二维码失败：上游未返回 unikey")
@@ -58,10 +69,21 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         guard let key = unikey else { throw AuthError.invalidResponse("二维码未生成") }
         let (obj, setCookies) = try await eapiRequest(
             path: "/login/qrcode/client/login",
-            payload: ["key": key, "type": 3]
+            payload: ["key": key, "type": 3],
+            checkToken: true
         )
         AuthHTTP.mergeSetCookies(setCookies, into: &cookieJar)
+        if jsonInt(obj, "code") != 8821 { consecutive8821 = 0 }
         switch jsonInt(obj, "code") {
+        case 8821:
+            // 风控拦截：刷新反作弊 token 后继续轮询几轮再判死，
+            // 不一回 8821 就报登录失败。
+            consecutive8821 += 1
+            if consecutive8821 <= 5 {
+                antiCheatToken = await Self.fetchAntiCheatToken()
+                return .waiting
+            }
+            return .failed("扫码状态异常（code 8821），请重新获取二维码")
         case 800: return .expired
         case 801: return .waiting
         case 802:
@@ -91,20 +113,30 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
     }
 
     func finishLogin(auth: AuthStore) async throws -> AuthStore.Account {
-        // 强制用本次扫码的 cookieJar 快照，绝不让 Keychain 旧凭证覆盖
-        let profile = try await fetchProfile(useCurrentJar: true)
-        let credential = Credential(
+        // 先落盘 MUSIC_U 再取画像：803 已授权，画像接口抖动不能让
+        // 整单失败、凭证丢失（Lizi 同口径）。画像失败用占位昵称，
+        // 下次启动恢复时再补。
+        var credential = Credential(
             cookies: cookieJar,
-            userId: profile.userId,
-            nickname: profile.nickname,
-            avatarURL: profile.avatarURL?.absoluteString ?? "",
-            vipLabel: profile.vipLabel,
+            userId: "",
+            nickname: "网易云用户",
+            avatarURL: "",
+            vipLabel: nil,
             lastTokenRefreshDay: "",
             savedAt: Date().timeIntervalSince1970
         )
         guard ColderKeychain.save(credential, for: .netease) else {
-            throw AuthError.invalidResponse("登录凭证保存失败，请重新扫码")
+            throw AuthError.invalidResponse("登录凭证保存失败（Keychain \(ColderKeychain.lastSaveStatus)），请重新扫码")
         }
+        // 强制用本次扫码的 cookieJar 快照，绝不让 Keychain 旧凭证覆盖
+        let profile = (try? await fetchProfile(useCurrentJar: true))
+            ?? Profile(userId: "", nickname: "网易云用户", avatarURL: nil, vipLabel: nil)
+        credential.userId = profile.userId
+        credential.nickname = profile.nickname
+        credential.avatarURL = profile.avatarURL?.absoluteString ?? ""
+        credential.vipLabel = profile.vipLabel
+        credential.cookies = cookieJar
+        ColderKeychain.save(credential, for: .netease)
         let account = AuthStore.Account(
             platform: .netease,
             nickname: profile.nickname,
@@ -231,7 +263,8 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
     // MARK: 内部请求
 
     private func eapiRequest(path: String, payload: [String: Any],
-                             cookies: [String: String]? = nil) async throws -> (obj: [String: Any], setCookies: [String]) {
+                             cookies: [String: String]? = nil,
+                             checkToken: Bool = false) async throws -> (obj: [String: Any], setCookies: [String]) {
         let apiPath = path.hasPrefix("/api") ? path : "/api" + path
         // 显式传 cookies 时（登出）csrf 也从那份罐里取，不读实例罐
         let effectiveCsrf = cookies?["__csrf"] ?? csrf
@@ -245,10 +278,18 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
             "Content-Type": "application/x-www-form-urlencoded",
             "Referer": "https://music.163.com",
             "Origin": "https://music.163.com",
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            // PC 客户端 UA（与 eapi header 的 os=pc/appver 一致；
+            // 用浏览器 UA 与客户端 header 对不上会被风控）。
+            "User-Agent": Self.desktopUA,
         ]
-        let jar = cookies ?? cookieJar
-        if !jar.isEmpty { headers["Cookie"] = AuthHTTP.cookieHeader(jar) }
+        // Cookie 头恒带：罐里的 + 设备指纹 cookie（_ntes_nuid 等匿名身份，
+        // 上游风控按它认匿名会话；首次生成后持久化，不随请求变化）。
+        var jar = Self.deviceCookies()
+        for (k, v) in (cookies ?? cookieJar) { jar[k] = v }
+        headers["Cookie"] = AuthHTTP.cookieHeader(jar)
+        if checkToken, let token = antiCheatToken, !token.isEmpty {
+            headers["X-antiCheatToken"] = token
+        }
         return try await AuthHTTP.json(url: url, method: "POST", headers: headers,
                                        body: AuthHTTP.formBody([("params", params)]))
     }
@@ -273,6 +314,64 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         if !cookieJar.isEmpty { headers["Cookie"] = AuthHTTP.cookieHeader(cookieJar) }
         return try await AuthHTTP.json(url: url, method: "POST", headers: headers,
                                        body: AuthHTTP.formBody([("params", enc.params), ("encSecKey", enc.encSecKey), ("csrf_token", csrf)]))
+    }
+
+    private static let desktopUA = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.1.17.204416"
+
+    /// 易盾反作弊 token v3：GET ac.dun.163yun.com/v3/b，解析 null([200,ts,"TOKEN"])。
+    /// 取不到返回 nil，调用方不带头继续。
+    private static func fetchAntiCheatToken() async -> String? {
+        guard let url = URL(string: "https://ac.dun.163yun.com/v3/b?pn=YD00000558929251") else { return nil }
+        do {
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.httpMethod = "GET"
+            let (data, _) = try await AuthHTTP.session.data(for: req)
+            let text = String(data: data, encoding: .utf8) ?? ""
+            if let range = text.range(of: #"null\(\[200,\d+,"([^"]+)"\]\)"#, options: .regularExpression) {
+                let m = String(text[range])
+                if let first = m.firstIndex(of: "\""), let last = m.lastIndex(of: "\""), first != last {
+                    return String(m[m.index(after: first)..<last])
+                }
+            }
+        } catch { /* 取不到就不带头 */ }
+        return nil
+    }
+
+    /// 设备指纹 cookie：首次生成存 UserDefaults（不是账号凭证），之后沿用。
+    private static func deviceCookies() -> [String: String] {
+        let key = "colder.netease.deviceCookies"
+        if let saved = UserDefaults.standard.dictionary(forKey: key) as? [String: String],
+           !saved.isEmpty {
+            return saved
+        }
+        let nuid = randomHex(32)
+        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        let info: [String: String] = [
+            "os": "pc",
+            "osver": "Microsoft-Windows-10-Professional-build-19045-64bit",
+            "appver": "3.1.17.204416",
+            "versioncode": "140",
+            "mobilename": "",
+            "resolution": "1920x1080",
+            "channel": "netease",
+            "deviceId": UUID().uuidString.uppercased(),
+            "_ntes_nuid": nuid,
+            "_ntes_nnid": "\(nuid),\(nowMs)",
+            "WNMCID": "\(randomLetters(6)).\(nowMs).01.0",
+            "WEVNSM": "1.0.0",
+            "__remember_me": "true",
+            "ntes_kaola_ad": "1",
+        ]
+        UserDefaults.standard.set(info, forKey: key)
+        return info
+    }
+
+    private static func randomHex(_ n: Int) -> String {
+        String((0..<n).map { _ in "0123456789abcdef".randomElement()! })
+    }
+
+    private static func randomLetters(_ n: Int) -> String {
+        String((0..<n).map { _ in "abcdefghijklmnopqrstuvwxyz".randomElement()! })
     }
 
     private static func dayString(_ date: Date) -> String {

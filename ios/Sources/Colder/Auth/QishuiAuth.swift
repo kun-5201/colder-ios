@@ -136,6 +136,13 @@ clearPending()
 return.failed("换凭证失败（\(error.localizedDescription)），请重新扫码")
 }
 default:
+// 假/失效 token 上游回新码无 status：带 error_code 非 0 判过期，
+// 不永远 waiting 转圈到判死上限。
+let errCode = jsonInt(obj, "error_code")
+if errCode != 0 || jsonInt(data, "error_code") != 0 {
+clearPending()
+return.expired
+}
 return.waiting
 }
 }
@@ -145,8 +152,12 @@ guard let cred = confirmedCredential else {
 throw AuthError.invalidResponse("扫码未完成")
 }
 var finalCred = cred
-// 画像：/me/info/ 必须拿到 userId 才算登录完成。失败重试一次，
-// 仍拿不到就报错，绝不存 userId 为空的半成品凭证。
+// 先落盘凭证再补画像：已换到的 ticket/accessCode 不能因画像接口
+// 抖动整单丢失、逼用户重扫（Lizi 同口径）。画像失败用占位昵称，
+// 下次启动/续期时再补。
+guard ColderKeychain.save(finalCred, for:.qishui) else {
+    throw AuthError.invalidResponse("登录凭证保存失败（Keychain \(ColderKeychain.lastSaveStatus)），请重新扫码")
+}
 var user: UserInfo?
 for attempt in 0..<2 {
     if let fetched = try? await getUser(credential: cred), !fetched.id.isEmpty {
@@ -155,15 +166,12 @@ for attempt in 0..<2 {
     }
     if attempt == 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
 }
-guard let user, !user.id.isEmpty else {
-    throw AuthError.invalidResponse("汽水画像获取失败，登录未完成，请重新扫码")
-}
-finalCred.userId = user.id
-finalCred.nickname = user.nickname
-finalCred.avatarURL = user.avatar
-finalCred.isVip = user.isVip
-guard ColderKeychain.save(finalCred, for:.qishui) else {
-    throw AuthError.invalidResponse("登录凭证保存失败，请重新扫码")
+if let user, !user.id.isEmpty {
+    finalCred.userId = user.id
+    finalCred.nickname = user.nickname
+    finalCred.avatarURL = user.avatar
+    finalCred.isVip = user.isVip
+    ColderKeychain.save(finalCred, for:.qishui)
 }
 let account = AuthStore.Account(
 platform:.qishui,

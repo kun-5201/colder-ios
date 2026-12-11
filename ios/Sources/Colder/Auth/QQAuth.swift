@@ -67,7 +67,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         if let xlogin = URL(string: "https://xui.ptlogin2.qq.com/cgi-bin/xlogin?appid=716027609&daid=383&style=33&login_text=%E7%99%BB%E5%BD%95&hide_title_bar=1&hide_border=1&target=self&s_url=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump&pt_3rd_aid=100497308&theme=2&verify_theme=") {
             var req = URLRequest(url: xlogin, timeoutInterval: 5)
             req.setValue(Self.ua, forHTTPHeaderField: "User-Agent")
-            if let (_, resp) = try? await AuthHTTP.session.data(for: req) {
+            if let (_, resp) = try? await Self.noRedirectSession().data(for: req) {
                 collectCookies(from: resp)
                 ptLoginSig = jar["pt_login_sig"]
             }
@@ -89,7 +89,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         var req = URLRequest(url: showURL, timeoutInterval: 8)
         req.setValue(Self.ua, forHTTPHeaderField: "User-Agent")
         req.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
-        let (data, resp) = try await AuthHTTP.session.data(for: req)
+        let (data, resp) = try await Self.noRedirectSession().data(for: req)
         collectCookies(from: resp)
         guard (resp as? HTTPURLResponse)?.statusCode == 200,
               let sig = jar["qrsig"], !sig.isEmpty else {
@@ -134,7 +134,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         req.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
         let (data, resp): (Data, URLResponse)
         do {
-            (data, resp) = try await AuthHTTP.session.data(for: req)
+            (data, resp) = try await Self.noRedirectSession().data(for: req)
         } catch {
             pollErrors += 1
             if pollErrors >= 8 { throw AuthError.network("QQ 轮询多次失败") }
@@ -262,7 +262,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
             authReq.setValue("https://graph.qq.com", forHTTPHeaderField: "Origin")
             authReq.setValue(AuthHTTP.cookieHeader(jar), forHTTPHeaderField: "Cookie")
             authReq.httpBody = AuthHTTP.formBody(fields.map { ($0.key, $0.value) })
-            let (authData, authResp) = try await AuthHTTP.session.data(for: authReq)
+            let (authData, authResp) = try await Self.noRedirectSession().data(for: authReq)
             collectCookies(from: authResp)
             if let code = Self.extractCode(from: authData, response: authResp), !code.isEmpty {
                 foundCode = code
@@ -289,7 +289,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         loginReq.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         loginReq.setValue(AuthHTTP.cookieHeader(jar), forHTTPHeaderField: "Cookie")
         loginReq.httpBody = loginBody
-        let (loginData, _) = try await AuthHTTP.session.data(for: loginReq)
+        let (loginData, _) = try await Self.noRedirectSession().data(for: loginReq)
         guard let root = try? JSONSerialization.jsonObject(with: loginData) as? [String: Any] else {
             throw AuthError.invalidResponse("QQ 凭证返回无法解析")
         }
@@ -366,10 +366,11 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         var avatarURL: URL?
         // 个人主页接口
         let gtk = Self.hash5381(cred.cookies["p_skey"] ?? cred.cookies["skey"] ?? "")
-        var comps = URLComponents(string: "https://c.y.qq.com/base/fcgi-bin/fcg_get_profile_homepage.fcg")!
+        var comps = URLComponents(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg")!
         comps.queryItems = [
             URLQueryItem(name: "g_tk", value: String(gtk)),
-            URLQueryItem(name: "uin", value: cred.musicid),
+            URLQueryItem(name: "cid", value: "205360838"),
+            URLQueryItem(name: "userid", value: cred.musicid),
             URLQueryItem(name: "format", value: "json"),
             URLQueryItem(name: "inCharset", value: "utf-8"),
             URLQueryItem(name: "outCharset", value: "utf-8"),

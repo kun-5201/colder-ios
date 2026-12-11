@@ -585,12 +585,14 @@ enum LXScriptRuntime {
 
         // lx.utils.crypto：md5/sha1/sha256（Native 实现）+ aesEncrypt
         //（utilsJS 里的纯 JS 实现，AES-CBC/ECB，PKCS7，返回字节 buffer）。
-        let md5Block: @convention(block) (String) -> String = { ColderCrypto.md5Hex($0) }
-        let sha1Block: @convention(block) (String) -> String = { s in
-            Insecure.SHA1.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
+        // 参数用 String?：脚本传 undefined/null 时 JSC 桥接到非可选
+        // String 会 trap 崩进程；nil 按空串算，脚本拿到结果自己判错。
+        let md5Block: @convention(block) (String?) -> String = { ColderCrypto.md5Hex($0 ?? "") }
+        let sha1Block: @convention(block) (String?) -> String = { s in
+            Insecure.SHA1.hash(data: Data((s ?? "").utf8)).map { String(format: "%02x", $0) }.joined()
         }
-        let sha256Block: @convention(block) (String) -> String = { s in
-            SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
+        let sha256Block: @convention(block) (String?) -> String = { s in
+            SHA256.hash(data: Data((s ?? "").utf8)).map { String(format: "%02x", $0) }.joined()
         }
         guard let cryptoObj = JSValue(newObjectIn: ctx),
               let md5Value = JSValue(object: md5Block, in: ctx),
@@ -1166,7 +1168,8 @@ final class LXScriptInstance {
                         // musicInfo 只给 songmid 是不够的：脚本按平台读不同字段，
                         // 缺哪个就直接抛错。按平台把这个 songId 别名到脚本要读的字段上；
                         // singer/albumName 上游没传进来，留空（脚本里都是 `|| ''`）。
-                        var musicInfo: [String: Any] = ["songmid": songId, "songId": songId, "source": source]
+                        var musicInfo: [String: Any] = ["songmid": songId, "songId": songId, "source": source,
+                                                        "name": songName, "singer": "", "albumName": ""]
                         switch source {
                         case "kw", "mg":
                             musicInfo["name"] = songName.isEmpty ? songId : songName
@@ -1175,6 +1178,11 @@ final class LXScriptInstance {
                         case "wy":
                             musicInfo["id"] = songId
                             musicInfo["songid"] = songId
+                        case "kg":
+                            // kg 脚本读 hash（小写）；不给它读到 undefined，
+                            // 再喂给原生 crypto 桥接是已知崩溃雷区——酷狗
+                            // 官方取链匿名全灭、必落 LX，这条是必经之路。
+                            musicInfo["hash"] = songId.lowercased()
                         default:
                             break
                         }

@@ -53,7 +53,11 @@ struct HomeView: View {
                         .foregroundStyle(Color(white: 0.35))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity)
                         .colderGlass(cornerRadius: 24)
+                        // 整条搜索框都是点击区域：点任意位置进搜索页，
+                        // 不只点图标/文字附近（Spacer 区域默认不吃点击）。
+                        .contentShape(RoundedRectangle(cornerRadius: 24))
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 20)
@@ -124,21 +128,6 @@ struct HomeView: View {
                         }
                     }
 
-                    // 切换平台（横幅之外也能切平台）
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("切换平台")
-                            .font(.system(size: 17, weight: .bold))
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                ForEach(Platform.allCases) { platform in
-                                    platformChip(platform)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 24)
-
                     // 最近播放（有历史时才出现，首页往下还有内容）
                     if !state.history.isEmpty {
                         VStack(alignment: .leading, spacing: 0) {
@@ -197,31 +186,6 @@ struct HomeView: View {
         .padding(.top, 12)
     }
 
-
-    /// 平台切换 chip（从 body 里抽出来：整段放 body 里编译器推断超时）。
-    private func platformChip(_ platform: Platform) -> some View {
-        Button { state.selectPlatform(platform) } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(platformColor(platform))
-                    .frame(width: 8, height: 8)
-                Text(platform.displayName)
-                    .font(.system(size: 14))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(
-                state.currentPlatform == platform
-                    ? Color.accentColor.opacity(0.12)
-                    : Color(.secondarySystemBackground)
-            )
-            .foregroundStyle(
-                state.currentPlatform == platform ? Color.accentColor : Color.primary
-            )
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
 
     /// 下滑加载更多：先亮出已加载的下一批；已亮完就再拉一批推荐去重追加。
     private func loadMore() async {

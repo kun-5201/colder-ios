@@ -296,7 +296,15 @@ final class KugouAPIService: PlatformService {
     /// 设备注册：POST userservice.kugou.com/risk/v2/r_register_dev；
     /// body 是 AES 加密的设备信息 JSON（base64），`p` 是 RSA PKCS1 加密的
     /// {aes key, uid, token}（小写 hex）；回包同样 AES 解密，data.dfid 存下。
+    /// register_dev 失败时间缓存：风控不给 dfid 时别每首歌都重跑
+    /// RSA+AES+一次网络（10 分钟内只试一次）。
+    private static var lastRegisterFailureAt: Date?
+
     private func registerDevice() async -> Bool {
+        if let last = Self.lastRegisterFailureAt,
+           Date().timeIntervalSince(last) < 600 {
+            return false
+        }
         let dev = device
         let info: JVal = .o([
             ("availableRamSize", .i(4983533568)), ("availableRomSize", .i(48114719)),
@@ -330,10 +338,14 @@ final class KugouAPIService: PlatformService {
                                         bodyRaw: Data(aes.base64.utf8))
             guard let plain = Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key),
                   Self.upstreamStatus(plain) == 1,
-                  let dfid = cdDict(plain, "data")["dfid"] as? String, !dfid.isEmpty else { return false }
+                  let dfid = cdDict(plain, "data")["dfid"] as? String, !dfid.isEmpty else {
+                Self.lastRegisterFailureAt = Date()
+                return false
+            }
             saveDfid(dfid)
             return true
         } catch {
+            Self.lastRegisterFailureAt = Date()
             return false
         }
     }
@@ -381,14 +393,14 @@ final class KugouAPIService: PlatformService {
         }
         guard !value.isEmpty else { return "" }
         let cover = value.trimmingCharacters(in: .whitespaces)
-            .replacingOccurrences(of: "{size}", with: "1024")
+            .replacingOccurrences(of: "{size}", with: "640")
         let lower = cover.lowercased()
         let isBareFile = (lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")
                           || lower.hasSuffix(".png") || lower.hasSuffix(".webp"))
             && cover.count >= 8 && cover.prefix(8).allSatisfy({ $0.isNumber })
             && !cover.contains("/")
         if isBareFile {
-            return "https://c1.kgimg.com/stdmusic/1024/\(cover.prefix(8))/\(cover)"
+            return "https://c1.kgimg.com/stdmusic/640/\(cover.prefix(8))/\(cover)"
         }
         if cover.hasPrefix("//") { return "https:" + cover }
         if cover.hasPrefix("http://") { return "https://" + cover.dropFirst("http://".count) }
@@ -447,6 +459,9 @@ final class KugouAPIService: PlatformService {
         var duration = cdFirstInt(raw, "Duration", "duration", "timelen", "timeLength", "timelength", "time_length")
         if duration == 0 { duration = cdFirstInt(audioInfo, "duration", "timelength", "duration_128") }
         if duration > 0 && duration < 10000 { duration *= 1000 }
+        // 异常时长（负数/天文数字）钳住：下游 Int(duration * 1000) 等
+        // 转换遇到 inf/超界会直接 trap 崩进程。
+        if duration < 0 || duration > 24 * 3600 * 1000 { duration = 0 }
         return Track(
             sid: finalHash, platform: .kugou,
             title: title.isEmpty ? "未知歌曲" : title,
@@ -654,28 +669,29 @@ final class KugouAPIService: PlatformService {
     func streamURL(for track: Track) async throws -> StreamInfo {
         let hash = track.sid.uppercased()
         guard !hash.isEmpty else { throw colderError("酷狗歌曲 hash 无效") }
+        var sawAuthRequired = false
         for tier in Self.qualityTiers(track.quality) {
             do {
                 let r = try await fetchSongURL(hash: hash, quality: tier)
-                if r.authRequired { throw colderError("酷狗登录已失效，请重新登录") }
+                if r.authRequired { sawAuthRequired = true; continue }
                 if let urlStr = r.url, let url = URL(string: urlStr) {
                     return StreamInfo(url: url, quality: Self.servedQualityLabel(r.servedQuality, requested: tier), fromLX: false)
                 }
                 // 20018（该档位不给地址）只降档，不映射成 VIP。
-            } catch let e as NSError where e.domain == "colder" {
-                throw e
             } catch {
                 continue
             }
         }
         // 兜底：legacy → 网页。实际档位未知，quality 回 ""（绝不谎报）。
+        // authRequired 不再首档直接抛：官方三条路走完才认需要登录，
+        // LX 兜底是最后手段而不是唯一手段。
         if let urlStr = await legacyPlayInfo(hash: hash), let url = URL(string: urlStr) {
             return StreamInfo(url: url, quality: "", fromLX: false)
         }
         if let urlStr = await webPlayURL(hash: hash), let url = URL(string: urlStr) {
             return StreamInfo(url: url, quality: "", fromLX: false)
         }
-        throw colderError("酷狗取链失败")
+        throw colderError(sawAuthRequired ? "酷狗登录已失效，请重新登录" : "酷狗取链失败")
     }
 
     // MARK: - 歌词
@@ -717,7 +733,7 @@ final class KugouAPIService: PlatformService {
         guard !hash.isEmpty else { return [] }
         do {
             let searchParams: [String: String] = [
-                "duration": String(Int(track.duration * 1000)),
+                "duration": String(Int(min(max(track.duration, 0), 86400) * 1000)),
                 "lrctxt": "1", "man": "no",
                 "hash": hash, "keyword": "\(track.artist) \(track.title)",
             ]
