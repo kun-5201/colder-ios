@@ -267,14 +267,14 @@ struct LoopingVideoView: UIViewRepresentable {
 // TabView 横向分页，一页一个平台（网易 / QQ / 酷狗 / 汽水 / 波点 / 落雪共 6 页）。
 // 手动滑一张就切换一个平台（调 state.selectPlatform），下面的推荐跟着换。
 // 点横幅本身就进播放器页（调 state.openPlayer()）。
-// 每首歌播完 state.wallpaperIndex +1，当前页的视频换成下一个。
+// 切歌时 state.wallpaperIndex +1（歌播完、或手动上一首/下一首），当前页的视频换成下一个。
 struct WallpaperBannerView: View {
     @EnvironmentObject private var state: ColderState
     @State private var pageIndex = 0
 
     private var platforms: [Platform] { Platform.allCases }
 
-    /// 当前页显示的视频：歌播完 wallpaperIndex 变化时切到下一个视频。
+    /// 当前页显示的视频：切歌时 wallpaperIndex 变化，切到下一个视频。
     private func video(for page: Int) -> WallpaperVideo? {
         guard !state.wallpapers.isEmpty else { return nil }
         return state.wallpapers[(page + state.wallpaperIndex) % state.wallpapers.count]

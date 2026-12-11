@@ -27,7 +27,8 @@ enum RepeatMode: String, CaseIterable {
 /// 3. 两路都取不到时停住并把原因写进 `errorMessage`（播放页红字显示，
 ///    点按可重试），不编假地址、不静默跳歌。
 ///
-/// 歌播完：先调 `onTrackEnded`（state 接上后换一张壁纸视频），再自动下一首；
+/// 切歌换壁纸：歌自然播完、或手动上一首/下一首切到另一首时，先调 `onTrackChanged`
+/// （state 接上后换一张壁纸视频），再自动下一首 / 切到目标歌；
 /// 到最后一首且循环关时停住，不循环、不崩。
 @MainActor
 final class PlayerEngine: ObservableObject {
@@ -48,8 +49,9 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var repeatMode: RepeatMode = .off
     @Published private(set) var isShuffled = false
 
-    /// 歌播完的回调（state 接上后换壁纸视频）。每首歌自然播完都调一次。
-    var onTrackEnded: (() -> Void)?
+    /// 切歌的回调（state 接上后换壁纸视频）：歌自然播完、或手动上一首/下一首切到
+    /// 另一首时各调一次；同一条换壁纸路径，不要另写一套。
+    var onTrackChanged: (() -> Void)?
 
     /// 取链解析器：总协调接线。默认未接线时 play 会报“播放服务未接线”。
     var streamResolver: ((Track) async throws -> StreamInfo)?
@@ -120,27 +122,31 @@ final class PlayerEngine: ObservableObject {
 
     func next() {
         guard !queue.isEmpty else { return }
+        var target: Int?
         if isShuffled, queue.count > 1 {
             var next = queueIndex
             while next == queueIndex { next = Int.random(in: 0..<queue.count) }
-            playAt(index: next)
-            return
-        }
-        if queueIndex + 1 < queue.count {
-            playAt(index: queueIndex + 1)
+            target = next
+        } else if queueIndex + 1 < queue.count {
+            target = queueIndex + 1
         } else if repeatMode == .all, queue.count > 1 {
-            playAt(index: 0)
+            target = 0
         }
-        // 顺序到底停住：最后一首且循环关时不切歌。
+        // 顺序到底停住：最后一首且循环关时不切歌，也不换壁纸。
+        guard let target else { return }
+        onTrackChanged?()
+        playAt(index: target)
     }
 
     func previous() {
         guard !queue.isEmpty else { return }
         if currentTime > 3 {
+            // 播了 3 秒以上按上一首是重播本首，不是切歌，不换壁纸。
             seek(to: 0)
             return
         }
         if queueIndex > 0 {
+            onTrackChanged?()
             playAt(index: queueIndex - 1)
         } else {
             seek(to: 0)
@@ -309,7 +315,7 @@ final class PlayerEngine: ObservableObject {
     /// 自然播完：先通知 state 换壁纸，再按循环模式决定下一首。
     private func handleTrackEnded() {
         guard currentTrack != nil else { return }
-        onTrackEnded?()
+        onTrackChanged?()
         if repeatMode == .one {
             seek(to: 0)
             player?.play()

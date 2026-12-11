@@ -2,7 +2,7 @@ import Foundation
 
 /// 全局状态：当前平台、推荐、搜索、历史、壁纸。
 /// 首页壁纸横幅是平台切换器：手动滑一张换一个平台，推荐跟着换；
-/// 歌播完一张，壁纸换一个新视频（player.onTrackEnded 接这里）。
+/// 歌播完一张、或手动上一首/下一首切歌，壁纸换一个新视频（player.onTrackChanged 接这里）。
 @MainActor
 final class ColderState: ObservableObject {
     @Published var currentPlatform: Platform = .netease
@@ -36,9 +36,9 @@ final class ColderState: ObservableObject {
            let saved = try? JSONDecoder().decode([Track].self, from: data) {
             history = saved
         }
-        player.onTrackEnded = { [weak self] in
+        player.onTrackChanged = { [weak self] in
             Task { @MainActor in
-                // 每首歌播完，壁纸换一个新视频
+                // 切歌换壁纸：歌播完、或手动上一首/下一首切歌，都走这里
                 self?.wallpaperIndex += 1
             }
         }
