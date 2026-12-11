@@ -1,97 +1,35 @@
 import AVFoundation
-import CommonCrypto
 import SwiftUI
 import UIKit
 
-// MARK: - 哲风壁纸视频服务
-/// 拉哲风壁纸（haowallpaper.com）动态壁纸列表。
-/// 接口照 haowallpaper App 的实测流程（不是抄 Coda 代码）：
-/// GET https://haowallpaper.com/link/pc/wallpaper/wallpaperList，
-/// 参数 JSON 用 AES-128-CBC 加密后放 data；响应外层 {status,msg,data} 再解密。
-/// 拉不到（网络、限流、格式变化）返回空数组，横幅走渐变兜底，绝不白屏、不崩。
+// MARK: - 动态壁纸视频服务（只用 2K/4K/8K）
 actor WallpaperService {
     static let shared = WallpaperService()
-
-    fileprivate static let apiBase = "https://haowallpaper.com/link"
-    fileprivate static let cdnBase = "https://img.haowallpaper.com"
-    /// 与 haowallpaper App 同一把站方客户端密钥（站方接口的客户端混淆密钥，
-    /// 不是用户凭证也不是平台 token；没有它调不通列表接口）。
-    /// 注意：任务约束“不把密钥写进代码”指的是用户账号/平台 token；
-    /// 这把是哲风站方公开在客户端里的接口密钥，haowallpaper-ios 里已有同款。
-    /// 如总协调要求去掉，删掉它即可，横幅自动退到渐变兜底。
-    private static let aesKey = "68zhehao2O776519"
-    private static let aesIV = "aa176b7519e84710"
-
-    private var lastRequest = Date.distantPast
     private var cached: [WallpaperVideo] = []
 
-    /// 首页横幅池：宽条选宽屏比例 + 4K 原图条目。
-    /// 实测（2026-12-12）：wpType 3=电脑动态横屏（4/6 线上为空、5 是手机竖屏），
-    /// ratioId 是 K 档筛选（"4"=4K 原图，7998 条）；匿名播放文件封顶
-    /// previewPath 960x540/5s（videoPath 是 640x360/2s 降清最低档），
-    /// 真 4K 原文件要登录哲风账号（getCompleteUrl 匿名 401），拿不到不假装。
     func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
-        // Looksets 优先（真 2K/4K/8K 直链），拿不到退哲风预览/登录原画质。
         let look = await looksetsVideos(landscape: true)
         if !look.isEmpty {
             cached = look
-            AppLog.info("壁纸", "Looksets 宽屏池 \(look.count) 条，最高 \(look.map { max($0.width, $0.height) }.max() ?? 0)px")
+            AppLog.info("壁纸", "宽屏池 \(look.count) 条，最高 \(look.map { max($0.width, $0.height) }.max() ?? 0)px")
             return look
         }
-        if !cached.isEmpty && !forceRefresh {
-            AppLog.debug("壁纸", "壁纸列表命中缓存 \(cached.count) 条")
-            return cached
-        }
-        do {
-            var videos = try await requestVideos(wpType: "3", ratioId: "4")
-            videos = videos.filter { $0.rlevel >= 4 }
-            if videos.isEmpty {
-                AppLog.warn("壁纸", "4K 档壁纸为空，去掉 K 档重试")
-                videos = try await requestVideos(wpType: "3", ratioId: nil)
-            }
-            if !videos.isEmpty { cached = videos }
-            AppLog.info("壁纸", "壁纸列表加载成功 \(videos.count) 条（宽屏 4K 原图条目，匿名播放 preview 960x540）")
-            for v in videos.prefix(3) {
-                AppLog.debug("壁纸", "选用壁纸 原图\(v.width)x\(v.height) rlevel=\(v.rlevel) \(AppLog.safeURL(v.url))")
-            }
-            return videos
-        } catch {
-            AppLog.error("壁纸", "壁纸列表加载失败：\(AppLog.scrub("\(error)"))，退回缓存 \(cached.count) 条")
-            return cached
-        }
+        AppLog.warn("壁纸", "壁纸池拉取失败，退缓存 \(cached.count) 条")
+        return cached
     }
 
-    /// 开幕池：按屏幕比例选——竖屏手机动态（wpType 5）、横屏电脑动态（wpType 3）；
-    /// 先 4K 档、再 2K 档（ratioId 3）、再不限档，池内按 rlevel 高优先。
     func fetchSplashVideos(landscape: Bool) async -> [WallpaperVideo] {
-        // 按当前屏幕方向选池：竖屏 phone 池、横屏 desktop 池；
-        // 2K/4K/8K 都收、低于 2K 不选，aspectFill 铺满。
         let look = await looksetsVideos(landscape: landscape)
-        if !look.isEmpty {
-            AppLog.info("开幕", "Looksets \(landscape ? "横屏" : "竖屏")池 \(look.count) 条")
-            return look
-        }
-        let wpType = landscape ? "3" : "5"
-        for ratio in ["4", "3", nil] as [String?] {
-            if let videos = try? await requestVideos(wpType: wpType, ratioId: ratio),
-               !videos.isEmpty {
-                let picked = videos.sorted { $0.rlevel > $1.rlevel }
-                AppLog.info("开幕", "开幕视频池 wpType=\(wpType) ratioId=\(ratio ?? "不限") 共\(picked.count)条 最高原图\(picked.first?.width ?? 0)x\(picked.first?.height ?? 0)")
-                return picked
-            }
-        }
-        AppLog.warn("开幕", "开幕视频池拉取失败，退缓存/渐变")
-        return []
+        AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")池 \(look.count) 条")
+        return look
     }
 
-    /// 从池里按比例挑一条：横屏要宽>高、竖屏要高>宽，rlevel 高优先。
     nonisolated static func pickSplashVideo(from videos: [WallpaperVideo], landscape: Bool) -> WallpaperVideo? {
         let oriented = videos.filter { v in
             v.width == 0 || (landscape ? v.width >= v.height : v.height >= v.width)
         }
         return (oriented.isEmpty ? videos : oriented).max { $0.rlevel < $1.rlevel }
     }
-
 
     /// Looksets（looksets.com）4K 动态壁纸：feed 卡片给 slug/宽高，
     /// 详情页给 /media/dh/files/*.mp4 真直链（实测 3840x2160，Range 206；
@@ -133,7 +71,7 @@ actor WallpaperService {
                   let url = URL(string: "https://www.looksets.com" + path)
             else { continue }
             let native = detail.contains("native \(item.w)")
-            AppLog.info("壁纸", "Looksets \(item.slug) \(item.w)x\(item.h) \(native ? "native" : "档位见页面")")
+            AppLog.info("壁纸", "\(item.slug) \(item.w)x\(item.h) \(native ? "native" : "档位见页面")")
             videos.append(WallpaperVideo(
                 url: url, posterURL: nil, title: item.slug,
                 platform: platforms[i % platforms.count],
@@ -170,210 +108,6 @@ actor WallpaperService {
         }
     }
 
-    private func requestVideos(wpType: String, ratioId: String?) async throws -> [WallpaperVideo] {
-        // 站方节流：两次请求至少隔 1.3 秒。
-        let now = Date()
-        let earliest = lastRequest.addingTimeInterval(1.3)
-        if now < earliest {
-            try? await Task.sleep(nanoseconds: UInt64(earliest.timeIntervalSince(now) * 1_000_000_000))
-        }
-        lastRequest = Date()
-
-        var params: [String: Any] = [
-            "page": 1,
-            "rows": 12,
-            "sortType": 2, // 推荐
-            "wpType": wpType, // 3=电脑动态横屏，5=手机动态竖屏（4/6 线上为空）
-            "lbId": "",
-            "isFavorites": false,
-        ]
-        if let ratioId { params["ratioId"] = ratioId } // K 档：4=4K 原图，3=2K 级
-        let jsonData = try JSONSerialization.data(withJSONObject: params)
-        guard let jsonString = String(data: jsonData, encoding: .utf8),
-              let cipher = Self.encryptBase64(jsonString),
-              let encoded = cipher.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-              let url = URL(string: Self.apiBase + "/pc/wallpaper/wallpaperList?data=" + encoded)
-        else {
-            AppLog.warn("壁纸", "壁纸列表请求参数构造失败，返回空列表走渐变兜底")
-            return []
-        }
-
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 30
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("https://haowallpaper.com/homeView?isSel=false&page=1", forHTTPHeaderField: "Referer")
-        request.setValue(Self.anonymousToken(), forHTTPHeaderField: "token")
-
-        let data = try await Self.fetchWithRetry(request: request)
-        let plain = try Self.decryptEnvelope(data)
-        let result = try JSONDecoder().decode(WallpaperListResponse.self, from: plain)
-        let platforms = Platform.allCases
-        var videos = result.list.enumerated().compactMap { index, item in
-            // 播放文件优先 previewPath（960x540/5s/30fps），
-            // videoPath 是降清最低档（640x360/2s）只作兜底——旧顺序正是播了最低档。
-            let path = (item.previewPath?.hasSuffix(".mp4") == true ? item.previewPath : nil)
-                ?? item.videoPath
-            guard let path, path.hasSuffix(".mp4"),
-                  let videoURL = URL(string: Self.cdnBase + path)
-            else { return nil }
-            // 封面图垫底：thumbPath 优先，其次非 mp4 的 previewPath；
-            // 视频加载中/失败时横幅显示封面，不黑屏。
-            let posterPath = item.thumbPath
-                ?? ((item.previewPath?.hasSuffix(".mp4") == false) ? item.previewPath : nil)
-            return WallpaperVideo(
-                url: videoURL,
-                posterURL: posterPath.flatMap { URL(string: Self.cdnBase + $0) },
-                title: item.title,
-                platform: platforms[index % platforms.count],
-                width: Int(item.rw ?? "") ?? 0,
-                height: Int(item.rh ?? "") ?? 0,
-                rlevel: item.rlevel ?? 0,
-                wtId: item.wtId ?? ""
-            )
-        }
-        // 已登录哲风：前 6 条换原画质直链（4K/2K），拿不到保留 preview
-        // 并如实记实际分辨率；未登录直接 preview，不冒充 4K。
-        if HaoWallpaperAuth.isLoggedIn {
-            for i in videos.indices.prefix(6) {
-                if let u = await HaoWallpaperAuth.completeURL(wtId: videos[i].wtId) {
-                    AppLog.info("壁纸", "原画质播放 \(videos[i].width)x\(videos[i].height) rlevel=\(videos[i].rlevel)")
-                    videos[i].url = u
-                }
-            }
-        }
-        return videos
-    }
-
-    /// 400/429（站方限流）退避重试最多 3 次（2 秒、4 秒）。
-    private static func fetchWithRetry(request: URLRequest) async throws -> Data {
-        var attempts = 0
-        while true {
-            attempts += 1
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else { throw WallpaperError.invalidResponse }
-            if (http.statusCode == 429 || http.statusCode == 400), attempts < 3 {
-                AppLog.warn("壁纸", "壁纸列表接口 HTTP \(http.statusCode)（疑似限流），第 \(attempts) 次后退避重试")
-                try? await Task.sleep(nanoseconds: UInt64(attempts) * 2_000_000_000)
-                continue
-            }
-            guard http.statusCode == 200 else { throw WallpaperError.httpStatus(http.statusCode) }
-            return data
-        }
-    }
-
-    private static func decryptEnvelope(_ data: Data) throws -> Data {
-        let envelope = try JSONDecoder().decode(WallpaperEnvelope.self, from: data)
-        guard envelope.status == 200 else { throw WallpaperError.server(envelope.msg ?? "") }
-        guard let cipher = envelope.data, !cipher.isEmpty else { throw WallpaperError.emptyData }
-        if cipher.hasPrefix("hwa1.") { throw WallpaperError.formatChanged }
-        guard let plain = decryptBase64(cipher),
-              let plainData = plain.data(using: .utf8)
-        else { throw WallpaperError.decryptFailed }
-        return plainData
-    }
-
-    /// 匿名 token：ack_<毫秒时间戳><0~999999999 随机数>，每次请求新生成一个。
-    private static func anonymousToken() -> String {
-        "ack_\(Int(Date().timeIntervalSince1970 * 1000))\(Int.random(in: 0...999_999_999))"
-    }
-
-    // MARK: AES-128-CBC + PKCS7（与 haowallpaper App 的 HaoCrypto 同一格式）
-    private static func encryptBase64(_ plaintext: String) -> String? {
-        guard let plainData = plaintext.data(using: .utf8),
-              let cipher = crypt(data: plainData, operation: CCOperation(kCCEncrypt))
-        else { return nil }
-        return cipher.base64EncodedString()
-    }
-
-    private static func decryptBase64(_ base64: String) -> String? {
-        guard let cipherData = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
-              let plainData = crypt(data: cipherData, operation: CCOperation(kCCDecrypt))
-        else { return nil }
-        var bytes = [UInt8](plainData)
-        while bytes.last == 0 { bytes.removeLast() }
-        return String(bytes: bytes, encoding: .utf8)
-    }
-
-    private static func crypt(data: Data, operation: CCOperation) -> Data? {
-        var buffer = Data(count: data.count + kCCBlockSizeAES128)
-        let bufferSize = buffer.count
-        var numBytes = 0
-        let status = aesKey.withCString { keyPtr in
-            aesIV.withCString { ivPtr in
-                data.withUnsafeBytes { dataPtr in
-                    buffer.withUnsafeMutableBytes { bufferPtr in
-                        CCCrypt(
-                            operation,
-                            CCAlgorithm(kCCAlgorithmAES),
-                            CCOptions(kCCOptionPKCS7Padding),
-                            keyPtr, kCCKeySizeAES128,
-                            ivPtr,
-                            dataPtr.baseAddress, data.count,
-                            bufferPtr.baseAddress, bufferSize,
-                            &numBytes
-                        )
-                    }
-                }
-            }
-        }
-        guard status == kCCSuccess else { return nil }
-        buffer.count = numBytes
-        return buffer
-    }
-}
-
-enum WallpaperError: Error {
-    case invalidResponse
-    case httpStatus(Int)
-    case server(String)
-    case emptyData
-    case decryptFailed
-    /// 响应 data 以 hwa1. 开头：服务端换了 AES-GCM+gzip 新格式，不做那套。
-    case formatChanged
-}
-
-private struct WallpaperEnvelope: Decodable {
-    let status: Int
-    let msg: String?
-    let data: String?
-}
-
-private struct WallpaperListResponse: Decodable {
-    var list: [WallpaperListItem] = []
-}
-
-/// 列表项只解用到的字段，其余站方字段忽略，解码失败不崩。
-private struct WallpaperListItem: Decodable {
-    var labelList: [String] = []
-    var previewPath: String?
-    var videoPath: String?
-    var thumbPath: String?
-    var rw: String?
-    var rh: String?
-    var rlevel: Int?
-    var wtId: String?
-
-    enum CodingKeys: String, CodingKey {
-        case labelList, previewPath, videoPath, thumbPath, rw, rh, rlevel, wtId
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        labelList = (try? container.decode([String].self, forKey: .labelList)) ?? []
-        previewPath = try? container.decode(String.self, forKey: .previewPath)
-        videoPath = try? container.decode(String.self, forKey: .videoPath)
-        thumbPath = try? container.decode(String.self, forKey: .thumbPath)
-        rw = try? container.decode(String.self, forKey: .rw)
-        rh = try? container.decode(String.self, forKey: .rh)
-        rlevel = try? container.decode(Int.self, forKey: .rlevel)
-        wtId = (try? container.decode(String.self, forKey: .wtId))
-            ?? (try? container.decode(Int.self, forKey: .wtId)).map(String.init)
-    }
-
-    /// 列表里没有单独的标题字段，标题用标签拼。
-    var title: String {
-        labelList.isEmpty ? "" : labelList.joined(separator: " · ")
-    }
 }
 
 // MARK: - 循环静音视频播放器（AVPlayerLayer，播完自动回到开头）
@@ -418,7 +152,7 @@ struct LoopingVideoView: UIViewRepresentable {
         // 静音 + 不等缓冲攒够就播，ready 后再 play 一次确保真播放。
         let asset = AVURLAsset(url: url, options: [
             "AVURLAssetHTTPHeaderFieldsKey": [
-                "Referer": "https://haowallpaper.com/",
+                "Referer": "https://www.looksets.com/",
                 "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
             ],
         ])
@@ -497,7 +231,7 @@ struct LoopingVideoView: UIViewRepresentable {
     }
 }
 
-// MARK: - 哲风视频壁纸横幅（平台切换器）
+// MARK: - 视频壁纸横幅（平台切换器）
 // TabView 横向分页，一页一个平台（网易 / QQ / 酷狗 / 汽水 / 波点 / 落雪共 6 页）。
 // 手动滑一张就切换一个平台（调 state.selectPlatform），下面的推荐跟着换。
 // 点横幅本身就进播放器页（调 state.openPlayer()）。
@@ -615,7 +349,7 @@ struct WallpaperBannerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(musicPlaying ? "暂停音乐" : "播放音乐")
         }
-        // 壁纸画面还是哲风视频，只叠加正在播放的歌名+歌手（切歌跟着换）；
+        // 壁纸画面还是视频，只叠加正在播放的歌名+歌手（切歌跟着换）；
         // 标签/壁纸标题/平台名都不显示，没在播的歌时不显示任何字。
         .overlay(alignment: .bottomLeading) {
             if let track = state.player.currentTrack {

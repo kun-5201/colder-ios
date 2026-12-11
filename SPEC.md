@@ -136,3 +136,4 @@
 - 哲风账号（2026-12-12 03:52-03:53）：旧 cookies 已过期且不内置进公开源码/IPA；“我的”加扫码登录（桌面 UA+自动点登录+userData 轮询）与粘贴导入 cookies（双重编码解析，只存 Keychain）；登录后 getCompleteUrl 换原画质 4K/2K，未登录 preview 如实标注。
 - Looksets 接入（2026-12-12 03:59-04:01）：looksets.com feed/desktop + phone 列表，详情页 /media/dh/files/*.mp4 真直链（实测 native 3840x2160、Range 206；preview 960x540 不用）；2K/4K/8K 都收、低于 2K 不选；开幕按屏幕方向选竖/横池、aspectFill 铺满、每次启动换一条，Looksets 与哲风互为兜底，日志记来源+分辨率。
 - 音质全档（2026-12-12 04:02）：7 档 标准128/高品质192/极高320/无损FLAC/高解析Hi-Res/臻品母带/全景声；网易 jymaster>jyeffect>hires>lossless>exhigh>higher>standard，QQ master>atmos>hires>flac>320>128，酷狗 high(蝰蛇)>flac>320>128，汽水/波点按接口实际档降档；实际档显示真实档名。
+- 横竖屏适配（2026-12-12 04:05-04:06，效果图为准）：卡片网格 adaptive 最小宽 110（竖屏 3 列、横屏约 6 列），首页/发现/歌单/搜索同改；迷你播放器+tab 栏固定底部。

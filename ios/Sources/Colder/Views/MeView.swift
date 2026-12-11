@@ -19,12 +19,6 @@ struct MeView: View {
     /// 默认音质（存 UserDefaults colder.audioQuality，默认高品质；
     /// 进页时和播放器里切过的档同步，见 onAppear）。
     @State private var audioQuality = AudioQuality.current
-    @State private var haoLoggedIn = HaoWallpaperAuth.isLoggedIn
-    @State private var haoName = HaoWallpaperAuth.userName ?? ""
-    @State private var showHaoLogin = false
-    @State private var showHaoPaste = false
-    @State private var haoPasteText = ""
-    @State private var haoPasteError = 
 
     /// 账号登录只算五平台（落雪不用登录，不算进平台数）。
     private var loginPlatforms: [Platform] {
@@ -72,32 +66,6 @@ struct MeView: View {
                     Text("网盘")
                 } footer: {
                     Text("网易/酷狗/QQ 登录后可看云盘里的歌并播放；官方取链失败时也会先到云盘里找这首歌。")
-                }
-
-                Section {
-                    HStack(spacing: 12) {
-                        Image(systemName: "photo.on.rectangle.angled").foregroundStyle(.purple)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("哲风壁纸账号")
-                            Text(haoLoggedIn ? "已登录 \(haoName) · 壁纸原画质 4K/2K" : "未登录 · 壁纸为预览画质")
-                                .font(.system(size: 12)).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if haoLoggedIn {
-                            Button("退出") {
-                                HaoWallpaperAuth.logout()
-                                haoLoggedIn = false; haoName = ""
-                            }.font(.system(size: 13))
-                        }
-                    }
-                    if !haoLoggedIn {
-                        Button("微信扫码登录") { showHaoLogin = true }
-                        Button("粘贴导入 cookies") { showHaoPaste = true }
-                    }
-                } header: {
-                    Text("壁纸")
-                } footer: {
-                    Text("登录后开幕/首页壁纸用原画质 4K/2K 播放。粘贴导入：把 userData cookie 或完整 Cookie 串粘进来，只存本机钥匙串，不上传。")
                 }
 
                 Section {
@@ -173,29 +141,7 @@ struct MeView: View {
             .sheet(item: $accountPlatform) { platform in
                 AccountInfoSheet(platform: platform)
             }
-            .sheet(isPresented: $showHaoLogin, onDismiss: {
-                haoLoggedIn = HaoWallpaperAuth.isLoggedIn
-                haoName = HaoWallpaperAuth.userName ?? ""
-            }) { HaoLoginView() }
-            .alert("粘贴导入 cookies", isPresented: $showHaoPaste) {
-                TextField("userData=… 或完整 Cookie 串", text: $haoPasteText)
-                Button("取消", role: .cancel) { haoPasteText = "" }
-                Button("导入") {
-                    if let parsed = HaoWallpaperAuth.parseUserData(haoPasteText) {
-                        HaoWallpaperAuth.save(token: parsed.token, userName: parsed.userName)
-                        haoLoggedIn = true; haoName = parsed.userName
-                        haoPasteError = ""
-                    } else {
-                        haoPasteError = "没解析出 token，请确认粘贴的是 userData cookie"
-                        AppLog.warn("哲风", "粘贴导入解析失败（内容不记日志）")
-                    }
-                    haoPasteText = ""
-                }
-            } message: {
-                Text(haoPasteError.isEmpty
-                     ? "只存本机钥匙串，不上传、不进日志。"
-                     : haoPasteError)
-            }
+
         }
         .onAppear {
             // 音质可能刚在播放器里切过，进页同步当前档。

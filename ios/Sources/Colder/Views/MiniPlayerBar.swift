@@ -22,7 +22,7 @@ struct MiniPlayerBar: View {
                 }
                 Spacer()
                 // 上一首 / 播放暂停 / 下一首（切歌走 engine 原有逻辑，
-                // 哲风壁纸跟着换）。
+                // 动态壁纸跟着换）。
                 Button { state.player.previous() } label: {
                     Image(systemName: "backward.fill")
                         .font(.system(size: 16))
@@ -78,11 +78,14 @@ struct MiniPlayerBar: View {
 /// 首页截图歌名和 tab 文字重叠）。无正在播的歌时不占地方。
 private struct MiniPlayerBarModifier: ViewModifier {
     @EnvironmentObject private var state: ColderState
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .bottom, spacing: 0) {
             if state.player.currentTrack != nil {
+                // 竖屏单独一条在 tab 栏上方；横屏收窄靠右，与 tab 栏同排视觉。
                 MiniPlayerBar()
+                    .padding(.leading, verticalSizeClass == .compact ? 320 : 0)
             }
         }
     }

@@ -3,7 +3,7 @@ import SwiftUI
 /// 首页（按确认图 mockup.png 1:1 做）：
 /// - 顶部品牌名 colder 大标题（44pt 粗体，左对齐），顶部不显示时间
 /// - 全宽搜索栏（深色圆角，placeholder“点击搜索歌曲”，无红色四宫格按钮），点一下进搜索页
-/// - 哲风视频壁纸横幅 190pt、圆角 20（平台切换器，见 WallpaperBannerView）
+/// - 动态壁纸横幅 190pt、圆角 20（平台切换器，见 WallpaperBannerView）
 /// - “推荐”栏目：推荐歌曲（不是专辑），每张显示歌曲封面、歌名、歌手；
 ///   首屏 9 张，每行 3 张、共 3 行，卡片之间留间距；下滑继续加载更多推荐歌曲
 ///   （分页：先亮出已加载的下一批，滑到底自动再拉一批去重追加）；
@@ -63,7 +63,7 @@ struct HomeView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 16)
 
-                    // 哲风视频壁纸横幅（平台切换器）
+                    // 动态壁纸横幅（平台切换器）
                     WallpaperBannerView()
                         .padding(.horizontal, 20)
                         .padding(.top, 16)
