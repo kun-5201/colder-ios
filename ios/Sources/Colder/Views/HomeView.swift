@@ -13,7 +13,15 @@ import SwiftUI
 /// - 无数据时显示文案占位，加载失败显示“加载失败，点一下重试”
 struct HomeView: View {
     @EnvironmentObject private var state: ColderState
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var showSearch = false
+
+    /// 概念图：竖屏卡片 3 个一排、横屏 6 个一排（固定列数，不用
+    /// adaptive——横屏实测只排了 5 个）。
+    private var columnCount: Int { verticalSizeClass == .compact ? 6 : 3 }
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
+    }
     /// 已亮出的推荐歌曲数：首屏 9 张（3 个一排，4 个太挤），下滑一批批加。
     @State private var visibleCount = 9
     @State private var isLoading = true
@@ -34,21 +42,27 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    // 品牌名（顶部不显示时间，直接从品牌名开始）
-                    // 照确认效果图：品牌名居中大字
-                    Text("colder")
-                        .font(.system(size: 56, weight: .bold, design: .serif))
-                        .frame(maxWidth: .infinity, alignment: .center)
+                    // 概念图：竖屏 colder 左对齐、搜索框在下全宽；
+                    // 横屏 colder 与搜索框同一排，搜索框占右大半。
+                    if verticalSizeClass == .compact {
+                        HStack(alignment: .center, spacing: 16) {
+                            Text("colder")
+                                .font(.system(size: 34, weight: .bold))
+                            searchBar
+                        }
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
+                    } else {
+                        Text("colder")
+                            .font(.system(size: 40, weight: .bold))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 8)
+                        searchBar
+                            .padding(.horizontal, 20)
+                            .padding(.top, 12)
+                    }
 
-                    // 全宽搜索栏（无红色四宫格按钮），点一下进搜索页
-                    Button { showSearch = true } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                            Text("搜索歌曲、歌手、歌单")
-                            Spacer()
-                        }
                         .font(.system(size: 15))
                         .foregroundStyle(Color(white: 0.35))
                         .padding(.horizontal, 16)
@@ -62,6 +76,7 @@ struct HomeView: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal, 20)
                     .padding(.top, 16)
+                    }
 
                     // 动态壁纸横幅（平台切换器）
                     WallpaperBannerView()
@@ -70,15 +85,9 @@ struct HomeView: View {
 
                     // “推荐”栏目头
                     HStack(alignment: .lastTextBaseline) {
-                        Text("推荐")
+                        Text("推荐歌曲")
                             .font(.system(size: 19, weight: .bold))
                         Spacer()
-                        Button { Task { await loadMore() } } label: {
-                            Text("查看更多 >")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(Color(red: 1.0, green: 0.18, blue: 0.37))
-                        }
-                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 20)
@@ -97,7 +106,7 @@ struct HomeView: View {
                         .buttonStyle(.plain)
                     } else {
                         LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 110), spacing: 14)],
+                            columns: columns,
                             spacing: 20
                         ) {
                             ForEach(visibleTracks) { track in
@@ -128,8 +137,10 @@ struct HomeView: View {
                         }
                     }
 
+                    // 底部留出迷你播放器+tab 栏高度，滑到底卡片/歌名
+                    // 不被压住（横屏同排浮动栏更高留白）。
                     Spacer()
-                        .frame(height: 24)
+                        .frame(height: verticalSizeClass == .compact ? 110 : 90)
                 }
             }
             .navigationBarHidden(true)
@@ -143,6 +154,25 @@ struct HomeView: View {
         }
     }
 
+    private var searchBar: some View {
+        Button { showSearch = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                Text("搜索歌曲、歌手、歌单")
+                Spacer()
+            }
+            .font(.system(size: 15))
+            .foregroundStyle(Color(white: 0.35))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(Color(.secondarySystemBackground),
+                        in: RoundedRectangle(cornerRadius: 24))
+            .contentShape(RoundedRectangle(cornerRadius: 24))
+        }
+        .buttonStyle(.plain)
+    }
+
     /// 加载中占位：先出文字，封面位置放灰色骨架，不空白闪烁。
     private var loadingPlaceholder: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -150,7 +180,7 @@ struct HomeView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 110), spacing: 14)],
+                columns: columns,
                 spacing: 20
             ) {
                 ForEach(0..<9, id: \.self) { _ in
@@ -169,7 +199,7 @@ struct HomeView: View {
     private func loadMore() async {
         guard !isLoading, !isLoadingMore, !tracks.isEmpty else { return }
         if visibleCount < tracks.count {
-            visibleCount = min(visibleCount + 9, tracks.count)
+            visibleCount = min(visibleCount + columnCount * 3, tracks.count)
             return
         }
         guard !loadExhausted else { return }
@@ -177,14 +207,14 @@ struct HomeView: View {
         let added = await state.loadMoreRecommendations(for: state.currentPlatform)
         isLoadingMore = false
         if added > 0 {
-            visibleCount = min(visibleCount + 9, tracks.count)
+            visibleCount = min(visibleCount + columnCount * 3, tracks.count)
         } else {
             loadExhausted = true
         }
     }
 
     private func reload() async {
-        visibleCount = 9
+        visibleCount = columnCount * 3
         loadExhausted = false
         isLoading = true
         loadFailed = false

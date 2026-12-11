@@ -57,9 +57,10 @@ struct MiniPlayerBar: View {
             // 底改实：iOS 26 glassEffect 太透，后面列表的歌名/歌手会透出来
             // 和播放器文字叠在一起。玻璃下垫一层足够不透明的系统背景色
             // （深色模式自动变黑底），圆角仍 14，布局/尺寸/按钮不动。
-            .background(Color(.systemBackground).opacity(0.95),
+            .background(Color(.systemBackground),
                         in: RoundedRectangle(cornerRadius: 14))
-            .colderGlass(cornerRadius: 14)
+            .overlay(RoundedRectangle(cornerRadius: 14)
+                .stroke(Color(.separator), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.12), radius: 8, x: 0, y: 2)
             // 整条都是点击区域：点任意空白/封面/歌名处进播放器页，
             // 不只点前面一小块（Spacer/玻璃背景默认不吃点击）。
