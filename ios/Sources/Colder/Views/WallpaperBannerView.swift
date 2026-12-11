@@ -368,7 +368,8 @@ struct WallpaperBannerView: View {
         .task {
             let videos = await WallpaperService.shared.fetchVideos()
             if !videos.isEmpty {
-                state.wallpapers = videos
+                var seen = Set<URL>()
+                state.wallpapers = videos.filter { seen.insert($0.url).inserted }.shuffled()
                 AppLog.info("壁纸", "横幅池就绪 条数=\(videos.count) 首选=\(videos.first.map { AppLog.safeURL($0.url) } ?? "无")")
             } else {
                 AppLog.warn("壁纸", "壁纸列表为空，横幅走封面/渐变兜底")
@@ -412,7 +413,7 @@ struct WallpaperBannerView: View {
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
-                .id(pageVideo.url)
+                .id("\(index)-\(state.wallpaperIndex)-\(pageVideo.url.absoluteString)")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

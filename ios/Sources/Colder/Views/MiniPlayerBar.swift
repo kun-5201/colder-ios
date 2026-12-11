@@ -4,6 +4,7 @@ import SwiftUI
 /// 封面小图 + 歌名 + 上一首/播放暂停/下一首，点条本身进播放器页
 /// （state.openPlayer()）；按钮点按不进播放器（Button 优先于条的手势）。
 struct MiniPlayerBar: View {
+    var compact: Bool = false
     @EnvironmentObject private var state: ColderState
 
     var body: some View {
@@ -68,8 +69,8 @@ struct MiniPlayerBar: View {
             // 各自独立点击，不被整条点击吞掉。
             .contentShape(RoundedRectangle(cornerRadius: 14))
             .onTapGesture { state.openPlayer() }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+            .padding(.horizontal, compact ? 0 : 16)
+            .padding(.bottom, compact ? 0 : 8)
         }
     }
 }
@@ -83,10 +84,9 @@ private struct MiniPlayerBarModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if state.player.currentTrack != nil {
-                // 竖屏单独一条在 tab 栏上方；横屏收窄靠右，与 tab 栏同排视觉。
+            if state.player.currentTrack != nil && verticalSizeClass != .compact {
+                // 竖屏单独一条在 tab 栏上方；横屏由 RootView 底部栏同排显示。
                 MiniPlayerBar()
-                    .padding(.leading, verticalSizeClass == .compact ? 320 : 0)
             }
         }
     }

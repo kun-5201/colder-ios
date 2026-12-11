@@ -6,6 +6,7 @@ import UIKit
 struct RootView: View {
     @EnvironmentObject private var state: ColderState
     @State private var tab = 0
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     init() {
         // tab 栏底改实：默认玻璃太透，后面列表文字透出来和 tab 文字
@@ -36,16 +37,37 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-            HStack(spacing: 0) {
-                tabButton(0, "首页", "house.fill")
-                tabButton(1, "发现", "safari.fill")
-                tabButton(2, "歌单", "music.note.list")
-                tabButton(3, "排行榜", "chart.bar.fill")
-                tabButton(4, "我的", "person.fill")
+            if verticalSizeClass == .compact {
+                // 横屏按概念图：迷你播放器收窄靠左，与 tab 栏同一排，
+                // tab 图标+文字横排；滚动区在上方完整显示不被压。
+                HStack(spacing: 12) {
+                    if state.player.currentTrack != nil {
+                        MiniPlayerBar(compact: true)
+                            .frame(width: 340)
+                    }
+                    HStack(spacing: 0) {
+                        tabButton(0, "首页", "house.fill", horizontal: true)
+                        tabButton(1, "发现", "safari.fill", horizontal: true)
+                        tabButton(2, "歌单", "music.note.list", horizontal: true)
+                        tabButton(3, "排行榜", "chart.bar.fill", horizontal: true)
+                        tabButton(4, "我的", "person.fill", horizontal: true)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(.systemBackground))
+            } else {
+                HStack(spacing: 0) {
+                    tabButton(0, "首页", "house.fill")
+                    tabButton(1, "发现", "safari.fill")
+                    tabButton(2, "歌单", "music.note.list")
+                    tabButton(3, "排行榜", "chart.bar.fill")
+                    tabButton(4, "我的", "person.fill")
+                }
+                .padding(.top, 6)
+                .padding(.bottom, 2)
+                .background(Color(.systemBackground))
             }
-            .padding(.top, 6)
-            .padding(.bottom, 2)
-            .background(Color(.systemBackground))
         }
         .background(Color(.systemBackground))
         .overlay {
@@ -62,11 +84,20 @@ struct RootView: View {
         }
     }
 
-    private func tabButton(_ index: Int, _ title: String, _ icon: String) -> some View {
+    private func tabButton(_ index: Int, _ title: String, _ icon: String, horizontal: Bool = false) -> some View {
         Button { tab = index } label: {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.system(size: 20))
-                Text(title).font(.system(size: 11))
+            Group {
+                if horizontal {
+                    HStack(spacing: 4) {
+                        Image(systemName: icon).font(.system(size: 16))
+                        Text(title).font(.system(size: 13))
+                    }
+                } else {
+                    VStack(spacing: 2) {
+                        Image(systemName: icon).font(.system(size: 20))
+                        Text(title).font(.system(size: 11))
+                    }
+                }
             }
             .foregroundStyle(tab == index ? Color.accentColor : Color.secondary)
             .frame(maxWidth: .infinity)
