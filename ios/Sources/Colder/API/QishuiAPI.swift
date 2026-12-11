@@ -421,4 +421,114 @@ final class QishuiAPIService: PlatformService {
             return []
         }
     }
+
+    // MARK: 歌单（端点见 Lizi Qishui.swift userPlaylists/playlistPage，
+    // 只学流程）
+
+    /// 推荐歌单：Lizi 汽水只有按关键词搜歌单（/search/ search_type
+    /// playlist），没有推荐歌单端点；不拿热门词搜索冒充推荐，直接回空。
+    func recommendedPlaylists() async throws -> [Playlist] {
+        []
+    }
+
+    /// 汽水歌单行归一化：base_info 的 id/name/track_count/creator_name，
+    /// display_info 的 cover_url/cover 走 qsPickCover 拼图；
+    /// ownerId 读 base_info 的 owner/creator 字段（详情要 owner_id，
+    /// 读不到留空，详情接口对自建/喜欢歌单可空）。
+    private func qishuiPlaylist(_ raw: [String: Any]) -> Playlist? {
+        let playlist = cdDict(raw, "playlist").isEmpty ? raw : cdDict(raw, "playlist")
+        let base = cdDict(playlist, "base_info")
+        let id = cdStrOrNum(base, "id")
+        guard !id.isEmpty else { return nil }
+        let display = cdDict(playlist, "display_info")
+        let coverRaw = cdDict(display, "cover_url").isEmpty
+            ? cdDict(display, "cover") : cdDict(display, "cover_url")
+        let cover = Self.qsPickCover(coverRaw)
+        let name = cdStr(base, "name")
+        return Playlist(
+            sid: id, platform: .qishui,
+            name: name.isEmpty ? "未命名歌单" : name,
+            coverURL: cover.hasPrefix("https://") ? URL(string: cover) : nil,
+            trackCount: cdInt(base, "track_count"),
+            creator: cdStr(base, "creator_name"),
+            ownerId: cdFirstStr(base, "owner_id", "creator_id", "user_id")
+        )
+    }
+
+    /// 我的歌单：platform /me/playlist/（自建）+ /me/collection/mixed/
+    /// （收藏，item_types ["playlist"]），count 100 + cursor 翻页
+    /// （has_more/next_cursor），两路各自兜底、按 id 去重。
+    /// 未登录回空。
+    func myPlaylists() async throws -> [Playlist] {
+        guard isLoggedIn else { return [] }
+        var playlists: [Playlist] = []
+        var seen = Set<String>()
+        for path in ["/me/playlist/", "/me/collection/mixed/"] {
+            var cursor = ""
+            for _ in 0..<20 {
+                do {
+                    let data = try await platform(path: path, body: [
+                        "count": 100, "cursor": cursor, "item_types": ["playlist"],
+                    ])
+                    var rows = cdArr(data, "playlists")
+                    if rows.isEmpty { rows = cdArr(data, "playlist_list") }
+                    if rows.isEmpty { rows = cdArr(data, "mixed_collections") }
+                    for row in rows {
+                        if let p = qishuiPlaylist(row), !seen.contains(p.sid) {
+                            seen.insert(p.sid)
+                            playlists.append(p)
+                        }
+                    }
+                    let hasMore = (data["has_more"] as? NSNumber)?.boolValue == true
+                    let next = cdStr(data, "next_cursor")
+                    guard hasMore, !next.isEmpty, next != cursor, !rows.isEmpty else { break }
+                    cursor = next
+                } catch {
+                    break
+                }
+            }
+        }
+        return playlists
+    }
+
+    /// 歌单歌曲：platform /playlist/detail/，body {playlist_id, owner_id,
+    /// count 100, cursor 从 "0" 起, type null}，media_entities 逐页
+    /// （has_more/next_cursor，最多 20 页）；歌曲行走 qishuiTrack。
+    /// 「我喜欢」歌单 type 为 1：null 型取不到时再按 type 1 试一次。
+    func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
+        guard !playlist.sid.isEmpty else { return [] }
+        let tracks = await qishuiPlaylistTracks(playlist, type: nil)
+        if !tracks.isEmpty { return tracks }
+        return await qishuiPlaylistTracks(playlist, type: 1)
+    }
+
+    private func qishuiPlaylistTracks(_ playlist: Playlist, type: Int?) async -> [Track] {
+        var tracks: [Track] = []
+        var seen = Set<String>()
+        var cursor = "0"
+        for _ in 0..<20 {
+            do {
+                let data = try await platform(path: "/playlist/detail/", body: [
+                    "playlist_id": playlist.sid, "owner_id": playlist.ownerId,
+                    "count": 100, "cursor": cursor,
+                    "type": type.map { $0 as Any } ?? NSNull(),
+                ])
+                var rows = cdArr(data, "media_entities")
+                if rows.isEmpty { rows = cdArr(data, "media_list") }
+                for row in rows {
+                    if let track = qishuiTrack(row), !seen.contains(track.id) {
+                        seen.insert(track.id)
+                        tracks.append(track)
+                    }
+                }
+                let hasMore = (data["has_more"] as? NSNumber)?.boolValue == true
+                let next = cdStr(data, "next_cursor")
+                guard hasMore, !next.isEmpty, next != cursor, !rows.isEmpty else { break }
+                cursor = next
+            } catch {
+                break
+            }
+        }
+        return tracks
+    }
 }

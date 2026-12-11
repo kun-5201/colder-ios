@@ -415,4 +415,102 @@ final class NeteaseAPIService: PlatformService {
             return []
         }
     }
+
+    // MARK: 歌单（端点见 Lizi specs/netease.md §6.5/§6.6/§6.9，只学流程）
+
+    /// 封面 http 升 https（与 toTrack 同款处理）。
+    private func playlistCoverURL(_ raw: String) -> URL? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("//") { s = "https:" + s }
+        if s.hasPrefix("http://") { s = "https://" + s.dropFirst("http://".count) }
+        guard !s.isEmpty else { return nil }
+        return URL(string: s)
+    }
+
+    /// 网易歌单行归一化：id / name / coverImgUrl（或 picUrl）/ trackCount /
+    /// creator.nickname。没有 id 的行跳过，不编假歌单。
+    private func neteasePlaylist(_ p: [String: Any]) -> Playlist? {
+        let id = cdInt(p, "id")
+        guard id > 0 else { return nil }
+        let name = cdStr(p, "name")
+        return Playlist(
+            sid: String(id), platform: .netease,
+            name: name.isEmpty ? "未命名歌单" : name,
+            coverURL: playlistCoverURL(cdFirstStr(p, "coverImgUrl", "picUrl", "pic")),
+            trackCount: cdInt(p, "trackCount"),
+            creator: cdStr(cdDict(p, "creator"), "nickname")
+        )
+    }
+
+    /// 推荐歌单：weapi /personalized/playlist（匿名可用，规格 §6.9）；
+    /// 回包歌单在 playlists / result / recommend 任一键下。
+    func recommendedPlaylists() async throws -> [Playlist] {
+        do {
+            let data = try await weapiRequest("/personalized/playlist",
+                                              ["cat": "全部", "order": "hot", "limit": 30,
+                                               "offset": 0, "total": true])
+            var rows = cdArr(data, "playlists")
+            if rows.isEmpty { rows = cdArr(data, "result") }
+            if rows.isEmpty { rows = cdArr(data, "recommend") }
+            return rows.compactMap { neteasePlaylist($0) }
+        } catch {
+            return []
+        }
+    }
+
+    /// 我的歌单：先 weapi /w/nuser/account/get（规格 §5.6 的 login/status
+    /// 路径；/user/account 为同一账号信息的另一写法，作兜底）拿
+    /// profile.userId，再 weapi /user/playlist（规格 §6.6）。
+    /// 未登录（无 MUSIC_U）直接回空，不发请求。
+    func myPlaylists() async throws -> [Playlist] {
+        guard !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty else { return [] }
+        do {
+            var userId = 0
+            for path in ["/w/nuser/account/get", "/user/account"] {
+                if let data = try? await weapiRequest(path, [:]) {
+                    userId = cdInt(cdDict(data, "profile"), "userId")
+                    if userId > 0 { break }
+                }
+            }
+            guard userId > 0 else { return [] }
+            let data = try await weapiRequest("/user/playlist",
+                                              ["uid": userId, "limit": 1000, "offset": 0,
+                                               "includeVideo": true])
+            return cdArr(data, "playlist").compactMap { neteasePlaylist($0) }
+        } catch {
+            return []
+        }
+    }
+
+    /// 歌单歌曲：weapi /v6/playlist/detail（规格 §6.5，参数 id/n/s，
+    /// 不认 limit/offset）。playlist.tracks 只给前几首试听，完整曲目在
+    /// trackIds 里：trackIds 比 tracks 多时按每批 500 个 id 调
+    /// weapi /v3/song/detail 补全（c 为 [{id}] 的 JSON 串）。
+    func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
+        guard let id = Int(playlist.sid), id > 0 else { return [] }
+        do {
+            let data = try await weapiRequest("/v6/playlist/detail",
+                                              ["id": id, "n": 1000, "s": 8])
+            let detail = cdDict(data, "playlist")
+            let trackIds = cdArr(detail, "trackIds").map { cdInt($0, "id") }.filter { $0 > 0 }
+            let inline = cdArr(detail, "tracks")
+            var rows = inline
+            if trackIds.count > inline.count {
+                var fetched: [[String: Any]] = []
+                var start = 0
+                while start < trackIds.count {
+                    let batch = Array(trackIds[start..<min(start + 500, trackIds.count)])
+                    let cJSON = "[" + batch.map { "{\"id\":\($0)}" }.joined(separator: ",") + "]"
+                    if let songData = try? await weapiRequest("/v3/song/detail", ["c": cJSON]) {
+                        fetched.append(contentsOf: cdArr(songData, "songs"))
+                    }
+                    start += batch.count
+                }
+                if fetched.count > inline.count { rows = fetched }
+            }
+            return rows.compactMap { toTrack($0) }
+        } catch {
+            return []
+        }
+    }
 }

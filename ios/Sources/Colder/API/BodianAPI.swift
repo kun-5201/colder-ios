@@ -309,4 +309,114 @@ final class BodianAPIService: PlatformService {
             return []
         }
     }
+
+    // MARK: 歌单（端点见 Lizi Bodian.swift recommendationsOp/
+    // userPlaylistsOp/playlistTracksOp，只学流程）
+
+    /// 波点歌单行归一化：id/playlistId/fid、name/title/playlistName、
+    /// pic/cover/img/coverUrl（http 升 https）、
+    /// musicCount/songCount/total/count/songNum、
+    /// creatorName/nickname/userName。没有 id 的行跳过。
+    private func bodianPlaylist(_ it: [String: Any]) -> Playlist? {
+        var sid = cdStrOrNum(it, "id")
+        if sid.isEmpty { sid = cdStrOrNum(it, "playlistId") }
+        if sid.isEmpty { sid = cdStrOrNum(it, "fid") }
+        guard !sid.isEmpty else { return nil }
+        var cover = cdFirstStr(it, "pic", "cover", "img", "coverUrl")
+        if cover.hasPrefix("//") { cover = "https:" + cover }
+        if cover.hasPrefix("http://") { cover = "https://" + cover.dropFirst("http://".count) }
+        let name = cdFirstStr(it, "name", "title", "playlistName")
+        var trackCount = cdInt(it, "musicCount")
+        if trackCount == 0 { trackCount = cdInt(it, "songCount") }
+        if trackCount == 0 { trackCount = cdInt(it, "total") }
+        if trackCount == 0 { trackCount = cdInt(it, "count") }
+        if trackCount == 0 { trackCount = cdInt(it, "songNum") }
+        return Playlist(
+            sid: sid, platform: .bodian,
+            name: name.isEmpty ? "未命名歌单" : name,
+            coverURL: cover.isEmpty ? nil : URL(string: cover),
+            trackCount: trackCount,
+            creator: cdFirstStr(it, "creatorName", "nickname", "userName")
+        )
+    }
+
+    /// 推荐歌单：dataOf /api/service/finds/playlist；回包 data.lists 是
+    /// 分组数组，每组 playLists/list 里是歌单行，展平去重。
+    func recommendedPlaylists() async throws -> [Playlist] {
+        do {
+            let data = try await dataOf(path: "/api/service/finds/playlist")
+            var playlists: [Playlist] = []
+            var seen = Set<String>()
+            for group in cdArr(data, "lists") {
+                for key in ["playLists", "list"] {
+                    for row in cdArr(group, key) {
+                        if let p = bodianPlaylist(row), !seen.contains(p.sid) {
+                            seen.insert(p.sid)
+                            playlists.append(p)
+                        }
+                    }
+                }
+            }
+            return playlists
+        } catch {
+            return []
+        }
+    }
+
+    /// 我的歌单：dataOf /api/service/playlist/userCreate（自建，
+    /// data.playLists）+ /api/service/playlist/fond（「我喜欢」，
+    /// data 本身就是一张歌单），params 带 userId/fromUid（会话 uid）；
+    /// 两路各自兜底、按 id 去重。未登录回空。
+    func myPlaylists() async throws -> [Playlist] {
+        guard let sess = session else { return [] }
+        let params: [(String, String)] = [("userId", sess.uid), ("fromUid", sess.uid)]
+        var playlists: [Playlist] = []
+        var seen = Set<String>()
+        func add(_ p: Playlist?) {
+            guard let p, !seen.contains(p.sid) else { return }
+            seen.insert(p.sid)
+            playlists.append(p)
+        }
+        do {
+            let owned = try await dataOf(path: "/api/service/playlist/userCreate", params: params)
+            for row in cdArr(owned, "playLists") { add(bodianPlaylist(row)) }
+        } catch { /* 自建取不到不拖垮喜欢表 */ }
+        do {
+            let fond = try await dataOf(path: "/api/service/playlist/fond", params: params)
+            if var liked = bodianPlaylist(fond) {
+                if liked.name == "未命名歌单" { liked.name = "我喜欢的音乐" }
+                add(liked)
+            }
+        } catch { /* 喜欢表取不到不拖垮自建 */ }
+        return playlists
+    }
+
+    /// 歌单歌曲：dataOf /api/service/playlist/{id}/musicList，
+    /// params pn（1 起）/rn 100 分页（最多 20 页），data.list 歌曲行
+    /// 走 bodianTrack。id 只放行字母数字与 -_，防路径注入。
+    func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
+        let sid = playlist.sid
+        guard !sid.isEmpty,
+              sid.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return [] }
+        var tracks: [Track] = []
+        var seen = Set<String>()
+        for pn in 1...20 {
+            do {
+                let data = try await dataOf(path: "/api/service/playlist/\(sid)/musicList",
+                                            params: [("pn", String(pn)), ("rn", "100")])
+                let rows = cdArr(data, "list")
+                if rows.isEmpty { break }
+                for row in rows {
+                    if let track = bodianTrack(row), !seen.contains(track.id) {
+                        seen.insert(track.id)
+                        tracks.append(track)
+                    }
+                }
+                if rows.count < 100 { break }
+            } catch {
+                break
+            }
+        }
+        return tracks
+    }
 }

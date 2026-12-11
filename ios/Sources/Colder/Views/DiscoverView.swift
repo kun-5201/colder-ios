@@ -1,0 +1,196 @@
+import SwiftUI
+
+/// 发现页：顶部标题“发现”+ 平台 chips（5 平台，不含落雪自定义源）；
+/// 内容是该平台推荐歌曲（state.recommendations，进页/切平台时
+/// loadRecommendations）：先 8 张卡片网格（每行 4 张，TrackCardView），
+/// 其余歌曲列表混排（TrackRowView）；点歌 state.play(track, queue: 全部推荐)。
+/// 加载中/空/失败重试状态齐全；文字先显示、封面后渲染（组件已保证）；
+/// 界面里不写构建日期、版本号。
+struct DiscoverView: View {
+    @EnvironmentObject private var state: ColderState
+    /// 本页选中的平台（默认跟随首页当前平台，落雪时回落网易云）。
+    @State private var platform: Platform = .netease
+    @State private var didSyncPlatform = false
+    @State private var isLoading = true
+    @State private var loadFailed = false
+
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian]
+
+    private var tracks: [Track] {
+        state.recommendations[platform] ?? []
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("发现")
+                        .font(.system(size: 34, weight: .bold))
+                        .padding(.horizontal, 20)
+                        .padding(.top, 8)
+
+                    // 平台 chips（样式照首页 platformChip）
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(platforms) { p in
+                                platformChip(p)
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                    }
+                    .padding(.top, 16)
+
+                    HStack(alignment: .lastTextBaseline) {
+                        Text("新歌推荐")
+                            .font(.system(size: 19, weight: .bold))
+                        Spacer()
+                        Text(platform.displayName)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+
+                    if isLoading && tracks.isEmpty {
+                        loadingPlaceholder
+                    } else if tracks.isEmpty {
+                        emptyState
+                    } else {
+                        // 卡片网格：前 8 张，每行 4 张
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
+                            spacing: 16
+                        ) {
+                            ForEach(Array(tracks.prefix(8))) { track in
+                                Button { state.play(track, queue: tracks) } label: {
+                                    TrackCardView(track: track)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 12)
+
+                        // 列表区：其余推荐歌曲
+                        if tracks.count > 8 {
+                            Text("全部推荐")
+                                .font(.system(size: 17, weight: .bold))
+                                .padding(.horizontal, 20)
+                                .padding(.top, 24)
+                            VStack(spacing: 0) {
+                                ForEach(Array(tracks.dropFirst(8))) { track in
+                                    Button { state.play(track, queue: tracks) } label: {
+                                        TrackRowView(track: track)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 8)
+                                    Divider().padding(.leading, 80)
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                    }
+
+                    Spacer()
+                        .frame(height: 96)
+                }
+            }
+            .refreshable {
+                await reload()
+            }
+            .navigationBarHidden(true)
+        }
+        .withMiniPlayerBar()
+        .onAppear {
+            if !didSyncPlatform {
+                didSyncPlatform = true
+                if state.currentPlatform != .lx {
+                    platform = state.currentPlatform
+                }
+            }
+        }
+        .task(id: platform) {
+            await reload()
+        }
+    }
+
+    /// 平台切换 chip（照首页 platformChip：圆点 + 平台名，选中态 accent）。
+    private func platformChip(_ p: Platform) -> some View {
+        Button { platform = p } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(platformColor(p))
+                    .frame(width: 8, height: 8)
+                Text(p.displayName)
+                    .font(.system(size: 14))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                platform == p
+                    ? Color.accentColor.opacity(0.12)
+                    : Color(.secondarySystemBackground)
+            )
+            .foregroundStyle(
+                platform == p ? Color.accentColor : Color.primary
+            )
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 加载中占位：先出文字，封面位置放灰色骨架，不空白闪烁。
+    private var loadingPlaceholder: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("正在加载\(platform.displayName)推荐…")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+            }
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
+                spacing: 16
+            ) {
+                ForEach(0..<8, id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(Color(.secondarySystemBackground))
+                        .aspectRatio(4 / 5, contentMode: .fit)
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+    }
+
+    /// 空/失败状态：拿不到推荐就明说，点一下重试，不编假歌曲。
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "safari")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+            Text(loadFailed ? "推荐加载失败" : "暂无推荐歌曲")
+                .foregroundStyle(.secondary)
+            Button { Task { await reload() } } label: {
+                Text("点一下重试")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .colderGlass(cornerRadius: 20)
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 56)
+    }
+
+    private func reload() async {
+        isLoading = true
+        loadFailed = false
+        await state.loadRecommendations(for: platform)
+        isLoading = false
+        loadFailed = (state.recommendations[platform] ?? []).isEmpty
+    }
+}

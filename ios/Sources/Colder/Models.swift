@@ -63,15 +63,51 @@ struct StreamInfo {
     var fromLX: Bool
 }
 
+// MARK: - 歌单
+struct Playlist: Identifiable, Hashable {
+    var id: String { "\(platform.rawValue):\(sid)" }
+    var sid: String
+    var platform: Platform
+    var name: String
+    var coverURL: URL?
+    var trackCount: Int
+    var creator: String
+    /// 汽水歌单详情要 owner_id，其余平台不用。
+    var ownerId: String
+
+    init(sid: String, platform: Platform, name: String, coverURL: URL? = nil,
+         trackCount: Int = 0, creator: String = "", ownerId: String = "") {
+        self.sid = sid
+        self.platform = platform
+        self.name = name
+        self.coverURL = coverURL
+        self.trackCount = trackCount
+        self.creator = creator
+        self.ownerId = ownerId
+    }
+}
+
 // MARK: - 平台服务协议（各平台实现，见 API/）
 protocol PlatformService {
     var platform: Platform { get }
-    /// 首页推荐（未登录游客也可）
+    /// 首页推荐歌曲（未登录游客也可）
     func recommend() async throws -> [Track]
     func search(_ query: String) async throws -> [Track]
     /// 取播放地址：按源声明质量播；取不到时抛错，由调用方走 LX 兜底
     func streamURL(for track: Track) async throws -> StreamInfo
     func lyrics(for track: Track) async throws -> [LyricLine]
+    /// 推荐歌单（歌单页；没有官方接口的平台返回空，不编假数据）
+    func recommendedPlaylists() async throws -> [Playlist]
+    /// 我的歌单（登录后；未登录返回空）
+    func myPlaylists() async throws -> [Playlist]
+    /// 歌单里的歌曲
+    func playlistTracks(_ playlist: Playlist) async throws -> [Track]
+}
+
+extension PlatformService {
+    func recommendedPlaylists() async throws -> [Playlist] { [] }
+    func myPlaylists() async throws -> [Playlist] { [] }
+    func playlistTracks(_ playlist: Playlist) async throws -> [Track] { [] }
 }
 
 // MARK: - 壁纸视频（哲风壁纸）

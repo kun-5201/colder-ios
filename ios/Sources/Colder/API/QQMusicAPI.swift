@@ -608,6 +608,183 @@ final class QQMusicAPIService: PlatformService {
         }
         return out
     }
+
+    // MARK: 歌单（端点见 Lizi QQ.swift 推荐歌单/歌单详情/我的歌单，只学流程）
+
+    /// 封面 http 升 https、协议相对地址补 https。
+    private func qqPlaylistCoverURL(_ raw: String) -> URL? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("//") { s = "https:" + s }
+        if s.hasPrefix("http://") { s = "https://" + s.dropFirst("http://".count) }
+        guard !s.isEmpty else { return nil }
+        return URL(string: s)
+    }
+
+    /// 推荐歌单：musicu `music.playlist.PlaylistSquare` / `GetRecommendFeed`，
+    /// param {From: 0, Size: 30}，匿名可读；条目在 List[].Playlist.basic
+    /// （tid / title / cover{default,big,medium,small}_url / song_cnt /
+    /// creator{nick}）。tid 即歌单 disstid，详情按 disstid 取曲。
+    func recommendedPlaylists() async throws -> [Playlist] {
+        do {
+            let data = try await musicuAnon(module: "music.playlist.PlaylistSquare",
+                                            method: "GetRecommendFeed",
+                                            param: ["From": 0, "Size": 30])
+            return cdArr(data, "List").compactMap { entry in
+                let basic = cdDict(cdDict(entry, "Playlist"), "basic")
+                let tid = cdInt(basic, "tid")
+                guard tid > 0 else { return nil }
+                let cover = cdDict(basic, "cover")
+                let coverStr = cdFirstStr(cover, "default_url", "big_url", "medium_url", "small_url")
+                let name = cdStr(basic, "title")
+                return Playlist(
+                    sid: String(tid), platform: .qq,
+                    name: name.isEmpty ? "未命名歌单" : name,
+                    coverURL: qqPlaylistCoverURL(coverStr),
+                    trackCount: cdInt(basic, "song_cnt"),
+                    creator: cdStr(cdDict(basic, "creator"), "nick")
+                )
+            }
+        } catch {
+            return []
+        }
+    }
+
+    /// 我的歌单：musicu `music.musicasset.PlaylistBaseRead` /
+    /// `GetPlaylistByUin`（param {uin}，登录态），回 v_playlist 自建歌单。
+    /// sid 取 tid（即 disstid，详情取曲用），dirId 存进 ownerId 作详情兜底。
+    /// 收藏歌单要 encryptUin 调 CgiGetPlaylistFavInfo，当前凭证字段
+    /// （musickey/uin/loginType/cookie）不含 encryptUin，故只回自建。
+    func myPlaylists() async throws -> [Playlist] {
+        guard isLoggedIn else { return [] }
+        let uin = credentialMusicId()
+        guard !uin.isEmpty, uin != "0" else { return [] }
+        do {
+            let data = try await musicuAuth(module: "music.musicasset.PlaylistBaseRead",
+                                            method: "GetPlaylistByUin",
+                                            param: ["uin": uin])
+            var seen = Set<String>()
+            return cdArr(data, "v_playlist").compactMap { it in
+                var sid = cdStrOrNum(it, "tid")
+                if sid.isEmpty || sid == "0" { sid = cdStrOrNum(it, "dissid") }
+                if sid.isEmpty || sid == "0" { sid = cdStrOrNum(it, "id") }
+                guard !sid.isEmpty, sid != "0", !seen.contains(sid) else { return nil }
+                seen.insert(sid)
+                let name = cdFirstStr(it, "dirName", "dissname", "title", "name")
+                var creator = cdFirstStr(it, "nickname", "nick")
+                if creator.isEmpty {
+                    creator = cdFirstStr(cdDict(it, "creator"), "nickname", "nick")
+                }
+                let trackCount = cdInt(it, "songNum") != 0 ? cdInt(it, "songNum")
+                    : (cdInt(it, "songnum") != 0 ? cdInt(it, "songnum") : cdInt(it, "song_cnt"))
+                return Playlist(
+                    sid: sid, platform: .qq,
+                    name: name.isEmpty ? "未命名歌单" : name,
+                    coverURL: qqPlaylistCoverURL(cdFirstStr(it, "picUrl", "picurl", "cover", "logo", "pic")),
+                    trackCount: trackCount,
+                    creator: creator,
+                    ownerId: cdStrOrNum(it, "dirId")
+                )
+            }
+        } catch {
+            return []
+        }
+    }
+
+    /// 歌单歌曲：先网页 CGI fcg_ucc_getcdinfo_byids_cp（disstid 取曲，
+    /// new_format=1，cdlist[0].songlist）；算法/私有歌单匿名 CGI 取不到时，
+    /// 登录态再走 musicu `music.srfDissInfo.aiDissInfo` /
+    /// `uniform_get_Dissinfo` 分页（song_begin/song_num/hasmore）；
+    /// 仍空且 ownerId 带 dirId 时走 `music.srfDissInfo.DissInfo` /
+    /// `CgiGetDiss`（disstid 0 + dirid）。三路都空回空，不编假数据。
+    func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
+        let disstid = playlist.sid
+        guard !disstid.isEmpty else { return [] }
+        if let tracks = await qqPlaylistTracksCGI(disstid: disstid), !tracks.isEmpty {
+            return tracks
+        }
+        guard isLoggedIn else { return [] }
+        if let tracks = await qqPlaylistTracksDissinfo(disstid: disstid), !tracks.isEmpty {
+            return tracks
+        }
+        if let dirId = Int(playlist.ownerId), dirId > 0,
+           let tracks = await qqPlaylistTracksDir(dirId: dirId), !tracks.isEmpty {
+            return tracks
+        }
+        return []
+    }
+
+    /// 网页 CGI 取曲：GET c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg，
+    /// 通用参数 format/outCharset/g_tk/loginUin/hostUin 等；登录时带整罐 Cookie。
+    private func qqPlaylistTracksCGI(disstid: String) async -> [Track]? {
+        let uin = isLoggedIn ? credentialMusicId() : "0"
+        var comps = URLComponents(string: "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg")
+        comps?.queryItems = [
+            URLQueryItem(name: "disstid", value: disstid),
+            URLQueryItem(name: "type", value: "1"),
+            URLQueryItem(name: "json", value: "1"),
+            URLQueryItem(name: "utf8", value: "1"),
+            URLQueryItem(name: "onlysong", value: "0"),
+            URLQueryItem(name: "new_format", value: "1"),
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "outCharset", value: "utf-8"),
+            URLQueryItem(name: "g_tk", value: "1124214810"),
+            URLQueryItem(name: "loginUin", value: uin.isEmpty ? "0" : uin),
+            URLQueryItem(name: "hostUin", value: uin.isEmpty ? "0" : uin),
+            URLQueryItem(name: "inCharset", value: "utf8"),
+            URLQueryItem(name: "notice", value: "0"),
+            URLQueryItem(name: "platform", value: "yqq.json"),
+            URLQueryItem(name: "needNewCode", value: "0"),
+        ]
+        guard let url = comps?.url else { return nil }
+        var headers = ["Referer": "https://c.y.qq.com/"]
+        if isLoggedIn, let cookie = ColderCredentials.cookieHeader(for: .qq) {
+            headers["Cookie"] = cookie
+        }
+        do {
+            let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers, timeout: 20)
+            guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data),
+                  cdInt(obj, "code") == 0,
+                  let cd = cdArr(obj, "cdlist").first else { return nil }
+            return cdArr(cd, "songlist").compactMap { qqTrack($0) }
+        } catch {
+            return nil
+        }
+    }
+
+    /// 登录态取曲：uniform_get_Dissinfo 分页拉 songlist（每页 1000，
+    /// hasmore/total_song_num 判停，最多 10 页）。
+    private func qqPlaylistTracksDissinfo(disstid: String) async -> [Track]? {
+        var songs: [[String: Any]] = []
+        var begin = 0
+        for _ in 0..<10 {
+            guard let data = try? await musicuAuth(
+                module: "music.srfDissInfo.aiDissInfo", method: "uniform_get_Dissinfo",
+                param: ["disstid": disstid, "userinfo": 1, "tag": 1, "orderlist": 1,
+                        "song_begin": begin, "song_num": 1000,
+                        "onlysonglist": 0, "enc_host_uin": ""]) else { break }
+            let batch = cdArr(data, "songlist")
+            if batch.isEmpty { break }
+            songs.append(contentsOf: batch)
+            begin += batch.count
+            let total = cdInt(data, "total_song_num")
+            if cdInt(data, "hasmore") != 1 { break }
+            if total > 0 && songs.count >= total { break }
+        }
+        guard !songs.isEmpty else { return nil }
+        return songs.compactMap { qqTrack($0) }
+    }
+
+    /// 自建歌单按 dirId 取曲：CgiGetDiss（disstid 0 + dirid，
+    /// enc_host_uin 传空串由服务端按登录会话认账号）。
+    private func qqPlaylistTracksDir(dirId: Int) async -> [Track]? {
+        guard let data = try? await musicuAuth(
+            module: "music.srfDissInfo.DissInfo", method: "CgiGetDiss",
+            param: ["disstid": 0, "dirid": dirId, "tag": true, "song_begin": 0,
+                    "song_num": 1000, "userinfo": true, "orderlist": true,
+                    "enc_host_uin": ""]) else { return nil }
+        let tracks = cdArr(data, "songlist").compactMap { qqTrack($0) }
+        return tracks.isEmpty ? nil : tracks
+    }
 }
 
 // MARK: - 小工具

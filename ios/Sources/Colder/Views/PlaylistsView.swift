@@ -1,0 +1,390 @@
+import SwiftUI
+
+/// 歌单页：顶部标题“歌单”+ 平台 chips（5 平台，不含落雪自定义源）；
+/// 两个区：“我的歌单”（登录后显示 state.myPlaylists，未登录提示去“我”
+/// 登录，登录了但为空显示暂无）和“推荐歌单”（state.recommendedPlaylists）。
+/// 进页/切平台时 state.loadPlaylists(for:)；点歌单进 PlaylistDetailView。
+/// 界面里不写构建日期、版本号。
+struct PlaylistsView: View {
+    @EnvironmentObject private var state: ColderState
+    /// 本页选中的平台（默认跟随首页当前平台，落雪时回落网易云）。
+    @State private var platform: Platform = .netease
+    @State private var didSyncPlatform = false
+    @State private var isLoading = true
+    /// 上次加载的平台+登录态标记：进页重复触发时不重复请求，
+    /// 登录态变化（从“我”页登录回来）时标记不同、自动重拉。
+    @State private var lastLoadKey = ""
+
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian]
+
+    private var myPlaylists: [Playlist] {
+        state.myPlaylists[platform] ?? []
+    }
+
+    private var recommendedPlaylists: [Playlist] {
+        state.recommendedPlaylists[platform] ?? []
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("歌单")
+                        .font(.system(size: 34, weight: .bold))
+                        .padding(.horizontal, 20)
+                        .padding(.top, 8)
+
+                    // 平台 chips（样式照首页 platformChip）
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(platforms) { p in
+                                platformChip(p)
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                    }
+                    .padding(.top, 16)
+
+                    // 我的歌单
+                    sectionTitle("我的歌单")
+                    myPlaylistsSection
+
+                    // 推荐歌单
+                    sectionTitle("推荐歌单")
+                    recommendedSection
+
+                    Spacer()
+                        .frame(height: 96)
+                }
+            }
+            .refreshable {
+                await reload(force: true)
+            }
+            .navigationBarHidden(true)
+        }
+        .withMiniPlayerBar()
+        .onAppear {
+            if !didSyncPlatform {
+                didSyncPlatform = true
+                if state.currentPlatform != .lx {
+                    platform = state.currentPlatform
+                }
+            }
+            // 从“我”页登录回来时重新拉一次（登录态变化本页收不到通知，
+            // 靠进页刷新；task(id:) 只在切平台时触发）。
+            Task { await reload() }
+        }
+        .task(id: platform) {
+            await reload()
+        }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 19, weight: .bold))
+            .padding(.horizontal, 20)
+            .padding(.top, 24)
+            .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var myPlaylistsSection: some View {
+        if !state.auth.isLoggedIn(platform) {
+            hintRow(icon: "person.crop.circle",
+                    text: "登录\(platform.displayName)后查看我的歌单，去“我”页登录")
+        } else if isLoading && myPlaylists.isEmpty {
+            loadingRow("正在加载我的歌单…")
+        } else if myPlaylists.isEmpty {
+            hintRow(icon: "music.note.list", text: "暂无歌单")
+        } else {
+            playlistRows(myPlaylists)
+        }
+    }
+
+    @ViewBuilder
+    private var recommendedSection: some View {
+        if isLoading && recommendedPlaylists.isEmpty {
+            loadingRow("正在加载推荐歌单…")
+        } else if recommendedPlaylists.isEmpty {
+            VStack(spacing: 10) {
+                Text("暂无推荐歌单")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                Button { Task { await reload(force: true) } } label: {
+                    Text("点一下重试")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .colderGlass(cornerRadius: 20)
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+        } else {
+            playlistRows(recommendedPlaylists)
+        }
+    }
+
+    private func playlistRows(_ playlists: [Playlist]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(playlists) { playlist in
+                NavigationLink {
+                    PlaylistDetailView(playlist: playlist)
+                } label: {
+                    PlaylistRowView(playlist: playlist)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                Divider().padding(.leading, 88)
+            }
+        }
+    }
+
+    private func hintRow(icon: String, text: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+    }
+
+    private func loadingRow(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView()
+            Text(text)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+    }
+
+    /// 平台切换 chip（照首页 platformChip：圆点 + 平台名，选中态 accent）。
+    private func platformChip(_ p: Platform) -> some View {
+        Button { platform = p } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(platformColor(p))
+                    .frame(width: 8, height: 8)
+                Text(p.displayName)
+                    .font(.system(size: 14))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                platform == p
+                    ? Color.accentColor.opacity(0.12)
+                    : Color(.secondarySystemBackground)
+            )
+            .foregroundStyle(
+                platform == p ? Color.accentColor : Color.primary
+            )
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func reload(force: Bool = false) async {
+        let key = "\(platform.rawValue):\(state.auth.isLoggedIn(platform))"
+        if !force && key == lastLoadKey { return }
+        lastLoadKey = key
+        isLoading = true
+        await state.loadPlaylists(for: platform)
+        isLoading = false
+    }
+}
+
+// MARK: - 歌单行（封面 + 歌单名 + 创建者 · 歌曲数）
+
+private struct PlaylistRowView: View {
+    let playlist: Playlist
+
+    var body: some View {
+        HStack(spacing: 12) {
+            PlaylistCoverView(playlist: playlist, cornerRadius: 10)
+                .frame(width: 56, height: 56)
+            VStack(alignment: .leading, spacing: 3) {
+                // 文字先显示：歌单名/创建者是 Text，封面还在加载时也已可见。
+                Text(playlist.name)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if !playlist.creator.isEmpty { parts.append(playlist.creator) }
+        if playlist.trackCount > 0 { parts.append("\(playlist.trackCount) 首") }
+        parts.append(playlist.platform.displayName)
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// 歌单封面（CoverImageView 只吃 Track，歌单封面自己用 AsyncImage；
+/// 加载前/失败显示渐变底 + 歌单图标）。
+private struct PlaylistCoverView: View {
+    let playlist: Playlist
+    var cornerRadius: CGFloat = 10
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [platformColor(playlist.platform).opacity(0.75),
+                         platformColor(playlist.platform).opacity(0.35)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            if let url = playlist.coverURL {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFill()
+                    case .failure, .empty:
+                        Image(systemName: "music.note.list")
+                            .foregroundStyle(.white.opacity(0.85))
+                    @unknown default:
+                        EmptyView()
+                    }
+                }
+            } else {
+                Image(systemName: "music.note.list")
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+    }
+}
+
+// MARK: - 歌单详情（标题歌单名 + 歌曲列表，点歌播放）
+
+struct PlaylistDetailView: View {
+    @EnvironmentObject private var state: ColderState
+    let playlist: Playlist
+    @State private var tracks: [Track] = []
+    @State private var isLoading = true
+
+    var body: some View {
+        Group {
+            if isLoading && tracks.isEmpty {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在加载歌单歌曲…")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if tracks.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "music.note.list")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("歌单里暂无歌曲")
+                        .foregroundStyle(.secondary)
+                    Button { Task { await reload() } } label: {
+                        Text("点一下重试")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    Section {
+                        header
+                            .listRowSeparator(.hidden)
+                    }
+                    Section {
+                        ForEach(tracks) { track in
+                            Button { state.play(track, queue: tracks) } label: {
+                                TrackRowView(track: track)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Section {
+                        Spacer()
+                            .frame(height: 72)
+                            .listRowSeparator(.hidden)
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .navigationTitle(playlist.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await reload()
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            PlaylistCoverView(playlist: playlist, cornerRadius: 14)
+                .frame(width: 84, height: 84)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(playlist.name)
+                    .font(.system(size: 18, weight: .bold))
+                    .lineLimit(2)
+                Text(headerSubtitle)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Button {
+                    if let first = tracks.first {
+                        state.play(first, queue: tracks)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 12, weight: .bold))
+                        Text("播放全部")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .colderGlass(cornerRadius: 18)
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 8)
+    }
+
+    private var headerSubtitle: String {
+        var parts: [String] = []
+        if !playlist.creator.isEmpty { parts.append(playlist.creator) }
+        let count = tracks.isEmpty ? playlist.trackCount : tracks.count
+        if count > 0 { parts.append("\(count) 首") }
+        parts.append(playlist.platform.displayName)
+        return parts.joined(separator: " · ")
+    }
+
+    private func reload() async {
+        isLoading = true
+        tracks = await state.playlistTracks(playlist)
+        isLoading = false
+    }
+}

@@ -766,4 +766,158 @@ final class KugouAPIService: PlatformService {
             return []
         }
     }
+
+    // MARK: 歌单（端点见 Lizi FoliaKugou.swift topPlaylists/userPlaylists/
+    // playlistTracks，只学流程）
+
+    /// 标准版签名盐（top_playlist 等 body 的 key 用，与 body 的
+    /// appid 1005 / clientver 20489 同族）。
+    private static let androidStdSalt = "OIlwieks28dk2k092lksi2UIkp"
+
+    /// signParamsKey：MD5(appid + 盐 + clientver + data)。
+    private static func signParamsKey(data: String) -> String {
+        ColderCrypto.md5Hex("1005" + androidStdSalt + "20489" + data)
+    }
+
+    /// 从回包里找第一支通用列表（歌单用）：先 data 字典、再顶层，
+    /// 按给定键顺序找非空数组；data 本身是数组时直接用。
+    private static func firstListArray(_ json: [String: Any]?, keys: [String]) -> [[String: Any]] {
+        guard let json else { return [] }
+        for holder in [json["data"], json] {
+            guard let d = holder as? [String: Any] else { continue }
+            for k in keys {
+                if let arr = d[k] as? [[String: Any]], !arr.isEmpty { return arr }
+            }
+        }
+        if let arr = json["data"] as? [[String: Any]] { return arr }
+        return []
+    }
+
+    /// 酷狗歌单行归一化：id 取 global_collection_id（详情取曲用）/
+    /// specialid / id；封面走 coverOf（{size} 换尺寸、http 升 https）；
+    /// 曲数取 song_count/count/m_count/total/music_num。
+    private func kugouPlaylist(_ raw: [String: Any]) -> Playlist? {
+        var sid = cdStrOrNum(raw, "global_collection_id")
+        if sid.isEmpty { sid = cdStrOrNum(raw, "globalCollectionId") }
+        if sid.isEmpty { sid = cdStrOrNum(raw, "specialid") }
+        if sid.isEmpty { sid = cdStrOrNum(raw, "specialId") }
+        if sid.isEmpty { sid = cdStrOrNum(raw, "id") }
+        guard !sid.isEmpty else { return nil }
+        let name = cdFirstStr(raw, "name", "listname", "specialname")
+        var creator = cdFirstStr(raw, "nickname", "username", "creator_name", "list_create_username")
+        if creator.isEmpty { creator = Self.artistsOf(raw).joined(separator: " / ") }
+        let trackCount = cdFirstInt(raw, "song_count", "count", "m_count", "total", "music_num")
+        let cover = Self.coverOf(raw)
+        return Playlist(
+            sid: sid, platform: .kugou,
+            name: name.isEmpty ? "未命名歌单" : name,
+            coverURL: cover.isEmpty ? nil : URL(string: cover),
+            trackCount: trackCount,
+            creator: creator
+        )
+    }
+
+    /// 推荐歌单（精选歌单）：POST 网关 /v2/special_recommend，
+    /// x-router specialrec.service.kugou.com；body 为标准族
+    /// appid 1005 / clientver 20489，key = signParamsKey(秒时间戳)，
+    /// special_recommend 子对象带 withtag/withsong/sort 等；
+    /// 回包歌单在 data.special_list。
+    /// （Lizi 另有 yueku 热门歌单一条 http 明文路，iOS ATS 默认拦 http，
+    /// 这里不走，只用网关 https 这条。）
+    func recommendedPlaylists() async throws -> [Playlist] {
+        do {
+            let dev = device
+            let sec = String(Int(Date().timeIntervalSince1970))
+            let body: JVal = .o([
+                ("appid", .i(1005)),
+                ("mid", .s(dev.mid)),
+                ("clientver", .i(20489)),
+                ("platform", .s("android")),
+                ("clienttime", .s(sec)),
+                ("userid", .i(Int(login.userid) ?? 0)),
+                ("module_id", .i(1)),
+                ("page", .i(1)),
+                ("pagesize", .i(30)),
+                ("key", .s(Self.signParamsKey(data: sec))),
+                ("special_recommend", .o([
+                    ("withtag", .i(1)), ("withsong", .i(1)), ("sort", .i(1)),
+                    ("ugc", .i(1)), ("is_selected", .i(0)), ("withrecommend", .i(1)),
+                    ("area_code", .i(1)), ("categoryid", .i(0)),
+                ])),
+                ("req_multi", .i(1)),
+                ("retrun_min", .i(5)),
+                ("return_special_falg", .i(1)),
+            ])
+            let res = try await gateway(path: "/v2/special_recommend", method: "POST",
+                                        body: body, xRouter: "specialrec.service.kugou.com")
+            let items = Self.firstListArray(res.json, keys: ["special_list", "list", "lists"])
+            return items.compactMap { kugouPlaylist($0) }
+        } catch {
+            return []
+        }
+    }
+
+    /// 我的歌单：POST 网关 /v7/get_all_list，x-router
+    /// cloudlist.service.kugou.com；body {userid, token, total_ver 979,
+    /// type 2, page, pagesize}，params {plat 1, userid, token}。
+    /// 未登录回空；上游状态非 1（token 失效等）也回空。
+    /// 行里 source == 2 或带 musiclib_id 的是收藏专辑，不是歌单，滤掉。
+    func myPlaylists() async throws -> [Playlist] {
+        guard isLoggedIn else { return [] }
+        do {
+            let body: JVal = .o([
+                ("userid", .s(login.userid)),
+                ("token", .s(login.token)),
+                ("total_ver", .i(979)),
+                ("type", .i(2)),
+                ("page", .i(1)),
+                ("pagesize", .i(50)),
+            ])
+            let res = try await gateway(path: "/v7/get_all_list", method: "POST",
+                                        params: ["plat": "1", "userid": login.userid,
+                                                 "token": login.token],
+                                        body: body, xRouter: "cloudlist.service.kugou.com")
+            guard Self.upstreamStatus(res.json) == 1 else { return [] }
+            let items = Self.firstListArray(res.json, keys: ["info", "list", "lists"])
+            return items.compactMap { item in
+                if cdInt(item, "source") == 2 { return nil }
+                if item["musiclib_id"] != nil || item["musicLibId"] != nil { return nil }
+                return kugouPlaylist(item)
+            }
+        } catch {
+            return []
+        }
+    }
+
+    /// 歌单歌曲：GET 网关 /pubsongs/v2/get_other_list_file_nofilt，
+    /// params 带 global_collection_id（即歌单 sid）/ begin_idx / pagesize；
+    /// 每页 100 首，最多翻 10 页，歌曲行走 firstSongArray + kugouTrack。
+    func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
+        guard !playlist.sid.isEmpty else { return [] }
+        var tracks: [Track] = []
+        var seen = Set<String>()
+        for page in 0..<10 {
+            do {
+                let res = try await gateway(
+                    path: "/pubsongs/v2/get_other_list_file_nofilt", method: "GET",
+                    params: ["area_code": "1", "begin_idx": String(page * 100),
+                             "plat": "1", "type": "1", "mode": "1", "personal_switch": "1",
+                             "extend_fields": "abtags,hot_cmt,popularization",
+                             "pagesize": "100",
+                             "global_collection_id": playlist.sid])
+                let rows = Self.firstSongArray(res.json)
+                if rows.isEmpty { break }
+                for row in rows {
+                    if let track = kugouTrack(row), !seen.contains(track.id) {
+                        seen.insert(track.id)
+                        tracks.append(track)
+                    }
+                }
+                if rows.count < 100 { break }
+            } catch {
+                break
+            }
+        }
+        return tracks
+    }
 }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 历史页：本地播放历史列表（state.history），点一行播歌，右上角“清空”。
+/// 最近页：最近播放的歌曲（播放历史，state.history），点一行播歌，右上角“清空”。
 struct HistoryView: View {
     @EnvironmentObject private var state: ColderState
     @State private var showClearConfirm = false
@@ -13,7 +13,7 @@ struct HistoryView: View {
                         Image(systemName: "clock")
                             .font(.largeTitle)
                             .foregroundStyle(.secondary)
-                        Text("还没有播放历史")
+                        Text("还没有最近播放")
                             .foregroundStyle(.secondary)
                         Text("播过的歌会出现在这里")
                             .font(.system(size: 13))
@@ -32,7 +32,7 @@ struct HistoryView: View {
                     .listStyle(.plain)
                 }
             }
-            .navigationTitle("历史")
+            .navigationTitle("最近")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if !state.history.isEmpty {
@@ -41,7 +41,7 @@ struct HistoryView: View {
                 }
             }
             .confirmationDialog(
-                "清空播放历史？",
+                "清空最近播放？",
                 isPresented: $showClearConfirm,
                 titleVisibility: .visible
             ) {

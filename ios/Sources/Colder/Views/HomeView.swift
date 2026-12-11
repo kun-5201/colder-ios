@@ -4,7 +4,9 @@ import SwiftUI
 /// - 顶部品牌名 colder 大标题（44pt 粗体，左对齐），顶部不显示时间
 /// - 全宽搜索栏（深色圆角，placeholder“点击搜索歌曲”，无红色四宫格按钮），点一下进搜索页
 /// - 哲风视频壁纸横幅 190pt、圆角 20（平台切换器，见 WallpaperBannerView）
-/// - “推荐”栏目：标题“推荐”+ 右边“查看更多 >”；8 张卡片，每行 4 张、共 2 行排满；
+/// - “推荐”栏目：推荐歌曲（不是专辑），每张显示歌曲封面、歌名、歌手；
+///   首屏 8 张，每行 4 张、共 2 行排满；下滑继续加载更多推荐歌曲
+///   （分页：先亮出已加载的下一批，滑到底自动再拉一批去重追加）；
 ///   点卡片只播歌（state.play），不进播放器页
 /// - 可下滑滚动（ScrollView）；无频道行；文字先显示、封面后渲染；
 ///   界面里不写构建日期、版本号
@@ -12,8 +14,12 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var state: ColderState
     @State private var showSearch = false
-    @State private var showAll = false
+    /// 已亮出的推荐歌曲数：首屏 8 张，下滑一批批加。
+    @State private var visibleCount = 8
     @State private var isLoading = true
+    @State private var isLoadingMore = false
+    /// 上游拉不到新歌了（去重后 0 新增），停在现有列表不再请求。
+    @State private var loadExhausted = false
     @State private var loadFailed = false
 
     private var tracks: [Track] {
@@ -21,7 +27,7 @@ struct HomeView: View {
     }
 
     private var visibleTracks: [Track] {
-        showAll ? tracks : Array(tracks.prefix(8))
+        Array(tracks.prefix(visibleCount))
     }
 
     var body: some View {
@@ -61,8 +67,8 @@ struct HomeView: View {
                         Text("推荐")
                             .font(.system(size: 19, weight: .bold))
                         Spacer()
-                        Button { showAll.toggle() } label: {
-                            Text(showAll ? "收起 <" : "查看更多 >")
+                        Button { Task { await loadMore() } } label: {
+                            Text("查看更多 >")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(Color(red: 1.0, green: 0.18, blue: 0.37))
                         }
@@ -93,10 +99,27 @@ struct HomeView: View {
                                     TrackCardView(track: track)
                                 }
                                 .buttonStyle(.plain)
+                                .onAppear {
+                                    // 滑到最后一张已亮出的歌：自动加载下一批
+                                    if track.id == visibleTracks.last?.id {
+                                        Task { await loadMore() }
+                                    }
+                                }
                             }
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 12)
+
+                        if isLoadingMore {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("正在加载更多歌曲…")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 16)
+                        }
                     }
 
                     // 切换平台（横幅之外也能切平台）
@@ -198,8 +221,27 @@ struct HomeView: View {
         .buttonStyle(.plain)
     }
 
+    /// 下滑加载更多：先亮出已加载的下一批；已亮完就再拉一批推荐去重追加。
+    private func loadMore() async {
+        guard !isLoading, !isLoadingMore, !tracks.isEmpty else { return }
+        if visibleCount < tracks.count {
+            visibleCount = min(visibleCount + 8, tracks.count)
+            return
+        }
+        guard !loadExhausted else { return }
+        isLoadingMore = true
+        let added = await state.loadMoreRecommendations(for: state.currentPlatform)
+        isLoadingMore = false
+        if added > 0 {
+            visibleCount = min(visibleCount + 8, tracks.count)
+        } else {
+            loadExhausted = true
+        }
+    }
+
     private func reload() async {
-        showAll = false
+        visibleCount = 8
+        loadExhausted = false
         isLoading = true
         loadFailed = false
         await state.loadRecommendations(for: state.currentPlatform)

@@ -23,6 +23,18 @@ final class PlatformRegistry {
         (try? await service(for: platform).search(query)) ?? []
     }
 
+    func recommendedPlaylists(for platform: Platform) async -> [Playlist] {
+        (try? await service(for: platform).recommendedPlaylists()) ?? []
+    }
+
+    func myPlaylists(for platform: Platform) async -> [Playlist] {
+        (try? await service(for: platform).myPlaylists()) ?? []
+    }
+
+    func playlistTracks(_ playlist: Playlist) async -> [Track] {
+        (try? await service(for: playlist.platform).playlistTracks(playlist)) ?? []
+    }
+
     /// 取链：本平台取不到时抛错，播放器再走 LX 自定义源兜底
     func streamURL(for track: Track) async throws -> StreamInfo {
         try await service(for: track.platform).streamURL(for: track)

@@ -11,6 +11,8 @@ final class ColderState: ObservableObject {
     @Published var searchResults: [Track] = []
     @Published var searchPlatform: Platform = .netease
     @Published var history: [Track] = []
+    @Published var recommendedPlaylists: [Platform: [Playlist]] = [:]
+    @Published var myPlaylists: [Platform: [Playlist]] = [:]
     @Published var wallpaperIndex = 0
     @Published var wallpapers: [WallpaperVideo] = []
     @Published var showPlayer = false
@@ -56,6 +58,37 @@ final class ColderState: ObservableObject {
         defer { loadingPlatforms.remove(platform) }
         let tracks = await platforms.recommend(for: platform)
         if !tracks.isEmpty { recommendations[platform] = tracks }
+    }
+
+    /// 首页下滑加载更多推荐歌曲：再拉一批推荐，去重后追加。
+    /// 返回实际新增条数（0 = 上游没有新歌了，界面停在现有列表）。
+    @discardableResult
+    func loadMoreRecommendations(for platform: Platform) async -> Int {
+        guard !loadingPlatforms.contains(platform) else { return 0 }
+        loadingPlatforms.insert(platform)
+        defer { loadingPlatforms.remove(platform) }
+        let more = await platforms.recommend(for: platform)
+        var current = recommendations[platform] ?? []
+        let seen = Set(current.map(\.id))
+        let fresh = more.filter { !seen.contains($0.id) }
+        if !fresh.isEmpty {
+            current.append(contentsOf: fresh)
+            recommendations[platform] = current
+        }
+        return fresh.count
+    }
+
+    /// 歌单页：推荐歌单 + 我的歌单（未登录我的歌单为空，界面提示去“我”登录）。
+    func loadPlaylists(for platform: Platform) async {
+        async let rec = platforms.recommendedPlaylists(for: platform)
+        async let mine = platforms.myPlaylists(for: platform)
+        let (r, m) = await (rec, mine)
+        if !r.isEmpty { recommendedPlaylists[platform] = r }
+        myPlaylists[platform] = m
+    }
+
+    func playlistTracks(_ playlist: Playlist) async -> [Track] {
+        await platforms.playlistTracks(playlist)
     }
 
     func search(_ query: String) async {
