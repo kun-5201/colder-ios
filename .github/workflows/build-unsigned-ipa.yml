@@ -48,11 +48,18 @@ jobs:
           echo "--- archive-relevant build settings ---"
           xcodebuild -showBuildSettings -project ios/Colder.xcodeproj -scheme Colder -configuration Release -destination 'generic/platform=iOS' | grep -E "SKIP_INSTALL|INSTALL_PATH|DEPLOYMENT_LOCATION|PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST_FILE|GENERATE_INFOPLIST_FILE|CODE_SIGNING_ALLOWED" || true
 
+      # 临时诊断：列出 xcodebuild 看到的 scheme/target，并打出完整 scheme 文件。
+      - name: Diagnose scheme
+        run: |
+          xcodebuild -list -project ios/Colder.xcodeproj || true
+          echo "--- full scheme ---"
+          cat ios/Colder.xcodeproj/xcshareddata/xcschemes/Colder.xcscheme || echo "NO SCHEME FILE"
+
       - name: Archive the iOS app (unsigned)
         run: |
           mkdir -p .build
           xcodebuild archive \
-            -project ios/Colder.xcodeproj \
+            -workspace ios/Colder.xcworkspace \
             -scheme Colder \
             -configuration Release \
             -destination 'generic/platform=iOS' \
