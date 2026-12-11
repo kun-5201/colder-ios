@@ -48,3 +48,7 @@ targets:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes:
           - audio
+        # 状态栏全删（用户 2026-12-11 定）：启动即隐藏，配合根视图
+        # .statusBar(hidden: true)，首页/播放器/各 tab 都不显示。
+        UIStatusBarHidden: true
+        UIViewControllerBasedStatusBarAppearance: false
