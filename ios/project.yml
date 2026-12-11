@@ -39,17 +39,18 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.colder
-        PRODUCT_NAME: colder
         MARKETING_VERSION: 1.0.0
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGNING_ALLOWED: NO
 
 # 显式 scheme：XcodeGen 默认应自动生成共享 scheme，但实测磁盘上没有
-# Colder.xcscheme（诊断 run 48706966669 的 grep 已证实），xcodebuild 只能
-# 用自动创建的 scheme 归档，导致 Archive Missing Bundle Identifier。
-# 这里显式声明，保证共享 scheme 与 Archive 动作（Release）一定生成。
+# Colder.xcscheme（诊断 run 48706966669 的 grep 已证实）；显式声明后
+# scheme 已生成、ArchiveAction 也是 Release，但归档仍报
+# Archive Missing Bundle Identifier——scheme 不是原因（run 48708717779）。
+# 2026-12-11：又对齐 limi（能归档）——删 PRODUCT_NAME（产物改回
+# Colder.app，与 target/scheme 同名）与 target 层 CODE_SIGNING_ALLOWED
+#（只留命令行那份），再试归档。
 schemes:
   Colder:
     build:
