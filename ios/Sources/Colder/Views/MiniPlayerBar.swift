@@ -53,11 +53,17 @@ struct MiniPlayerBar: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
             .colderGlass(cornerRadius: 14)
             .shadow(color: .black.opacity(0.12), radius: 8, x: 0, y: 2)
+            // 整条都是点击区域：点任意空白/封面/歌名处进播放器页，
+            // 不只点前面一小块（Spacer/玻璃背景默认不吃点击）。
+            // 上一首/播放暂停/下一首是 Button，优先于条的手势，
+            // 各自独立点击，不被整条点击吞掉。
+            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .onTapGesture { state.openPlayer() }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
-            .onTapGesture { state.openPlayer() }
         }
     }
 }

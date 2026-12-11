@@ -128,25 +128,27 @@ struct HomeView: View {
                         }
                     }
 
-                    // 最近播放（有历史时才出现，首页往下还有内容）
+                    // 最近播放（有历史时才出现）：和推荐一样 3 个一排
+                    // 卡片网格（封面+歌名+歌手），不要列表行样式。
                     if !state.history.isEmpty {
                         VStack(alignment: .leading, spacing: 0) {
                             Text("最近播放")
                                 .font(.system(size: 17, weight: .bold))
                                 .padding(.horizontal, 20)
                                 .padding(.top, 24)
-                            VStack(spacing: 0) {
-                                ForEach(Array(state.history.prefix(5))) { track in
+                            LazyVGrid(
+                                columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                                spacing: 20
+                            ) {
+                                ForEach(Array(state.history.prefix(9))) { track in
                                     Button { state.play(track, queue: state.history) } label: {
-                                        TrackRowView(track: track)
+                                        TrackCardView(track: track)
                                     }
                                     .buttonStyle(.plain)
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 8)
-                                    Divider().padding(.leading, 80)
                                 }
                             }
-                            .padding(.top, 4)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 12)
                         }
                     }
 
