@@ -186,9 +186,14 @@ final class PlayerLayerView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private var loggedNonZeroBounds = false
     override func layoutSubviews() {
         super.layoutSubviews()
         playerLayer.frame = bounds
+        if !loggedNonZeroBounds && bounds.width > 0 && bounds.height > 0 {
+            loggedNonZeroBounds = true
+            AppLog.info("壁纸", "视频层 bounds 非零 \(Int(bounds.width))x\(Int(bounds.height))")
+        }
     }
 }
 
@@ -399,12 +404,14 @@ struct WallpaperBannerView: View {
                 )
             }
             if let pageVideo, index == pageIndex, !failedVideoURLs.contains(pageVideo.url) {
-                LoopingVideoView(url: pageVideo.url) {
-                    AppLog.warn("壁纸", "壁纸视频失败换下一条 \(AppLog.safeURL(pageVideo.url)) 已失败=\(failedVideoURLs.count + 1)/\(state.wallpapers.count)")
-                    failedVideoURLs.insert(pageVideo.url)
-                    retryOffset += 1
+                GeometryReader { geo in
+                    LoopingVideoView(url: pageVideo.url) {
+                        AppLog.warn("壁纸", "壁纸视频失败换下一条 \(AppLog.safeURL(pageVideo.url)) 已失败=\(failedVideoURLs.count + 1)/\(state.wallpapers.count)")
+                        failedVideoURLs.insert(pageVideo.url)
+                        retryOffset += 1
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .id(pageVideo.url)
             }
         }

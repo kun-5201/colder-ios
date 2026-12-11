@@ -291,13 +291,14 @@ return account
 /// 成功形态未实测到（需真机扫码），解析按多形态兜底：data/user/my_info/顶层，
 /// id/nickname/avatar/is_vip 多键名，头像认字符串与 {urls:[...]} 字典两种形态。
 static func fetchWebProfile(cookieHeader: String) async throws -> UserInfo {
-guard let url = URL(string: "https://api.qishui.com/luna/pc/me") else {
+guard let url = URL(string: "https://api.qishui.com/luna/pc/me?aid=386088&app_name=luna_pc") else {
 throw AuthError.invalidResponse("汽水资料校验地址构造失败")
 }
 let (data, _, status) = try await AuthHTTP.raw(url: url, headers: [
 "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
 "cookie": cookieHeader,
 "referer": "https://www.qishui.com/",
+"origin": "https://www.qishui.com",
 "accept": "application/json",
 ])
 guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {

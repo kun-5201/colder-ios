@@ -56,6 +56,10 @@ struct QishuiWebLoginView: View {
     /// 每 3 秒打一次 /luna/pc/me 没有意义）；登录确认后 cookie 必变。
     @State private var lastCheckedHash: Int?
     @State private var reloadToken = 0
+    @State private var targetURL = "https://sso.douyin.com/"
+    @State private var navigatedToQishui = false
+    @State private var lastFailureAt: Date?
+    @State private var failureCount = 0
 
     var body: some View {
         NavigationStack {
@@ -65,7 +69,7 @@ struct QishuiWebLoginView: View {
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal)
-                QishuiWebView(reloadToken: reloadToken) { host in
+                QishuiWebView(reloadToken: reloadToken, targetURL: targetURL) { host in
                     AppLog.info("登录-汽水", "网页登录页面加载完成 host=\(host)")
                     if !finished && !checking {
                         statusText = "请扫页面里的二维码确认（确认后自动完成）"
@@ -125,21 +129,36 @@ struct QishuiWebLoginView: View {
         guard !checking && !finished else { return }
         let cookies = await Self.allCookies()
         let relevant = cookies.filter { QishuiWebSession.isQishuiDomain($0.domain) && !$0.value.isEmpty }
-        // sessionid 优先取 qishui 域的，其次 douyin 域的 sessionid/sessionid_ss
-        let session = relevant.first { $0.name == "sessionid" && $0.domain.lowercased().contains("qishui.com") }
-            ?? relevant.first { $0.name == "sessionid" }
-            ?? relevant.first { $0.name == "sessionid_ss" }
-        guard let session else { return }
-        let header = relevant
+        let qishuiCookies = relevant.filter { $0.domain.lowercased().contains("qishui.com") }
+        let qishuiSession = qishuiCookies.first { $0.name == "sessionid" }
+            ?? qishuiCookies.first { $0.name == "sessionid_ss" }
+        guard let session = qishuiSession else {
+            // 只有抖音域 session 时 /luna/pc/me 回 1000006 ERR_REQUEST_FORBIDDEN
+            // （真机实证）：必须先让页面跳到 qishui.com 建立汽水域会话，
+            // 只收集 qishui.com cookie 验资料（Coda 同口径）。
+            let douyinSession = relevant.first { ($0.name == "sessionid" || $0.name == "sessionid_ss") && $0.domain.lowercased().contains("douyin.com") }
+            if douyinSession != nil && !navigatedToQishui {
+                navigatedToQishui = true
+                targetURL = "https://www.qishui.com/"
+                reloadToken += 1
+                statusText = "已登录抖音，正在建立汽水会话…"
+                AppLog.info("登录-汽水", "只有抖音域 session，跳 qishui.com 建立汽水域会话（不拿抖音 cookie 验 /luna/pc/me）")
+            }
+            return
+        }
+        let header = qishuiCookies
             .sorted { $0.name < $1.name }
             .map { "\($0.name)=\($0.value)" }
             .joined(separator: "; ")
         let hash = header.hashValue
         guard hash != lastCheckedHash else { return }
+        if let lastFailureAt, Date().timeIntervalSince(lastFailureAt) < 30, failureCount >= 2 {
+            return
+        }
         lastCheckedHash = hash
-        AppLog.info("登录-汽水", "网页 cookie 已变化 条数=\(relevant.count) sessionid域名=\(session.domain) 总长度=\(header.count)，开始验资料")
+        AppLog.info("登录-汽水", "网页 cookie 已变化 qishui条数=\(qishuiCookies.count) sessionid域名=\(session.domain) 总长度=\(header.count)，开始验资料")
         checking = true
-        statusText = "已检测到登录会话，正在校验资料…"
+        statusText = "已检测到汽水登录会话，正在校验资料…"
         defer { checking = false }
         do {
             _ = try await QishuiAuth().finishWebLogin(cookieHeader: header, sessionId: session.value, auth: auth)
@@ -150,17 +169,20 @@ struct QishuiWebLoginView: View {
             dismiss()
         } catch let e as AuthError {
             if case .upstream(let code, _) = e, code == "1000016" {
-                // 匿名 sessionid：还没扫码确认，继续等 cookie 变化
                 AppLog.info("登录-汽水", "网页会话尚未登录（业务码 1000016），继续等待扫码确认")
                 statusText = "等待扫码确认…（确认后自动完成）"
                 errorText = nil
             } else {
-                AppLog.error("登录-汽水", "网页登录校验失败：\(AppLog.scrub(e.localizedDescription))")
+                failureCount += 1
+                lastFailureAt = Date()
+                AppLog.error("登录-汽水", "网页登录校验失败（第\(failureCount)次，30秒内不重复刷）：\(AppLog.scrub(e.localizedDescription))")
                 statusText = "校验未通过"
-                errorText = e.localizedDescription
+                errorText = e.localizedDescription + "。请确认已在页面扫码并点确认，或返回用原生二维码登录。"
             }
         } catch {
-            AppLog.error("登录-汽水", "网页登录校验失败：\(AppLog.scrub(error.localizedDescription))")
+            failureCount += 1
+            lastFailureAt = Date()
+            AppLog.error("登录-汽水", "网页登录校验失败（第\(failureCount)次）：\(AppLog.scrub(error.localizedDescription))")
             statusText = "校验未通过"
             errorText = error.localizedDescription
         }
@@ -179,6 +201,7 @@ struct QishuiWebLoginView: View {
 
 private struct QishuiWebView: UIViewRepresentable {
     var reloadToken: Int
+    var targetURL: String
     var onPageLoaded: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -195,7 +218,7 @@ private struct QishuiWebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         context.coordinator.lastReloadToken = reloadToken
-        if let url = URL(string: "https://sso.douyin.com/") {
+        if let url = URL(string: targetURL) {
             webView.load(URLRequest(url: url))
         }
         return webView
@@ -205,7 +228,7 @@ private struct QishuiWebView: UIViewRepresentable {
         context.coordinator.onPageLoaded = onPageLoaded
         if context.coordinator.lastReloadToken != reloadToken {
             context.coordinator.lastReloadToken = reloadToken
-            if let url = URL(string: "https://sso.douyin.com/") {
+            if let url = URL(string: targetURL) {
                 webView.load(URLRequest(url: url))
             }
         }
