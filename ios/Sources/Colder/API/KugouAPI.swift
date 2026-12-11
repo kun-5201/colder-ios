@@ -1252,6 +1252,11 @@ extension KugouAPIService {
     /// 界面如实显示，不回空列表装没歌。
     func cloudSongs(page: Int, pagesize: Int = 50) async throws -> [KugouCloudSong] {
         guard isLoggedIn else { throw colderError("酷狗未登录，云盘不可用") }
+        // dfid 未注册时云盘必拒 20017（与会员/歌单同根）：先注册。
+        if device.dfid == "-" {
+            AppLog.info("云盘", "酷狗 dfid 未注册，先注册设备再拉云盘")
+            _ = await registerDevice()
+        }
         let clienttime = Int(Date().timeIntervalSince1970)
         let dataJSON = Self.jsonString(.o([
             ("page", .i(max(1, page))),

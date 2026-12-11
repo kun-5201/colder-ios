@@ -13,8 +13,11 @@ struct RootView: View {
         // 0.95 不透明 + 模糊。scrollEdgeAppearance 一并设，滑到底也不透。
         let appearance = UITabBarAppearance()
         appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.95)
-        appearance.backgroundEffect = UIBlurEffect(style: .systemMaterial)
+        // 完全不透明实底：0.95+模糊在 iOS 26 玻璃 tab 栏上仍透字
+        // （2026-12-12 真机截图），改 alpha 1、无模糊材质。
+        appearance.backgroundColor = UIColor.systemBackground
+        appearance.backgroundEffect = nil
+        appearance.shadowColor = UIColor.separator
         UITabBar.appearance().standardAppearance = appearance
         UITabBar.appearance().scrollEdgeAppearance = appearance
     }
@@ -37,7 +40,7 @@ struct RootView: View {
                 .tabItem { Label("我的", systemImage: "person.fill") }
                 .tag(4)
         }
-        .toolbarBackground(Color(.systemBackground).opacity(0.95), for: .tabBar)
+        .toolbarBackground(Color(.systemBackground), for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         .overlay {
             if state.showSplash {

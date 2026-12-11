@@ -84,7 +84,9 @@ final class QQMusicAPIService: PlatformService {
         guard cdInt(obj, "code") == 0 else { throw colderError("QQ musicu 上游错误 \(cdInt(obj, "code"))") }
         guard let req0 = obj["req_0"] as? [String: Any], cdInt(req0, "code") == 0,
               let d = req0["data"] as? [String: Any] else {
-            throw colderError("QQ musicu 返回缺数据")
+            let req0 = obj["req_0"] as? [String: Any] ?? [:]
+            AppLog.warn("QQ", "musicu \(module)/\(method) code=\(cdInt(req0, "code")) subcode=\(cdInt(req0, "subcode")) req键=\(req0.keys.sorted().joined(separator: ","))")
+            throw colderError("QQ musicu 返回缺数据（code=\(cdInt(req0, "code")) subcode=\(cdInt(req0, "subcode"))）")
         }
         if let sub = req0["subcode"] as? NSNumber, sub.intValue != 0 {
             throw colderError("QQ musicu subcode \(sub.intValue)")
@@ -818,6 +820,44 @@ final class QQMusicAPIService: PlatformService {
     /// 不是接口不存在。行字段多形态兜底解析；sid 取 songMid/mid，
     /// 取链走通用 QQ streamURL（云盘歌对上曲库才可播，播不了上层
     /// 接着走落雪，不编假地址）。
+    private func qqCloudWeb(param: [String: Any]) async throws -> [String: Any] {
+        let payload: [String: Any] = [
+            "comm": ["ct": 24, "cv": 0],
+            "req_1": ["module": "music.cloud.CloudSvr",
+                      "method": "GetCloudSongList", "param": param],
+        ]
+        guard let jsonData = ColderHTTP.jsonData(payload),
+              let jsonStr = String(data: jsonData, encoding: .utf8) else {
+            throw colderError("QQ 云盘请求构造失败")
+        }
+        var comps = URLComponents(string: Self.musicuURL)
+        comps?.queryItems = [
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "inCharset", value: "utf8"),
+            URLQueryItem(name: "outCharset", value: "utf-8"),
+            URLQueryItem(name: "data", value: jsonStr),
+        ]
+        guard let url = comps?.url else { throw colderError("QQ 云盘请求构造失败") }
+        var headers: [String: String] = [
+            "Referer": "https://y.qq.com/",
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+        ]
+        if let cookie = ColderCredentials.cookieHeader(for: .qq) { headers["Cookie"] = cookie }
+        let (respData, resp) = try await ColderHTTP.fetch(url: url, headers: headers, timeout: 25)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(respData) else {
+            throw colderError("QQ 云盘 HTTP \(resp.statusCode)")
+        }
+        let req = (obj["req_1"] as? [String: Any]) ?? (obj["req_0"] as? [String: Any]) ?? [:]
+        let code = cdInt(req, "code")
+        let subcode = cdInt(req, "subcode")
+        AppLog.info("云盘", "QQ 云盘 GetCloudSongList code=\(code) subcode=\(subcode) req键=\(req.keys.sorted().joined(separator: ","))")
+        guard code == 0, let d = req["data"] as? [String: Any] else {
+            throw colderError("QQ 云盘上游拒绝 code=\(code) subcode=\(subcode)")
+        }
+        AppLog.info("云盘", "QQ 云盘 data键=\(d.keys.sorted().joined(separator: ","))")
+        return d
+    }
+
     func cloudSongs(page: Int = 1, pageSize: Int = 100) async throws -> [Track] {
         guard isLoggedIn else { throw colderError("QQ 未登录，云盘不可用") }
         let param: [String: Any] = [
@@ -825,13 +865,23 @@ final class QQMusicAPIService: PlatformService {
             "offset": (page - 1) * pageSize, "limit": pageSize,
             "start": (page - 1) * pageSize, "count": pageSize,
         ]
+        // 网页版云盘 XHR 同款构造：GET musicu.fcg?format=json&data=
+        // {comm:{ct:24,cv:0},req_1:{module,method,param}} + 整罐 Cookie。
+        // 旧写法 android comm + req_0 POST 被拒（真机报 musicu 返回缺
+        // 数据，即 req_0 code 非 0）。本地实测未登录 req_1 code=500003
+        // subcode=860100001（需登录），构造本身通。
         let data: [String: Any]
         do {
-            data = try await musicuAuth(module: "music.cloud.CloudSvr",
-                                        method: "GetCloudSongList", param: param)
+            data = try await qqCloudWeb(param: param)
         } catch {
-            AppLog.error("云盘", "QQ 云盘 GetCloudSongList 失败 page=\(page)：\(error.localizedDescription)")
-            throw colderError("QQ 云盘加载失败：\(error.localizedDescription)")
+            AppLog.warn("云盘", "QQ 云盘网页构造失败 page=\(page)：\(error.localizedDescription)，退 android 构造")
+            do {
+                data = try await musicuAuth(module: "music.cloud.CloudSvr",
+                                            method: "GetCloudSongList", param: param)
+            } catch {
+                AppLog.error("云盘", "QQ 云盘 GetCloudSongList 失败 page=\(page)：\(error.localizedDescription)")
+                throw colderError("QQ 云盘加载失败：\(error.localizedDescription)")
+            }
         }
         var rows = cdArr(data, "songList")
         if rows.isEmpty { rows = cdArr(data, "songlist") }

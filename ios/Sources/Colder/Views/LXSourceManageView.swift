@@ -24,7 +24,7 @@ struct LXSourceManageView: View {
             } header: {
                 Text("添加自定义源")
             } footer: {
-                Text("支持 lx-music 自定义源脚本链接（GitHub 链接自动转 raw）。最多 20 个，单脚本 1MB。源脚本只存本机。")
+                Text("宿主协议 lx.version 2.0.0（lx-music 最新协议，桌面 2.12.7 / 移动 1.9.4 同款；2.0.0 是协议版号不是旧版）。支持 lx-music 自定义源脚本链接（GitHub 链接自动转 raw）。最多 20 个，单脚本 1MB。源脚本只存本机。")
             }
 
             Section {
