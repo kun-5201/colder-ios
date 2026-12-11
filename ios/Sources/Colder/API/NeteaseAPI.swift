@@ -362,13 +362,14 @@ final class NeteaseAPIService: PlatformService {
             AppLog.error("取链-网易", "歌曲 id 无效（非数字） sid长度=\(track.sid.count)")
             throw colderError("网易歌曲 id 无效")
         }
-        let ladder = ["lossless", "exhigh", "higher", "standard"]
+        let ladder = ["hires", "lossless", "exhigh", "higher", "standard"]
         let startIdx: Int
         switch track.quality?.lowercased() {
-        case "flac", "lossless", "hires": startIdx = 0
-        case "320k", "exhigh": startIdx = 1
-        case "192k", "higher": startIdx = 2
-        case "128k", "standard": startIdx = 3
+        case "hires": startIdx = 0
+        case "flac", "lossless": startIdx = 1
+        case "320k", "exhigh": startIdx = 2
+        case "192k", "higher": startIdx = 3
+        case "128k", "standard": startIdx = 4
         default: startIdx = 0
         }
         var lastError: Error?
@@ -528,6 +529,90 @@ final class NeteaseAPIService: PlatformService {
             return rows.compactMap { toTrack($0) }
         } catch {
             return []
+        }
+    }
+}
+
+
+// MARK: - 网易云盘（我的云盘，网盘功能 2026-12-12）
+//
+// 流程照 lizikun 网盘做法（NativeBridge 云盘段，只学流程/接口）：
+// POST weapi /v1/cloud/get（/api/user/cloud），MUSIC_U 登录；行只有
+// songId/songName/artist/album/fileSize/fileName，没有封面/时长，
+// 封面/时长靠 /v3/song/detail 按 id 批量补（补不到就留空，界面渐变占位，
+// 不丢歌、不编假封面）。取链不用专用接口：云盘 songId 直接走现有
+// streamURL(for:) 官方取链（lizikun 同款）。
+// 编排/匹配/缓存见 API/CloudDisk.swift；这里只提供单页列表。
+
+extension NeteaseAPIService {
+    private var hasMusicU: Bool {
+        !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty
+    }
+
+    /// 云盘列表一页。未登录直接抛错；上游 code 非 200 也抛错（登录过期等），
+    /// 界面如实显示，不回空列表装没歌。
+    func cloudSongs(limit: Int = 200, offset: Int = 0) async throws -> [Track] {
+        guard hasMusicU else { throw colderError("网易未登录，云盘不可用") }
+        let data = try await weapiRequest("/v1/cloud/get",
+                                          ["limit": limit, "offset": offset])
+        let code = cdInt(data, "code")
+        guard code == 200 else {
+            AppLog.error("云盘", "网易云盘列表上游 code=\(code)")
+            throw colderError("网易云盘加载失败（code=\(code)，登录可能已过期）")
+        }
+        // 行在 data 数组（个别形状下 data.songs / songs），都认。
+        var rows = cdArr(data, "data")
+        if rows.isEmpty { rows = cdArr(cdDict(data, "data"), "songs") }
+        if rows.isEmpty { rows = cdArr(data, "songs") }
+        var tracks: [Track] = []
+        for row in rows {
+            let id = cdStrOrNum(row, "songId").isEmpty ? cdStrOrNum(row, "id") : cdStrOrNum(row, "songId")
+            let name = cdFirstStr(row, "songName", "name")
+            guard !id.isEmpty, !name.isEmpty else { continue }
+            let artist = cdFirstStr(row, "artist", "artists")
+            tracks.append(Track(
+                sid: id, platform: .netease,
+                title: name,
+                artist: artist.isEmpty ? "未知歌手" : artist,
+                album: cdStr(row, "album")))
+        }
+        AppLog.info("云盘", "网易云盘列表 offset=\(offset)：上游 \(rows.count) 行，归一化 \(tracks.count) 首")
+        return await fillCloudDetail(tracks)
+    }
+
+    /// 批量补封面/时长/专辑：/v3/song/detail（c 为 [{id}] 的 JSON 串，
+    /// 与 playlistTracks 同款）。detail 行不走 toTrack（它没封面就丢歌，
+    /// 云盘歌没封面也要留），只取 al.picUrl / dt / al.name 往回填。
+    /// 补全失败原样返回，不拦列表。
+    private func fillCloudDetail(_ tracks: [Track]) async -> [Track] {
+        let ids = tracks.compactMap { Int($0.sid) }
+        guard !ids.isEmpty else { return tracks }
+        var detail: [String: (cover: URL?, duration: TimeInterval, album: String)] = [:]
+        var start = 0
+        while start < ids.count {
+            let batch = Array(ids[start..<min(start + 500, ids.count)])
+            let cJSON = "[" + batch.map { "{\"id\":\($0)}" }.joined(separator: ",") + "]"
+            if let songData = try? await weapiRequest("/v3/song/detail", ["c": cJSON]) {
+                for song in cdArr(songData, "songs") {
+                    let sid = cdStrOrNum(song, "id")
+                    guard !sid.isEmpty else { continue }
+                    let album = cdDict(song, "al").isEmpty ? cdDict(song, "album") : cdDict(song, "al")
+                    let dt = cdInt(song, "dt") != 0 ? cdInt(song, "dt") : cdInt(song, "duration")
+                    detail[sid] = (playlistCoverURL(cdFirstStr(album, "picUrl", "blurPicUrl")),
+                                   TimeInterval(dt) / 1000,
+                                   cdStr(album, "name"))
+                }
+            }
+            start += batch.count
+        }
+        guard !detail.isEmpty else { return tracks }
+        return tracks.map { track in
+            guard let d = detail[track.sid] else { return track }
+            var t = track
+            if t.coverURL == nil { t.coverURL = d.cover }
+            if t.duration == 0 { t.duration = d.duration }
+            if t.album.isEmpty { t.album = d.album }
+            return t
         }
     }
 }

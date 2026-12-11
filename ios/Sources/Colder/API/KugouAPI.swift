@@ -435,7 +435,7 @@ final class KugouAPIService: PlatformService {
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
-    private func kugouTrack(_ raw: [String: Any]) -> Track? {
+    private func kugouTrack(_ raw: [String: Any], requireCover: Bool = true) -> Track? {
         let base = cdDict(raw, "base")
         let audioInfo = (raw["audio_info"] as? [String: Any]) ?? (raw["audioInfo"] as? [String: Any]) ?? [:]
         let hash = cdFirstStr(raw, "FileHash", "fileHash", "hash", "Hash", "audio_hash", "audioHash", "kgHash").uppercased()
@@ -443,8 +443,12 @@ final class KugouAPIService: PlatformService {
         let finalHash = hash.isEmpty ? hash2 : hash
         guard !finalHash.isEmpty else { return nil }
         // 封面规则（SPEC.md）：无真实封面的歌不进 recommend/search 列表。
+        // 云盘列表例外（requireCover=false）：用户自己的文件没封面也要能看能播，
+        // 界面用渐变占位，不拿假封面顶。
         let cover = Self.coverOf(raw)
-        guard !cover.isEmpty, URL(string: cover) != nil else { return nil }
+        if requireCover {
+            guard !cover.isEmpty, URL(string: cover) != nil else { return nil }
+        }
         var rawTitle = cdFirstStr(raw, "SongName", "songname", "songName", "ori_audio_name", "oriAudioName",
                                   "OriSongName", "ori_song_name", "oriSongName", "FileName", "filename", "fileName",
                                   "name", "audio_name")
@@ -477,7 +481,7 @@ final class KugouAPIService: PlatformService {
             title: title.isEmpty ? "未知歌曲" : title,
             artist: artists.isEmpty ? "未知歌手" : artists.joined(separator: " / "),
             album: albumName,
-            coverURL: URL(string: cover),
+            coverURL: cover.isEmpty ? nil : URL(string: cover),
             duration: TimeInterval(duration) / 1000
         )
     }
@@ -845,7 +849,9 @@ final class KugouAPIService: PlatformService {
         let name = cdFirstStr(raw, "name", "listname", "specialname")
         var creator = cdFirstStr(raw, "nickname", "username", "creator_name", "list_create_username")
         if creator.isEmpty { creator = Self.artistsOf(raw).joined(separator: " / ") }
-        let trackCount = cdFirstInt(raw, "song_count", "count", "m_count", "total", "music_num")
+        // 精选歌单行曲数在 percount（2026-12-12 本地实测 special_list 行），
+        // 我的歌单行在 count；都收。
+        let trackCount = cdFirstInt(raw, "song_count", "count", "percount", "per_count", "m_count", "total", "music_num")
         let cover = Self.coverOf(raw)
         return Playlist(
             sid: sid, platform: .kugou,
@@ -856,6 +862,40 @@ final class KugouAPIService: PlatformService {
         )
     }
 
+    /// 歌单接口失败原因：带接口路径 + http + 上游业务码 + 上游文案，
+    /// 记 AppLog「酷狗歌单」并存进 ColderLoadErrors 给界面显示，
+    /// 不再回空列表装「暂无歌单」。不记凭证。
+    /// loginHint=true（我的歌单）时 http 200 + 上游拒 = 登录失效
+    /// （本地实测：无 token 业务码 20010、假 token 20017，均 status=0）。
+    private func playlistFailure(_ interface: String, kind: ColderLoadErrors.Kind,
+                                 res: KGResponse, loginHint: Bool = false) -> NSError {
+        let code = Self.upstreamErrorCode(res.json)
+        let upstreamMsg = res.json.map { cdFirstStr($0, "errmsg", "error_msg", "error", "msg") } ?? ""
+        let reason: String
+        if loginHint && res.httpStatus == 200 {
+            reason = "酷狗登录已失效，请重新登录"
+        } else if !upstreamMsg.isEmpty {
+            reason = upstreamMsg
+        } else if res.json == nil {
+            reason = "酷狗回包无法解析"
+        } else {
+            reason = "酷狗上游拒绝请求"
+        }
+        let text = "\(reason)（接口 \(interface)，http=\(res.httpStatus)，业务码=\(code)）"
+        AppLog.error("酷狗歌单", text)
+        ColderLoadErrors.record(text, platform: .kugou, kind: kind)
+        return colderError(text, code: code == 0 ? 2 : code)
+    }
+
+    /// 网络层抛错（无 http/业务码）：同样带接口名记日志+存界面原因。
+    private func playlistNetworkFailure(_ interface: String, kind: ColderLoadErrors.Kind,
+                                        error: Error) -> NSError {
+        let text = "酷狗歌单请求失败（接口 \(interface)）：\(error.localizedDescription)"
+        AppLog.error("酷狗歌单", text)
+        ColderLoadErrors.record(text, platform: .kugou, kind: kind)
+        return colderError(text)
+    }
+
     /// 推荐歌单（精选歌单）：POST 网关 /v2/special_recommend，
     /// x-router specialrec.service.kugou.com；body 为标准族
     /// appid 1005 / clientver 20489，key = signParamsKey(秒时间戳)，
@@ -863,100 +903,316 @@ final class KugouAPIService: PlatformService {
     /// 回包歌单在 data.special_list。
     /// （Lizi 另有 yueku 热门歌单一条 http 明文路，iOS ATS 默认拦 http，
     /// 这里不走，只用网关 https 这条。）
+    /// 本地实测（2026-12-12，无登录态原样复刻）：http 200、status=1、
+    /// special_list 35 条；带假 token/假 Cookie 也不拒。失败一律抛错
+    /// 并把业务码留给界面，不再静默回空。
     func recommendedPlaylists() async throws -> [Playlist] {
+        let interface = "/v2/special_recommend"
+        ColderLoadErrors.clear(platform: .kugou, kind: .recommendedPlaylists)
+        let dev = device
+        let sec = String(Int(Date().timeIntervalSince1970))
+        let body: JVal = .o([
+            ("appid", .i(1005)),
+            ("mid", .s(dev.mid)),
+            ("clientver", .i(20489)),
+            ("platform", .s("android")),
+            ("clienttime", .s(sec)),
+            ("userid", .i(Int(login.userid) ?? 0)),
+            ("module_id", .i(1)),
+            ("page", .i(1)),
+            ("pagesize", .i(30)),
+            ("key", .s(Self.signParamsKey(data: sec))),
+            ("special_recommend", .o([
+                ("withtag", .i(1)), ("withsong", .i(1)), ("sort", .i(1)),
+                ("ugc", .i(1)), ("is_selected", .i(0)), ("withrecommend", .i(1)),
+                ("area_code", .i(1)), ("categoryid", .i(0)),
+            ])),
+            ("req_multi", .i(1)),
+            ("retrun_min", .i(5)),
+            ("return_special_falg", .i(1)),
+        ])
+        let res: KGResponse
         do {
-            let dev = device
-            let sec = String(Int(Date().timeIntervalSince1970))
-            let body: JVal = .o([
-                ("appid", .i(1005)),
-                ("mid", .s(dev.mid)),
-                ("clientver", .i(20489)),
-                ("platform", .s("android")),
-                ("clienttime", .s(sec)),
-                ("userid", .i(Int(login.userid) ?? 0)),
-                ("module_id", .i(1)),
-                ("page", .i(1)),
-                ("pagesize", .i(30)),
-                ("key", .s(Self.signParamsKey(data: sec))),
-                ("special_recommend", .o([
-                    ("withtag", .i(1)), ("withsong", .i(1)), ("sort", .i(1)),
-                    ("ugc", .i(1)), ("is_selected", .i(0)), ("withrecommend", .i(1)),
-                    ("area_code", .i(1)), ("categoryid", .i(0)),
-                ])),
-                ("req_multi", .i(1)),
-                ("retrun_min", .i(5)),
-                ("return_special_falg", .i(1)),
-            ])
-            let res = try await gateway(path: "/v2/special_recommend", method: "POST",
-                                        body: body, xRouter: "specialrec.service.kugou.com")
-            let items = Self.firstListArray(res.json, keys: ["special_list", "list", "lists"])
-            return items.compactMap { kugouPlaylist($0) }
+            res = try await gateway(path: interface, method: "POST",
+                                    body: body, xRouter: "specialrec.service.kugou.com")
         } catch {
-            return []
+            throw playlistNetworkFailure(interface, kind: .recommendedPlaylists, error: error)
         }
+        guard Self.upstreamStatus(res.json) == 1 else {
+            throw playlistFailure(interface, kind: .recommendedPlaylists, res: res)
+        }
+        let items = Self.firstListArray(res.json, keys: ["special_list", "list", "lists"])
+        let playlists = items.compactMap { kugouPlaylist($0) }
+        AppLog.info("酷狗歌单", "推荐歌单 \(interface) 原始=\(items.count) 解析=\(playlists.count)")
+        guard !playlists.isEmpty else {
+            let text = items.isEmpty
+                ? "酷狗推荐歌单上游返回空列表（接口 \(interface)，业务码=\(Self.upstreamErrorCode(res.json))）"
+                : "酷狗推荐歌单解析失败：原始 \(items.count) 条无一可用（接口 \(interface)）"
+            AppLog.error("酷狗歌单", text)
+            ColderLoadErrors.record(text, platform: .kugou, kind: .recommendedPlaylists)
+            throw colderError(text)
+        }
+        return playlists
     }
 
     /// 我的歌单：POST 网关 /v7/get_all_list，x-router
     /// cloudlist.service.kugou.com；body {userid, token, total_ver 979,
     /// type 2, page, pagesize}，params {plat 1, userid, token}。
-    /// 未登录回空；上游状态非 1（token 失效等）也回空。
-    /// 行里 source == 2 或带 musiclib_id 的是收藏专辑，不是歌单，滤掉。
+    /// 未登录回空（界面提示去登录）；已登录但上游拒（token 失效，
+    /// 本地实测业务码 20010/20017）抛错带业务码，界面显示重登提示，
+    /// 不再回空装「暂无歌单」。
+    /// 行里 source == 2 或 musiclib_id 有真值的是收藏专辑，不是歌单，
+    /// 滤掉；musiclib_id 只是带个 0/空值时不算专辑（旧写法
+    /// `item["musiclib_id"] != nil` 会把带 0 值的普通歌单整批误杀）。
     func myPlaylists() async throws -> [Playlist] {
         guard isLoggedIn else { return [] }
-        do {
-            let body: JVal = .o([
-                ("userid", .s(login.userid)),
-                ("token", .s(login.token)),
-                ("total_ver", .i(979)),
-                ("type", .i(2)),
-                ("page", .i(1)),
-                ("pagesize", .i(50)),
-            ])
-            let res = try await gateway(path: "/v7/get_all_list", method: "POST",
-                                        params: ["plat": "1", "userid": login.userid,
-                                                 "token": login.token],
-                                        body: body, xRouter: "cloudlist.service.kugou.com")
-            guard Self.upstreamStatus(res.json) == 1 else { return [] }
-            let items = Self.firstListArray(res.json, keys: ["info", "list", "lists"])
-            return items.compactMap { item in
-                if cdInt(item, "source") == 2 { return nil }
-                if item["musiclib_id"] != nil || item["musicLibId"] != nil { return nil }
-                return kugouPlaylist(item)
-            }
-        } catch {
-            return []
+        let interface = "/v7/get_all_list"
+        ColderLoadErrors.clear(platform: .kugou, kind: .myPlaylists)
+        guard !login.userid.isEmpty else {
+            let text = "酷狗登录信息不完整（缺 userid），请重新登录（接口 \(interface)）"
+            AppLog.error("酷狗歌单", text)
+            ColderLoadErrors.record(text, platform: .kugou, kind: .myPlaylists)
+            throw colderError(text)
         }
+        let body: JVal = .o([
+            ("userid", .s(login.userid)),
+            ("token", .s(login.token)),
+            ("total_ver", .i(979)),
+            ("type", .i(2)),
+            ("page", .i(1)),
+            ("pagesize", .i(50)),
+        ])
+        let res: KGResponse
+        do {
+            res = try await gateway(path: interface, method: "POST",
+                                    params: ["plat": "1", "userid": login.userid,
+                                             "token": login.token],
+                                    body: body, xRouter: "cloudlist.service.kugou.com")
+        } catch {
+            throw playlistNetworkFailure(interface, kind: .myPlaylists, error: error)
+        }
+        guard Self.upstreamStatus(res.json) == 1 else {
+            throw playlistFailure(interface, kind: .myPlaylists, res: res, loginHint: true)
+        }
+        let items = Self.firstListArray(res.json, keys: ["info", "list", "lists"])
+        var filteredAlbums = 0
+        let playlists = items.compactMap { item -> Playlist? in
+            let musiclibId = cdStrOrNum(item, "musiclib_id").isEmpty
+                ? cdStrOrNum(item, "musicLibId") : cdStrOrNum(item, "musiclib_id")
+            if cdInt(item, "source") == 2 || (!musiclibId.isEmpty && musiclibId != "0") {
+                filteredAlbums += 1
+                return nil
+            }
+            return kugouPlaylist(item)
+        }
+        AppLog.info("酷狗歌单", "我的歌单 \(interface) 原始=\(items.count) 滤掉专辑=\(filteredAlbums) 解析=\(playlists.count)")
+        if !items.isEmpty && playlists.isEmpty && filteredAlbums < items.count {
+            let text = "酷狗我的歌单解析失败：原始 \(items.count) 条无一可用（接口 \(interface)）"
+            AppLog.error("酷狗歌单", text)
+            ColderLoadErrors.record(text, platform: .kugou, kind: .myPlaylists)
+            throw colderError(text)
+        }
+        return playlists
     }
 
     /// 歌单歌曲：GET 网关 /pubsongs/v2/get_other_list_file_nofilt，
     /// params 带 global_collection_id（即歌单 sid）/ begin_idx / pagesize；
     /// 每页 100 首，最多翻 10 页，歌曲行走 firstSongArray + kugouTrack。
+    /// 本地实测（2026-12-12，无登录态）：推荐歌单首条 gid 取曲
+    /// http 200、status=1、data.songs 35 首、35 首全有 hash 与 cover。
+    /// 详情是用户点开的歌单，无封面的歌不丢（requireCover=false，
+    /// 界面渐变占位；封面规则只管 recommend/search 列表）。
+    /// 第一页上游拒/网络失败抛错带业务码；已拿到歌后翻页失败只记
+    /// 日志、保留已拿到的，不整页变空。
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
-        guard !playlist.sid.isEmpty else { return [] }
+        let interface = "/pubsongs/v2/get_other_list_file_nofilt"
+        ColderLoadErrors.clear(platform: .kugou, kind: .playlistTracks)
+        guard !playlist.sid.isEmpty else {
+            let text = "酷狗歌单 id 为空，无法取曲（接口 \(interface)）"
+            AppLog.error("酷狗歌单", text)
+            ColderLoadErrors.record(text, platform: .kugou, kind: .playlistTracks)
+            throw colderError(text)
+        }
         var tracks: [Track] = []
         var seen = Set<String>()
         for page in 0..<10 {
+            let res: KGResponse
             do {
-                let res = try await gateway(
-                    path: "/pubsongs/v2/get_other_list_file_nofilt", method: "GET",
+                res = try await gateway(
+                    path: interface, method: "GET",
                     params: ["area_code": "1", "begin_idx": String(page * 100),
                              "plat": "1", "type": "1", "mode": "1", "personal_switch": "1",
                              "extend_fields": "abtags,hot_cmt,popularization",
                              "pagesize": "100",
                              "global_collection_id": playlist.sid])
-                let rows = Self.firstSongArray(res.json)
-                if rows.isEmpty { break }
-                for row in rows {
-                    if let track = kugouTrack(row), !seen.contains(track.id) {
-                        seen.insert(track.id)
-                        tracks.append(track)
-                    }
-                }
-                if rows.count < 100 { break }
             } catch {
+                if tracks.isEmpty {
+                    throw playlistNetworkFailure(interface, kind: .playlistTracks, error: error)
+                }
+                AppLog.warn("酷狗歌单", "歌单歌曲 \(interface) 第\(page + 1)页请求失败，保留已取 \(tracks.count) 首：\(error.localizedDescription)")
                 break
             }
+            guard Self.upstreamStatus(res.json) == 1 else {
+                if tracks.isEmpty {
+                    throw playlistFailure(interface, kind: .playlistTracks, res: res)
+                }
+                AppLog.warn("酷狗歌单", "歌单歌曲 \(interface) 第\(page + 1)页上游拒 业务码=\(Self.upstreamErrorCode(res.json))，保留已取 \(tracks.count) 首")
+                break
+            }
+            let rows = Self.firstSongArray(res.json)
+            if rows.isEmpty {
+                if page == 0 && playlist.trackCount > 0 {
+                    let text = "酷狗歌单歌曲上游返回空列表（歌单标称 \(playlist.trackCount) 首，接口 \(interface)，业务码=\(Self.upstreamErrorCode(res.json))）"
+                    AppLog.error("酷狗歌单", text)
+                    ColderLoadErrors.record(text, platform: .kugou, kind: .playlistTracks)
+                    throw colderError(text)
+                }
+                break
+            }
+            var parsedThisPage = 0
+            for row in rows {
+                if let track = kugouTrack(row, requireCover: false), !seen.contains(track.id) {
+                    seen.insert(track.id)
+                    tracks.append(track)
+                    parsedThisPage += 1
+                }
+            }
+            AppLog.info("酷狗歌单", "歌单歌曲 \(interface) 第\(page + 1)页 原始=\(rows.count) 解析=\(parsedThisPage) 累计=\(tracks.count)")
+            if rows.count < 100 { break }
+        }
+        if tracks.isEmpty && playlist.trackCount > 0 {
+            let text = "酷狗歌单歌曲解析失败：歌单标称 \(playlist.trackCount) 首但无一可用（接口 \(interface)）"
+            AppLog.error("酷狗歌单", text)
+            ColderLoadErrors.record(text, platform: .kugou, kind: .playlistTracks)
+            throw colderError(text)
         }
         return tracks
+    }
+}
+
+
+// MARK: - 酷狗云盘（我的云盘，网盘功能 2026-12-12）
+//
+// 流程照 lizikun 网盘做法（FoliaKugou user_cloud / user_cloud_url，只学
+// 流程/接口）：
+// - 列表：POST mcloudservice.kugou.com/v1/get_list，与 playlist_del 同一套
+//   AES+RSA——body 是 AES 密文原始字节（不是 base64 串），params 带 RSA
+//   PKCS1 大写 hex 的 p 与 signParamsKey(秒时间戳，标准 appid 1005 /
+//   clientver 20489)；clearDefault 且不签名；回包 AES 解密。
+// - 取链：GET 网关 /bsstrackercdngz/v2/query_musicclound_url，
+//   key=signCloudKey（MD5("musicclound" + hash小写 + pid + 盐)）。
+// 编排/匹配/缓存见 API/CloudDisk.swift；这里只提供单页列表与单首取链。
+
+/// 云盘行：Track 之外还要 album_audio_id / audio_id，云盘取链要用，
+/// Track 模型没有这两个字段，由 CloudDiskResolver 旁路缓存。
+struct KugouCloudSong {
+    var track: Track
+    var albumAudioId: Int
+    var audioId: Int
+}
+
+extension KugouAPIService {
+    /// 云盘 key 盐（signCloudKey）。
+    private static var signCloudKeySalt: String { "ebd1ac3134c880bda6a2194537843caa0162e2e7" }
+
+    private static func signCloudKey(hash: String, pid: Int) -> String {
+        ColderCrypto.md5Hex("musicclound" + hash + String(pid) + signCloudKeySalt)
+    }
+
+    /// 云盘列表一页（pagesize 上限 50）。未登录直接抛错（调用方先查登录态，
+    /// 这里再守一道，不拿空 token 去打上游）。回包解不开/状态不对也抛错，
+    /// 界面如实显示，不回空列表装没歌。
+    func cloudSongs(page: Int, pagesize: Int = 50) async throws -> [KugouCloudSong] {
+        guard isLoggedIn else { throw colderError("酷狗未登录，云盘不可用") }
+        let clienttime = Int(Date().timeIntervalSince1970)
+        let dataJSON = Self.jsonString(.o([
+            ("page", .i(max(1, page))),
+            ("pagesize", .i(min(max(pagesize, 1), 50))),
+            ("getkmr", .i(1)),
+        ]))
+        guard let aes = Self.aesEncryptJSON(dataJSON) else {
+            throw colderError("酷狗云盘请求加密失败")
+        }
+        let pJSON = Self.jsonString(.o([
+            ("aes", .s(aes.key)),
+            ("uid", .i(Int(login.userid) ?? 0)),
+            ("token", .s(login.token)),
+        ]))
+        guard let p = rsaPKCS1EncryptHex(pJSON)?.uppercased(),
+              let cipherBytes = Data(base64Encoded: aes.base64, options: .ignoreUnknownCharacters) else {
+            throw colderError("酷狗云盘请求加密失败")
+        }
+        // signParamsKey 是标准族（appid 1005 / clientver 20489），与 params
+        // 里的 appid/clientver 必须同族，混族上游报 20006。
+        let params: [String: String] = [
+            "clienttime": String(clienttime),
+            "mid": device.mid,
+            "key": Self.signParamsKey(data: String(clienttime)),
+            "clientver": "20489",
+            "appid": "1005",
+            "p": p,
+        ]
+        let res = try await gateway(path: "/v1/get_list",
+                                    baseURL: "https://mcloudservice.kugou.com",
+                                    method: "POST", params: params,
+                                    bodyRaw: cipherBytes,
+                                    clearDefault: true, skipSignature: true)
+        // 成功回包是 AES 密文；未登录/参数错时上游回明文 JSON
+        // （2026-12-12 本地实测：status 0 / error_code 20010），两种都认，
+        // 明文错误把 error_code 如实报出来，不笼统说解不开。
+        let plain: [String: Any]
+        if let decrypted = Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key) {
+            plain = decrypted
+        } else if let rawJSON = res.json {
+            plain = rawJSON
+        } else {
+            AppLog.error("云盘", "酷狗云盘列表回包解不开 http=\(res.httpStatus) 字节=\(res.raw.count)")
+            throw colderError("酷狗云盘回包解不开（登录可能已过期）")
+        }
+        let status = Self.upstreamStatus(plain)
+        let errCode = Self.upstreamErrorCode(plain)
+        guard status == 1 else {
+            AppLog.error("云盘", "酷狗云盘列表上游状态不对 status=\(status) error_code=\(errCode)")
+            throw colderError("酷狗云盘加载失败（error_code=\(errCode)，登录可能已过期）")
+        }
+        let rows = Self.firstSongArray(plain)
+        let songs = rows.compactMap { row -> KugouCloudSong? in
+            guard let track = kugouTrack(row, requireCover: false) else { return nil }
+            let audioInfo = (row["audio_info"] as? [String: Any]) ?? (row["audioInfo"] as? [String: Any]) ?? [:]
+            var albumAudioId = cdFirstInt(row, "album_audio_id", "albumAudioId", "album_audioId")
+            if albumAudioId == 0 { albumAudioId = cdFirstInt(audioInfo, "album_audio_id", "albumAudioId") }
+            var audioId = cdFirstInt(row, "audio_id", "audioId")
+            if audioId == 0 { audioId = cdFirstInt(audioInfo, "audio_id", "audioId") }
+            return KugouCloudSong(track: track, albumAudioId: albumAudioId, audioId: audioId)
+        }
+        AppLog.info("云盘", "酷狗云盘列表第 \(page) 页：上游 \(rows.count) 行，归一化 \(songs.count) 首")
+        return songs
+    }
+
+    /// 云盘取链：hash + album_audio_id + audio_id + 歌名。
+    /// 云盘文件实际档位未知，调用方 quality 回空串，不硬编 flac。
+    func cloudStreamURL(hash: String, name: String, albumAudioId: Int, audioId: Int) async throws -> URL {
+        let h = hash.lowercased()
+        guard !h.isEmpty else { throw colderError("酷狗云盘歌曲 hash 为空") }
+        let params: [String: String] = [
+            "hash": h, "ssa_flag": "is_fromtrack", "version": "20102", "ssl": "0",
+            "album_audio_id": String(albumAudioId), "pid": "20026",
+            "audio_id": String(audioId),
+            "kv_id": "2", "key": Self.signCloudKey(hash: h, pid: 20026),
+            "bucket": "musicclound", "name": name, "with_res_tag": "0",
+        ]
+        let res = try await withRegisterRetry {
+            try await gateway(path: "/bsstrackercdngz/v2/query_musicclound_url",
+                              method: "GET", params: params)
+        }
+        var payload = cdDict(res.json ?? [:], "data")
+        if payload.isEmpty { payload = res.json ?? [:] }
+        guard let urlStr = Self.audioUrlOf(payload["url"] ?? payload["play_url"]),
+              let url = URL(string: urlStr) else {
+            AppLog.error("云盘", "酷狗云盘取链无地址 http=\(res.httpStatus) status=\(Self.upstreamStatus(res.json)) error_code=\(Self.upstreamErrorCode(res.json))")
+            throw colderError("酷狗云盘取链失败")
+        }
+        AppLog.info("云盘", "酷狗云盘取链成功 地址=\(AppLog.safeURLString(urlStr)) 长度=\(urlStr.count)")
+        return url
     }
 }

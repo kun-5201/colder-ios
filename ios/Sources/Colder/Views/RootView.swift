@@ -24,6 +24,14 @@ struct RootView: View {
                 .tabItem { Label("我的", systemImage: "person.fill") }
                 .tag(4)
         }
+        .overlay {
+            if state.showSplash {
+                SplashView()
+                    .environmentObject(state)
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
+        }
         .fullScreenCover(isPresented: $state.showPlayer) {
             PlayerView()
                 .environmentObject(state)

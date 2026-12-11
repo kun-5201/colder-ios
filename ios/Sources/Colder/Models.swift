@@ -119,4 +119,9 @@ struct WallpaperVideo: Identifiable, Hashable {
     var title: String
     /// 该视频属于哪个平台的壁纸页（手动滑一张换一个平台时跟着切）
     var platform: Platform
+    /// 原图宽/高（列表 rw/rh），0=未知。按比例选池用。
+    var width: Int = 0
+    var height: Int = 0
+    /// K 档（列表 rlevel：4=4K 原图、3=2K 级、2=1080、1=720 级）。
+    var rlevel: Int = 0
 }

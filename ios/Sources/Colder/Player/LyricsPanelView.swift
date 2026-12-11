@@ -7,7 +7,7 @@ import SwiftUI
 /// - 无歌词显示「暂无歌词」，不编假歌词，不用 ♪。
 /// colder 的 LyricLine 只有起点（秒）+ 文本，无逐字/翻译，按整行显示。
 struct LyricsPanelView: View {
-    @ObservedObject var engine: PlayerEngine
+    @ObservedObject var engine: PlaybackStore
 
     private var lyrics: [LyricLine] { engine.lyrics }
 

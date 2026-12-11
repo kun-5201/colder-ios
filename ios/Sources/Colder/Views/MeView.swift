@@ -2,14 +2,23 @@ import SwiftUI
 
 /// “我”页：账号区（5 个平台各一行：平台名、昵称或“未登录”、会员标签；
 /// 落雪自定义源不用登录，不进账号列表，只在下面“音源”区管理），
-/// 点一行弹出登录组的 LoginSheet；下面是“落雪自定义源”入口和“关于 colder”。
+/// 点一行：已登录弹 AccountInfoSheet 账号信息，未登录/失效弹 LoginSheet 扫码；
+/// 下面是“落雪自定义源”入口和“关于 colder”。
 /// 注意：LoginSheet（登录组提供，ios/Sources/Colder/Auth/LoginSheet.swift，
 /// struct LoginSheet: View { init(platform: Platform) }）和
 /// LXSourceManageView（平台组提供）这两个文件还没出现，这里先按约定名字调用，
 /// 文件一到就能编过；没到之前整个模块编不过，见汇报。
 struct MeView: View {
     @EnvironmentObject private var state: ColderState
+    @ObservedObject private var membership = MembershipStore.shared
     @State private var loginPlatform: Platform?
+    /// 已登录点账号行打开账号信息页（不出二维码）；未登录/失效才走 loginPlatform 扫码。
+    @State private var accountPlatform: Platform?
+    /// 上次见到的账号表：账号新增/变化（登录成功）时自动查一次会员。
+    @State private var lastAccounts: [Platform: AuthStore.Account] = [:]
+    /// 默认音质（存 UserDefaults colder.audioQuality，默认高品质；
+    /// 进页时和播放器里切过的档同步，见 onAppear）。
+    @State private var audioQuality = AudioQuality.current
 
     /// 账号登录只算五平台（落雪不用登录，不算进平台数）。
     private var loginPlatforms: [Platform] {
@@ -25,7 +34,7 @@ struct MeView: View {
             List {
                 Section {
                     ForEach(loginPlatforms) { platform in
-                        Button { loginPlatform = platform } label: {
+                        Button { tapAccount(platform) } label: {
                             accountRow(platform)
                         }
                         .buttonStyle(.plain)
@@ -40,7 +49,35 @@ struct MeView: View {
                 } header: {
                     Text("账号 · 已登录 \(loggedInCount) / \(loginPlatforms.count) 个平台")
                 } footer: {
-                    Text("点一行登录该平台账号；已登录的账号左滑可退出登录。")
+                    Text("点一行登录该平台账号；已登录的点开看账号信息，左滑也可退出登录。")
+                }
+
+                Section {
+                    // 网盘：只有网易/酷狗有可用接口；QQ/汽水/波点如实标注没有，
+                    // 不给假入口。登录状态看账号区，点进去未登录会提示先登录。
+                    ForEach(loginPlatforms) { platform in
+                        if CloudDiskResolver.supports(platform) {
+                            NavigationLink {
+                                CloudDiskView(platform: platform)
+                            } label: {
+                                cloudRow(platform)
+                            }
+                        } else {
+                            HStack(spacing: 12) {
+                                Image(systemName: "icloud.slash")
+                                    .foregroundStyle(.secondary)
+                                Text("\(platform.displayName)网盘")
+                                Spacer()
+                                Text("没有可用网盘接口")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("网盘")
+                } footer: {
+                    Text("网易/酷狗登录后可看云盘里的歌并播放；官方取链失败时也会先到云盘里找这首歌。")
                 }
 
                 Section {
@@ -60,6 +97,27 @@ struct MeView: View {
                     }
                 } header: {
                     Text("音源")
+                }
+
+                Section {
+                    NavigationLink {
+                        AudioQualityPickerView(selection: $audioQuality) { quality in
+                            AudioQuality.select(quality, source: "我的-默认音质")
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "waveform")
+                                .foregroundStyle(.teal)
+                            Text("默认音质")
+                            Spacer()
+                            Text(audioQuality.displayName)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("播放")
+                } footer: {
+                    Text("之后取链的歌按这一档；播放器里切音质会让当前歌按新档重新取链。")
                 }
 
                 Section {
@@ -92,28 +150,81 @@ struct MeView: View {
             .sheet(item: $loginPlatform) { platform in
                 LoginSheet(platform: platform)
             }
+            .sheet(item: $accountPlatform) { platform in
+                AccountInfoSheet(platform: platform)
+            }
+        }
+        .onAppear {
+            // 音质可能刚在播放器里切过，进页同步当前档。
+            audioQuality = AudioQuality.current
+            // 进“我的”页刷新会员等级（已登录平台各查一次）。
+            lastAccounts = state.auth.accounts
+            membership.refresh(auth: state.auth)
+        }
+        .onChange(of: state.auth.accounts) { accounts in
+            // 登录成功（账号新增或换号）后自动查一次；登出清掉旧标签。
+            for platform in loginPlatforms {
+                if let account = accounts[platform] {
+                    if lastAccounts[platform] != account {
+                        membership.refresh(platform: platform, force: true)
+                    }
+                } else if lastAccounts[platform] != nil {
+                    membership.clear(platform)
+                }
+            }
+            lastAccounts = accounts
         }
         .withMiniPlayerBar()
+    }
+
+    /// 点账号行走向：已登录 → 账号信息页；未登录/登录失效 → 二维码登录。
+    /// 以前无条件弹 LoginSheet，已登录也出二维码，就是这个 bug。
+    private func tapAccount(_ platform: Platform) {
+        if state.auth.isLoggedIn(platform) {
+            AppLog.info("登录", "点账号行 平台=\(platform.displayName) 登录态=已登录 走向=账号信息")
+            accountPlatform = platform
+        } else if state.auth.stalePlatforms.contains(platform) {
+            AppLog.info("登录", "点账号行 平台=\(platform.displayName) 登录态=已失效 走向=二维码")
+            loginPlatform = platform
+        } else {
+            AppLog.info("登录", "点账号行 平台=\(platform.displayName) 登录态=未登录 走向=二维码")
+            loginPlatform = platform
+        }
+    }
+
+    private func cloudRow(_ platform: Platform) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "icloud")
+                .foregroundStyle(platformColor(platform))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(platform.displayName)网盘")
+                Text(state.auth.isLoggedIn(platform) ? "查看云盘歌曲" : "未登录，登录后可用")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     @ViewBuilder
     private func accountRow(_ platform: Platform) -> some View {
         HStack(spacing: 12) {
-            Circle()
-                .fill(platformColor(platform))
-                .frame(width: 10, height: 10)
+            PlatformIconView(platform: platform, size: 28)
             Text(platform.displayName)
             Spacer()
             if let account = state.auth.accounts[platform] {
-                if let vip = account.vipLabel, !vip.isEmpty {
-                    Text(vip)
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.red.opacity(0.12))
-                        .foregroundStyle(.red)
-                        .clipShape(Capsule())
-                }
+                // 会员等级标签：以 MembershipStore 查询结果为准
+                // （VIP/SVIP/绿钻等细等级、非会员、未知、失败待更新），
+                // 登录时粗判定的 vipLabel 只在查到前垫底。
+                let badge = membership.badge(for: platform, fallback: account.vipLabel)
+                Text(badge.text)
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(badge.isMember
+                                ? Color.red.opacity(0.12)
+                                : Color.secondary.opacity(0.12))
+                    .foregroundStyle(badge.isMember ? Color.red : Color.secondary)
+                    .clipShape(Capsule())
                 Text(account.nickname)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

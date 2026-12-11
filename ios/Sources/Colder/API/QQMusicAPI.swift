@@ -311,6 +311,7 @@ final class QQMusicAPIService: PlatformService {
         let start: Int
         if let q = track.quality?.lowercased() {
             switch q {
+            case "hires": start = ladder.firstIndex(of: "hires") ?? 3
             case "flac": start = ladder.firstIndex(of: "flac") ?? 4
             case "320k": start = ladder.firstIndex(of: "320") ?? 5
             case "128k": start = ladder.firstIndex(of: "128") ?? 6

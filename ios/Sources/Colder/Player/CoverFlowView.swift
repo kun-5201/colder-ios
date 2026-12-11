@@ -9,7 +9,7 @@ import SwiftUI
 /// - 点两侧封面切歌；点当前封面 = 播放/暂停；
 /// - 封面未加载先显示歌名文字占位（深色渐变底，不许白底），图一到占位消失。
 struct CoverFlowView: View {
-    @ObservedObject var engine: PlayerEngine
+    @ObservedObject var engine: PlaybackStore
 
     /// 单张边长（调用方按屏宽给，如 min(240, 宽×0.55)）。
     var itemSize: CGFloat = 220

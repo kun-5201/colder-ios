@@ -1,0 +1,151 @@
+import SwiftUI
+
+/// 账号信息页：已登录时点“我”页账号行打开这个，不再出二维码。
+/// 显示平台图标、头像、昵称、会员等级/到期日（读 MembershipStore 快照，
+/// 没有就如实显示未知/查询中，不编），可刷新会员状态、退出登录。
+/// 只有未登录/登录失效才走 LoginSheet 扫码（走向在 MeView 决定，
+/// LoginSheet 里还有一道已登录拦截兜底）。
+struct AccountInfoSheet: View {
+    let platform: Platform
+
+    @EnvironmentObject private var state: ColderState
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var membership = MembershipStore.shared
+    @State private var confirmingLogout = false
+
+    private var account: AuthStore.Account? { state.auth.accounts[platform] }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        avatarView
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(account?.nickname ?? "未登录")
+                                .font(.headline)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                PlatformIconView(platform: platform, size: 18)
+                                Text(platform.displayName)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                if let account {
+                    Section("会员") {
+                        let badge = membership.badge(for: platform, fallback: account.vipLabel)
+                        HStack {
+                            Text("会员等级")
+                            Spacer()
+                            Text(badge.text)
+                                .foregroundStyle(badge.isMember ? Color.red : Color.secondary)
+                        }
+                        if let expiry = membership.snapshots[platform]?.expiry,
+                           membership.snapshots[platform]?.isMember == true {
+                            HStack {
+                                Text("到期日")
+                                Spacer()
+                                Text(Self.expiryText(expiry))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Button {
+                            AppLog.info("登录", "账号信息页刷新会员状态 平台=\(platform.displayName)")
+                            membership.refresh(platform: platform, force: true)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text("刷新会员状态")
+                                if membership.checking.contains(platform) {
+                                    ProgressView()
+                                }
+                            }
+                        }
+                        .disabled(membership.checking.contains(platform))
+                    }
+
+                    Section {
+                        Button("退出登录", role: .destructive) {
+                            confirmingLogout = true
+                        }
+                    }
+                } else {
+                    // 打开后账号没了（别处登出/失效）：如实显示，不出二维码，
+                    // 关掉后在账号行重新点即走扫码登录。
+                    Section {
+                        Text(state.auth.stalePlatforms.contains(platform)
+                             ? "登录已过期，关闭后点账号行重新扫码登录。"
+                             : "当前未登录，关闭后点账号行扫码登录。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("账号信息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .confirmationDialog("退出\(platform.displayName)登录？",
+                                isPresented: $confirmingLogout,
+                                titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) {
+                    AppLog.info("登录", "账号信息页退出登录 平台=\(platform.displayName)")
+                    ColderCredentialBridge.logout(platform, auth: state.auth)
+                    membership.clear(platform)
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .onAppear {
+                AppLog.info("登录", "打开账号信息页 平台=\(platform.displayName) 已登录=\(account != nil)")
+                if account != nil {
+                    membership.refresh(platform: platform)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var avatarView: some View {
+        if let url = account?.avatarURL {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image):
+                    image.resizable().scaledToFill()
+                default:
+                    avatarPlaceholder
+                }
+            }
+            .frame(width: 56, height: 56)
+            .clipShape(Circle())
+        } else {
+            avatarPlaceholder
+                .frame(width: 56, height: 56)
+                .clipShape(Circle())
+        }
+    }
+
+    private var avatarPlaceholder: some View {
+        ZStack {
+            Color.secondary.opacity(0.15)
+            Image(systemName: "person.fill")
+                .font(.system(size: 24))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private static func expiryText(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
+    }
+}

@@ -17,8 +17,10 @@ final class ColderState: ObservableObject {
     @Published var wallpaperIndex = 0
     @Published var wallpapers: [WallpaperVideo] = []
     @Published var showPlayer = false
+    /// 开幕动画是否显示（启动 true，约 2.5 秒或点按后淡出）。
+    @Published var showSplash = true
 
-    let player = PlayerEngine()
+    let player = PlaybackStore()
     let auth = AuthStore()
     let platforms = PlatformRegistry()
 
@@ -38,6 +40,9 @@ final class ColderState: ObservableObject {
         ColderCredentialBridge.restoreAccounts(into: auth)
         player.bind(registry: platforms)
         player.lxStreamResolver = { track in try await LXFallback.resolve(track: track) }
+        // 网盘兜底腿（官方 → 云盘 → 落雪，编排在 PlaybackStore）：网易/酷狗
+        // 云盘匹配取链，未命中抛错接着走落雪。
+        player.cloudStreamResolver = { track in try await CloudDiskResolver.resolve(track: track) }
         Task { await QQAuth.startRenewalLoop(auth: auth) }
         Task { _ = await QishuiAuth.refreshIfNeeded() }
         // 网易续期同 QQ 节奏：启动即查 + 每 30 分钟查（内部每日一次闸）

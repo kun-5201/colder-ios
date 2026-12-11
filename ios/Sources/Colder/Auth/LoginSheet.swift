@@ -21,6 +21,12 @@ struct LoginSheet: View {
     @State private var phase: Phase = .loading
     @State private var pollTask: Task<Void, Never>?
     @State private var errorMessage: String?
+    /// 打开时已是登录态：拦截不取码、不出二维码（正常走向在 MeView
+    /// 已分流到账号信息页，这里是防其他入口误弹的兜底）。
+    /// 只在 startFlow 里按打开瞬间判定，扫码登录成功后不会翻成这个状态。
+    @State private var alreadyLoggedIn = false
+    /// 汽水网页登录兜底（官方页面 WKWebView，见 QishuiWebLoginView）
+    @State private var showWebLogin = false
 
     private enum Phase: Equatable {
         case loading
@@ -34,9 +40,15 @@ struct LoginSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 20) {
+                PlatformIconView(platform: platform, size: 56)
                 Text(platform.displayName)
                     .font(.headline)
-                if platform == .lx {
+                if alreadyLoggedIn {
+                    Text("已登录\(state.auth.accounts[platform].map { "：\($0.nickname)" } ?? "")，无需扫码")
+                        .foregroundColor(.secondary)
+                    Button("关闭") { dismiss() }
+                        .buttonStyle(.borderedProminent)
+                } else if platform == .lx {
                     // 落雪自定义源无需登录（用户自己加源）
                     Text("落雪自定义源无需登录")
                         .foregroundColor(.secondary)
@@ -63,6 +75,16 @@ struct LoginSheet: View {
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal)
+                    if platform == .qishui {
+                        // 汽水兜底：扫码链任何一步失败都能改走官方网页登录
+                        Button("网页登录（官方页面）") {
+                            AppLog.info("登录", "汽水改走网页登录兜底 当前阶段=\(AppLog.scrub(String(describing: phase)))")
+                            stopPolling()
+                            showWebLogin = true
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(phase == .saving)
+                    }
                 }
                 Spacer()
             }
@@ -76,6 +98,19 @@ struct LoginSheet: View {
                 }
             }
             .interactiveDismissDisabled(phase == .saving)
+            .sheet(isPresented: $showWebLogin, onDismiss: {
+                if state.auth.isLoggedIn(platform) {
+                    // 网页登录成功：连登录页一起关
+                    dismiss()
+                } else if !alreadyLoggedIn {
+                    // 网页登录没登上就关掉：恢复扫码轮询（重新取码）
+                    refreshQR()
+                }
+            }) {
+                QishuiWebLoginView(auth: state.auth) {
+                    AppLog.info("登录", "汽水网页登录成功，关闭登录页")
+                }
+            }
             .task { startFlow() }
             .onDisappear { stopPolling() }
         }
@@ -173,6 +208,12 @@ struct LoginSheet: View {
 
     private func startFlow() {
         AppLog.info("登录", "打开登录页 平台=\(platform.displayName)")
+        guard !state.auth.isLoggedIn(platform) else {
+            // 已登录还弹到登录页：拦截，不取码不出二维码。
+            alreadyLoggedIn = true
+            AppLog.warn("登录", "已登录却打开登录页，拦截不取码 平台=\(platform.displayName) 走向=已登录提示")
+            return
+        }
         guard platform != .lx else {
             AppLog.info("登录", "落雪自定义源无需登录，不取码")
             return

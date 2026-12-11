@@ -1,0 +1,147 @@
+import SwiftUI
+
+/// 开幕动画（用户 2026-12-12 定：再做一个开幕动画，接入的也是哲风壁纸视频；
+/// 按屏幕比例选视频比例，都要 4K 或 2K）。
+///
+/// - 启动全屏播一条哲风动态壁纸视频（和首页壁纸同一批源，静音自动播放、
+///   resizeAspectFill 铺满不拉伸），约 2.5 秒淡出进首页，点任意处跳过。
+/// - 视频没拉到/加载慢：1.5 秒还没画面就退封面图或渐变底 + colder 名字，
+///   照常进首页，绝不白屏黑屏卡死。
+/// - 状态栏保持隐藏；开幕播放器独立，淡出后释放，不和首页壁纸抢。
+/// - 上次选用的视频地址存 UserDefaults，下次启动立即有画面；
+///   同时后台刷新列表更新缓存。
+struct SplashView: View {
+    @EnvironmentObject private var state: ColderState
+    @State private var video: WallpaperVideo?
+    @State private var videoReady = false
+    @State private var videoFailed = false
+    @State private var dismissed = false
+    @State private var opacity: Double = 1
+
+    private static let cacheKey = "colder.splash.videoURL"
+    private static let posterKey = "colder.splash.posterURL"
+
+    var body: some View {
+        GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.10, green: 0.12, blue: 0.22),
+                             Color(red: 0.35, green: 0.20, blue: 0.38)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .ignoresSafeArea()
+
+                if let posterURL = video?.posterURL {
+                    AsyncImage(url: posterURL) { phase in
+                        if case .success(let image) = phase {
+                            image.resizable().scaledToFill()
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                    .ignoresSafeArea()
+                }
+
+                if let video, !videoFailed {
+                    LoopingVideoView(url: video.url) {
+                        AppLog.warn("开幕", "开幕视频播放失败，退封面/渐变")
+                        videoFailed = true
+                    }
+                    .id(video.url)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .ignoresSafeArea()
+                    .onAppear {
+                        AppLog.info("开幕", "开幕视频加载 \(AppLog.safeURL(video.url)) 横屏=\(isLandscape)")
+                    }
+                }
+
+                VStack(spacing: 10) {
+                    Spacer()
+                    Text("colder")
+                        .font(.system(size: 52, weight: .bold, design: .serif))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.45), radius: 8, x: 0, y: 2)
+                    Text("音乐")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white.opacity(0.85))
+                    Spacer().frame(height: geo.size.height * 0.12)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                AppLog.info("开幕", "点按跳过开幕动画")
+                dismiss()
+            }
+            .task {
+                await run(isLandscape: isLandscape)
+            }
+        }
+        .opacity(opacity)
+        .statusBar(hidden: true)
+    }
+
+    private func run(isLandscape: Bool) async {
+        // 先用上次缓存的视频立即出画面。
+        if let cached = cachedVideo() {
+            video = cached
+            videoReady = true
+            AppLog.info("开幕", "开幕用缓存视频 \(AppLog.safeURL(cached.url))")
+        }
+        // 后台拉最新列表（按比例+清晰度选，见 WallpaperService），
+        // 1.5 秒内回来且还没画面就换上；超时不卡启动。
+        let fetchTask = Task { await WallpaperService.shared.fetchSplashVideos(landscape: isLandscape) }
+        let timeoutTask = Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            return [WallpaperVideo]()
+        }
+        let videos = await withTaskGroup(of: [WallpaperVideo].self) { group in
+            group.addTask { await fetchTask.value }
+            group.addTask { await timeoutTask.value }
+            let first = await group.next() ?? []
+            group.cancelAll()
+            return first
+        }
+        if !videos.isEmpty {
+            let picked = WallpaperService.pickSplashVideo(from: videos, landscape: isLandscape)
+            if let picked {
+                saveCache(picked)
+                if !videoReady {
+                    video = picked
+                    videoReady = true
+                    AppLog.info("开幕", "开幕视频选用 \(AppLog.safeURL(picked.url)) 分辨率=\(picked.width)x\(picked.height)")
+                }
+            }
+        } else if !videoReady {
+            AppLog.warn("开幕", "开幕视频 1.5 秒内没拉到，退封面/渐变+名字")
+        }
+        // 总时长约 2.5 秒淡出。
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        dismiss()
+    }
+
+    private func dismiss() {
+        guard !dismissed else { return }
+        dismissed = true
+        withAnimation(.easeOut(duration: 0.45)) {
+            opacity = 0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            state.showSplash = false
+        }
+    }
+
+    private func cachedVideo() -> WallpaperVideo? {
+        guard let s = UserDefaults.standard.string(forKey: Self.cacheKey),
+              let url = URL(string: s) else { return nil }
+        let poster = UserDefaults.standard.string(forKey: Self.posterKey)
+            .flatMap { URL(string: $0) }
+        return WallpaperVideo(url: url, posterURL: poster, title: "哲风壁纸",
+                              platform: .netease)
+    }
+
+    private func saveCache(_ video: WallpaperVideo) {
+        UserDefaults.standard.set(video.url.absoluteString, forKey: Self.cacheKey)
+        UserDefaults.standard.set(video.posterURL?.absoluteString, forKey: Self.posterKey)
+    }
+}

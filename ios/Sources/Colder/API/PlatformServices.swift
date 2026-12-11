@@ -53,6 +53,46 @@ func colderError(_ message: String, code: Int = 2) -> NSError {
     NSError(domain: "colder", code: code, userInfo: [NSLocalizedDescriptionKey: message])
 }
 
+// MARK: - 列表加载失败原因（界面显示真实原因用）
+//
+// PlatformRegistry / ColderState 的列表加载是「失败回空列表」的口径，
+// 错误原因到不了界面，界面只能显示「暂无」。各平台服务在列表接口失败时
+// 把带接口+业务码的原因记到这里（成功时清掉），界面加载完读出来显示；
+// 只记原因文案，不记任何凭证。
+enum ColderLoadErrors {
+    enum Kind: String {
+        case recommendedPlaylists
+        case myPlaylists
+        case playlistTracks
+        case recommend
+    }
+
+    private static let lock = NSLock()
+    private static var messages: [String: String] = [:]
+
+    private static func key(_ platform: Platform, _ kind: Kind) -> String {
+        "\(platform.rawValue):\(kind.rawValue)"
+    }
+
+    static func record(_ message: String, platform: Platform, kind: Kind) {
+        lock.lock()
+        messages[key(platform, kind)] = message
+        lock.unlock()
+    }
+
+    static func clear(platform: Platform, kind: Kind) {
+        lock.lock()
+        messages.removeValue(forKey: key(platform, kind))
+        lock.unlock()
+    }
+
+    static func message(platform: Platform, kind: Kind) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return messages[key(platform, kind)]
+    }
+}
+
 // MARK: - JSON 宽容读取
 
 func cdStr(_ d: [String: Any], _ k: String) -> String { d[k] as? String ?? "" }

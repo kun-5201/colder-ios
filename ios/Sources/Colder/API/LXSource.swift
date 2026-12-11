@@ -1,10 +1,14 @@
 import Foundation
 import JavaScriptCore
 import CryptoKit
+import Security
 
 // MARK: - 落雪自定义源（LX）
 //
-// 官方协议（lx-music-desktop 2.12.5 / lx-music-mobile，lx.version 2.0.0）：
+// 官方协议（核查于 2026-12-12：lx-music-desktop 最新 2.12.7、
+// lx-music-mobile 最新 1.9.4；两端自定义源协议 lx.version 仍为 2.0.0，
+// 自桌面 2.6.0 起未再变——lx.version 是协议版号，不是 App 版号，
+// 旧实现误写 "2.12.0" 已纠正）：
 // 只有 3 个 action——musicUrl、lyric、pic；lyric/pic 仅对伪源 local 开放；
 // 没有 search、songList、leaderboard、hotSearch、tipSearch、auth action。
 // 源只能声明 kw/kg/tx/wy/mg/local（colder 另把 qs/bd 作为扩展映射打开，
@@ -18,14 +22,23 @@ import CryptoKit
 // inited：脚本 lx.send('inited', {sources: {<key>: {name, type:'music',
 // actions:['musicUrl'], qualitys:[...]}}})；host 在 inited 之前不存在
 // request 通道；inited 只能发一次。
-// lx 对象：EVENT_NAMES {request, inited, updateAlert}、version '2.0.0'、
-// env 'desktop'|'mobile'、currentScriptInfo {name, description, version,
-// author, homepage, rawScript}、request(url, options, cb)（cb 为
-// (err, resp, body)；resp 含 statusCode/headers/body；mobile 无 raw/bytes；
-// binary:true 为 mobile 专有；超时默认 60 秒）、send、on（只接 'request'）、
-// utils.crypto {aesEncrypt(buffer,mode,key,iv), rsaEncrypt, randomBytes, md5}、
-// utils.buffer {from, bufToString}、utils.zlib {inflate, deflate}（桌面端；
-// mobile 无）。
+// lx 对象：EVENT_NAMES {request, inited, updateAlert}（就这三个，没有别的）、
+// version '2.0.0'、env 'desktop'|'mobile'、currentScriptInfo {name,
+// description, version, author, homepage, rawScript}、
+// request(url, options, cb) 返回取消函数（cb 为 (err, resp, body)，
+// body 与 resp.body 同为解析后对象/原始字符串；resp 含
+// statusCode/statusMessage/headers/body，桌面另有 raw/bytes；
+// options: method/headers/body/form/formData/timeout/binary，
+// binary:true 为 mobile 专有；超时默认 60 秒、上限 60 秒）、
+// send/on 均返回 Promise（on 只接 'request'，send 只接 inited/updateAlert，
+// inited 与 updateAlert 各只能发一次，重复/不支持的事件 reject）、
+// utils.crypto {aesEncrypt(buffer,mode,key,iv), rsaEncrypt(buffer,key)
+// （RSA 无填充、左补零到密钥长度）, randomBytes(size), md5}——官方没有
+// aesDecrypt/sha1/sha256，colder 作为超集保留/补上，不影响老源；
+// utils.buffer {from, bufToString}、utils.zlib {inflate, deflate}
+// （官方桌面端有、mobile 无；colder env=mobile 但作为超集补上，
+// 桌面端写的源也能跑）。action 官方只有 musicUrl/lyric/pic 三种，
+// lyric/pic 官方仅对 local 开放，colder 对声明了的源都放行（超集）。
 // 脚本格式：UTF-8 纯 .js，顶层非模块；必须以 /**... */ 元信息注释开头
 //（byte 0，BOM/空行在前即非法），行格式 ` * @key value`，识别 @name（24）/
 // @description（36）/@author（56）/@homepage（1024）/@version（36）
@@ -41,7 +54,29 @@ import CryptoKit
 //   window/self（= globalThis）、lx.utils.crypto（md5/sha1/sha256 + 纯 JS
 //   aesEncrypt）、lx.utils.buffer（utf-8/base64/hex/latin1 互转）、全局
 //   Buffer、setTimeout/setInterval/clearTimeout/clearInterval；
-//   lx.version 用 "2.12.0"、env "mobile"。
+//   lx.version 用官方协议版 "2.0.0"、env "mobile"。
+// - 宿主形态按用户发来的 Coda 0.1.6-beta3（build 18）CustomSource 对照
+//   （2026-12-12 读本地拆包记录 + iOS 二进制 strings 接口面，只学流程/
+//   接口面，未抄其代码）：Coda 亦为 lx.version '2.0.0'、env 'mobile'、
+//   EVENT_NAMES 三事件、send/on 返回 Promise 且 inited/updateAlert 各
+//   一次、平台 kw/kg/tx/wy/mg/qs、inited 只认 type:'music'、
+//   utils.crypto {md5, randomBytes, aesEncrypt, rsaEncrypt}、
+//   utils.buffer {from, bufToString}（无 zlib/sha，colder 超集保留）、
+//   request(url, options, cb) 支持 form/formData/binary 且返回取消函数、
+//   回调 (null, resp, resp.body)、lx 深冻结。Coda 只接 musicUrl action，
+//   结果可为字符串（≤4096）或带 ekey/spade_a 的对象（QQ 加密文件 /
+//   汽水加密 MP4，key 挂 URL fragment）；colder 同款接对象结果，
+//   另保留 lyric/pic/musicSearch 超集。Coda 源管理有 Store/Pin/
+//   Priority/Stats/Results/SongSearch/capabilities/loadEnabled；
+//   colder 已有注册表（导入 URL/文件、启用/删除、覆盖平台），
+//   Pin/Priority/Stats 属 UI 层，未在本文件加。
+// - 2026-12-12 升到最新版协议面（desktop 2.12.7 / mobile 1.9.4 对照）：
+//   补 currentScriptInfo.rawScript、crypto.rsaEncrypt/randomBytes
+//   （+超集 aesDecrypt）、utils.zlib.inflate/deflate、request 的
+//   form/formData/binary/statusMessage/bytes/raw/取消函数、
+//   send/on 返回 Promise 且重复 inited/updateAlert 拒绝、console 全套
+//   方法、TextEncoder/TextDecoder/URLSearchParams/queueMicrotask、
+//   pic action；aesEncrypt 的 data/key/iv 接受 buffer 输入。
 // - lx.send('inited') 记 sources/actions/qualitys；musicUrl 调用的
 //   musicInfo 别名：kw/mg 补 name（另传真歌名）、tx 补 mid、wy 补 id/songid，
 //   其余 songmid/songId/source；档位过滤只试源 inited 声明过的档位
@@ -382,6 +417,9 @@ final class LXScriptSink {
     private var _initedSources: [String: [String]] = [:]
     /// source -> 声明的档位（inited 事件上报的 musicSources 里的 qualitys）。
     private var _initedQualitys: [String: [String]] = [:]
+    /// inited / updateAlert 是否已发过（官方各只能发一次，重复 reject）。
+    var initedSent = false
+    var updateAlertSent = false
 
     var requestHandler: JSValue? {
         get { lock.lock(); defer { lock.unlock() }; return _requestHandler }
@@ -405,6 +443,12 @@ final class LXScriptSink {
 }
 
 enum LXScriptRuntime {
+    /// 官方自定义源协议版号（lx.version）。核查于 2026-12-12：
+    /// lx-music-desktop 2.12.7 / lx-music-mobile 1.9.4 均为 "2.0.0"。
+    static let hostVersion = "2.0.0"
+    /// 对照过的官方 App 版本（只进日志，不给脚本）。
+    static let hostCompat = "lx-music-desktop 2.12.7 / lx-music-mobile 1.9.4"
+
     /// 往一个全新的 JSContext 里装 console + globalThis.lx（request/on/send/
     /// utils/EVENT_NAMES/env/version）。装完调用方再 evaluateScript(脚本)。
     /// sink 由调用方持有：request 处理函数和 inited sources 都写进它。
@@ -412,6 +456,7 @@ enum LXScriptRuntime {
     /// 装成 lx.currentScriptInfo（真实落雪宿主会给；野花/野草拿它拼请求头，
     /// 没有就读 undefined.version 直接崩）。缺字段就传 ""，不缺整个对象。
     static func install(into ctx: JSContext, sink: LXScriptSink, scriptInfo: [String: String] = [:]) {
+        AppLog.info("LX宿主", "宿主启动 协议版本=\(hostVersion) env=mobile 对照=\(hostCompat) 源=《\(scriptInfo["name"] ?? "")》源版本=\(scriptInfo["version"] ?? "")")
         ctx.exceptionHandler = { _, exc in
             if let exc { AppLog.error("LX脚本", "JS 异常：\(String(describing: exc).prefix(500))") }
         }
@@ -423,11 +468,19 @@ enum LXScriptRuntime {
         guard let nativeLog = JSValue(object: logBlock, in: ctx) else { return }
         ctx.setObject(nativeLog, forKeyedSubscript: "__lxNativeLog" as NSString)
         ctx.evaluateScript("""
-        var console = {
-          log: function () { __lxNativeLog('log', Array.prototype.slice.call(arguments).map(function (a) { try { return typeof a === 'object' ? JSON.stringify(a) : String(a); } catch (e) { return String(a); } }).join(' ')); },
-          error: function () { __lxNativeLog('error', Array.prototype.slice.call(arguments).map(function (a) { try { return typeof a === 'object' ? JSON.stringify(a) : String(a); } catch (e) { return String(a); } }).join(' ')); },
-          group: function () {}, groupEnd: function () {}
-        };
+        var console = (function () {
+          var fmt = function (args) { return Array.prototype.slice.call(args).map(function (a) { try { return (a !== null && typeof a === 'object') ? JSON.stringify(a) : String(a); } catch (e) { return String(a); } }).join(' '); };
+          var mk = function (level) { return function () { __lxNativeLog(level, fmt(arguments)); }; };
+          return {
+            log: mk('log'), info: mk('info'), warn: mk('warn'), error: mk('error'),
+            debug: mk('debug'), trace: mk('trace'), dir: mk('dir'), table: mk('table'),
+            assert: function (cond) { if (!cond) __lxNativeLog('error', 'Assertion failed: ' + fmt(Array.prototype.slice.call(arguments, 1))); },
+            count: function () {}, countReset: function () {},
+            time: function () {}, timeEnd: function () {}, timeLog: function () {},
+            group: function () {}, groupCollapsed: function () {}, groupEnd: function () {},
+            clear: function () {}
+          };
+        })();
         """)
 
         // lx 运行时对象。
@@ -438,14 +491,15 @@ enum LXScriptRuntime {
         eventNames.setValue("updateAlert", forProperty: "updateAlert")
         lx.setValue(eventNames, forProperty: "EVENT_NAMES")
         lx.setValue("mobile", forProperty: "env")
-        lx.setValue("2.12.0", forProperty: "version")
+        lx.setValue(hostVersion, forProperty: "version")
 
         // lx.request(url, options, cb)：cb(err, resp, body)，resp.body 已按 JSON
-        // 解析过（解析失败时是原始字符串），body（第 3 参）恒为原始字符串；
-        // resp.headers 是响应头（原大小写 + 小写各一份），resp.url 是跟随
-        // 重定向后的最终地址。
-        // options 透传：body/data（POST 体：字符串直接用，对象转 JSON）、
-        // timeout（毫秒，默认 15 秒，夹在 2~30 秒之间）。
+        // 解析过（解析失败时是原始字符串），body（第 3 参）与 resp.body 同值
+        // （官方同款）；resp.headers 是响应头（原大小写 + 小写各一份），
+        // resp.url 是跟随重定向后的最终地址，另给 statusMessage/bytes/raw
+        // （桌面端字段，超集）。失败时 cb(err, null, null)（官方同款）。
+        // options 透传：method/headers/body/data/form/formData/binary、
+        // timeout（毫秒，官方默认 60 秒、上限 60 秒）。
         // ctx 只弱引用：实例被删（源被删除/刷新）后，未完成的网络回调不再往已死的
         // JSContext 里调，不留悬空引用。
         let requestBlock: @convention(block) (JSValue?, JSValue?, JSValue?) -> Void = { [weak ctx] urlValue, optionsValue, callbackValue in
@@ -456,7 +510,8 @@ enum LXScriptRuntime {
             var method = "GET"
             var headers: [String: String] = [:]
             var httpBody: Data?
-            var timeout: TimeInterval = 15
+            var timeout: TimeInterval = 60
+            var binary = false
             if let options = optionsValue, !options.isUndefined {
                 if let m = options.forProperty("method")?.toString(), !m.isEmpty { method = m }
                 if let h = options.forProperty("headers")?.toDictionary() as? [String: String] {
@@ -464,20 +519,42 @@ enum LXScriptRuntime {
                 } else if let h = options.forProperty("headers")?.toDictionary() {
                     for (k, v) in h { if let ks = k as? String { headers[ks] = "\(v)" } }
                 }
-                // POST 体：body 优先，data 是 axios 风格的别名。
+                if let b = options.forProperty("binary"), !b.isUndefined { binary = b.toBool() }
+                // POST 体：body 优先，data 是 axios 风格的别名；官方另有
+                // form/formData（对象按 application/x-www-form-urlencoded 编码，
+                // 不做 multipart，与官方 needle 行为一致）。
                 let bodyValue = options.forProperty("body")
-                let dataValue = (bodyValue == nil || bodyValue!.isUndefined) ? options.forProperty("data") : bodyValue
-                if let v = dataValue, !v.isUndefined {
-                    if let s = v.toString(), !v.isObject || v.isString {
-                        httpBody = Data(s.utf8)
-                    } else if let dict = v.toDictionary(),
-                              let json = try? JSONSerialization.data(withJSONObject: dict) {
-                        httpBody = json
+                var dataValue = (bodyValue == nil || bodyValue!.isUndefined) ? options.forProperty("data") : bodyValue
+                var isForm = false
+                if dataValue == nil || dataValue!.isUndefined {
+                    let formValue = options.forProperty("form")
+                    if let fv = formValue, !fv.isUndefined {
+                        dataValue = fv; isForm = true
+                    } else if let fdv = options.forProperty("formData"), !fdv.isUndefined {
+                        dataValue = fdv; isForm = true
+                    }
+                }
+                if let v = dataValue, !v.isUndefined, !v.isNull {
+                    if let bytes = v.forProperty("__lxBytes")?.toArray() {
+                        httpBody = Data(bytes.compactMap { ($0 as? NSNumber)?.uint8Value })
+                    } else if let str = v.toString(), !v.isObject || v.isString {
+                        httpBody = Data(str.utf8)
+                    } else if let dict = v.toDictionary() {
+                        let ct = headers.first { $0.key.lowercased() == "content-type" }?.value.lowercased() ?? ""
+                        if isForm || ct.contains("application/x-www-form-urlencoded") {
+                            httpBody = Data(LXScriptRuntime.formEncode(dict).utf8)
+                            if ct.isEmpty { headers["Content-Type"] = "application/x-www-form-urlencoded" }
+                        } else if let json = try? JSONSerialization.data(withJSONObject: dict) {
+                            httpBody = json
+                        }
                     }
                 }
                 if let ms = options.forProperty("timeout")?.toNumber()?.doubleValue, ms > 0 {
-                    timeout = min(30, max(2, ms / 1000))
+                    timeout = min(60, ms / 1000)
                 }
+            }
+            if !headers.keys.contains(where: { $0.lowercased() == "user-agent" }) {
+                headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
             }
             AppLog.info("LX桥接", "脚本发请求 \(method) \(AppLog.safeURL(url)) 头=\(headers.count)个 body长度=\(httpBody?.count ?? 0)")
             Task {
@@ -492,7 +569,15 @@ enum LXScriptRuntime {
                             return
                         }
                         respObj.setValue(resp.statusCode, forProperty: "statusCode")
-                        if let obj = try? JSONSerialization.jsonObject(with: data),
+                        respObj.setValue(HTTPURLResponse.localizedString(forStatusCode: resp.statusCode), forProperty: "statusMessage")
+                        respObj.setValue(data.count, forProperty: "bytes")
+                        let byteArray = data.map { Int($0) }
+                        respObj.setValue(byteArray, forProperty: "raw")
+                        if binary {
+                            // mobile 专有 binary:true：body 给字节数组，
+                            // 脚本可经 utils.buffer.from(body) 转 buffer。
+                            respObj.setValue(byteArray, forProperty: "body")
+                        } else if let obj = try? JSONSerialization.jsonObject(with: data),
                            JSONSerialization.isValidJSONObject(obj) {
                             respObj.setValue(JSValue(object: obj, in: ctx) as Any, forProperty: "body")
                         } else {
@@ -509,9 +594,10 @@ enum LXScriptRuntime {
                         if let finalURL = resp.url?.absoluteString {
                             respObj.setValue(finalURL, forProperty: "url")
                         }
-                        if let undef = JSValue(undefinedIn: ctx) {
+                        if let nullValue = JSValue(nullIn: ctx),
+                           let bodyArg = respObj.forProperty("body") {
                             AppLog.debug("LX桥接", "调用脚本请求回调（成功）")
-                            _ = callback.call(withArguments: [undef, respObj, rawText])
+                            _ = callback.call(withArguments: [nullValue, respObj, bodyArg])
                             AppLog.debug("LX桥接", "脚本请求回调已返回")
                         } else {
                             _ = callback.call(withArguments: ["LX 回调参数创建失败"])
@@ -522,8 +608,8 @@ enum LXScriptRuntime {
                     AppLog.warn("LX桥接", "脚本请求失败 \(method) \(url.host ?? "?")：\(message)")
                     LXScriptInstance.jsQueue.async { [weak ctx] in
                         guard let ctx else { return }
-                        if let undef = JSValue(undefinedIn: ctx) {
-                            _ = callback.call(withArguments: [message, undef])
+                        if let nullValue = JSValue(nullIn: ctx) {
+                            _ = callback.call(withArguments: [message, nullValue, nullValue])
                         } else {
                             _ = callback.call(withArguments: [message])
                         }
@@ -534,26 +620,37 @@ enum LXScriptRuntime {
         guard let requestValue = JSValue(object: requestBlock, in: ctx) else { return }
         lx.setValue(requestValue, forProperty: "request")
 
-        // lx.on(event, handler)：只接 request 事件。
-        let onBlock: @convention(block) (JSValue?, JSValue?) -> Void = { eventValue, handlerValue in
-            guard eventValue?.toString() == "request",
-                  let handler = handlerValue, !handler.isUndefined else { return }
+        // lx.on(event, handler)：只接 request 事件；返回错误串/nil，
+        // 下面的 JS 包装层转成官方的 Promise<void>（不支持的事件 reject）。
+        let onBlock: @convention(block) (JSValue?, JSValue?) -> String? = { eventValue, handlerValue in
+            let event = eventValue?.toString() ?? ""
+            guard event == "request" else { return "The event is not supported: \(event)" }
+            guard let handler = handlerValue, !handler.isUndefined else {
+                return "The event is not supported: \(event)"
+            }
             sink.requestHandler = handler
+            return nil
         }
         guard let onValue = JSValue(object: onBlock, in: ctx) else { return }
         lx.setValue(onValue, forProperty: "on")
 
         // lx.send(event, data)：inited 带 sources（记下来当覆盖平台）；
-        // updateAlert 只记日志。
-        let sendBlock: @convention(block) (JSValue?, JSValue?) -> Void = { eventValue, dataValue in
+        // updateAlert 只记日志。返回错误串/nil，JS 包装层转 Promise；
+        // inited/updateAlert 各只能发一次（官方同款，重复 reject）。
+        let sendBlock: @convention(block) (JSValue?, JSValue?) -> String? = { eventValue, dataValue in
             switch eventValue?.toString() {
             case "inited":
+                if sink.initedSent { return "Script is inited" }
+                sink.initedSent = true
                 if let sources = dataValue?.forProperty("sources")?.toDictionary() {
                     var parsed: [String: [String]] = [:]
                     var parsedQualitys: [String: [String]] = [:]
                     for (key, value) in sources {
                         guard let name = key as? String,
                               let entry = value as? [String: Any] else { continue }
+                        // Coda/官方：type 不是 'music' 的源直接丢；没写 type
+                        // 的老源保留（向后兼容）。
+                        if let type = entry["type"] as? String, type != "music" { continue }
                         if let actions = entry["actions"] as? [String] {
                             parsed[name] = actions
                         } else if let actions = entry["actions"] as? [Any] {
@@ -567,12 +664,23 @@ enum LXScriptRuntime {
                     }
                     sink.initedSources = parsed
                     sink.initedQualitys = parsedQualitys
+                    let qualityDesc = parsedQualitys.keys.sorted()
+                        .map { "\($0)=[\(parsedQualitys[$0]?.joined(separator: "/") ?? "")]" }
+                        .joined(separator: " ")
+                    AppLog.info("LX宿主", "源 inited 协议版本=\(LXScriptRuntime.hostVersion) 源=《\(scriptInfo["name"] ?? "")》平台=\(parsed.keys.sorted().joined(separator: ",")) 音质 \(qualityDesc)")
                     AppLog.info("LX脚本", "脚本 inited，声明平台=\(parsed.keys.sorted().joined(separator: ","))")
                 }
+                return nil
             case "updateAlert":
-                AppLog.info("LX脚本", "脚本 updateAlert（有更新，不自动处理）")
+                if sink.updateAlertSent { return "The update alert can only be called once." }
+                guard let log = dataValue?.forProperty("log")?.toString(), !log.isEmpty else {
+                    return "log is required."
+                }
+                sink.updateAlertSent = true
+                AppLog.info("LX宿主", "源 updateAlert 源=《\(scriptInfo["name"] ?? "")》日志长度=\(log.count)（不自动处理）")
+                return nil
             default:
-                break
+                return "The event is not supported: \(eventValue?.toString() ?? "")"
             }
         }
         guard let sendValue = JSValue(object: sendBlock, in: ctx) else { return }
@@ -587,7 +695,7 @@ enum LXScriptRuntime {
 
         // utils.buffer（纯 JS）。
         ctx.evaluateScript(LXScriptRuntime.utilsJS)
-        ctx.evaluateScript("lx.utils = { buffer: __lxBuffer };")
+        ctx.evaluateScript("lx.utils = { buffer: __lxBuffer, zlib: __lxZlib };")
 
         // lx.utils.crypto：md5/sha1/sha256（Native 实现）+ aesEncrypt
         //（utilsJS 里的纯 JS 实现，AES-CBC/ECB，PKCS7，返回字节 buffer）。
@@ -632,7 +740,35 @@ enum LXScriptRuntime {
                 cryptoObj.setValue(aesFn, forProperty: "aesEncrypt")
             }
         }
+        // crypto.rsaEncrypt（官方有、旧实现缺）：RSA 无填充、明文左补零到
+        // 密钥长度；key 为 PEM 或 base64 DER 公钥。桥接走 base64 进出，
+        // JS 包装层（utilsJS 的 __lxRsaEncrypt）转 buffer。失败返回空串，
+        // 包装层抛错（与官方 key 非法时抛错一致）。不记 key/明文。
+        let rsaBlock: @convention(block) (String?, String?) -> String = { b64, keyString in
+            guard let b64, let keyString,
+                  let plain = Data(base64Encoded: b64),
+                  let cipher = LXScriptRuntime.rsaEncryptNoPadding(plain: plain, keyString: keyString) else {
+                AppLog.warn("LX宿主", "crypto.rsaEncrypt 失败（key 或明文不合法）")
+                return ""
+            }
+            return cipher.base64EncodedString()
+        }
+        if let rsaValue = JSValue(object: rsaBlock, in: ctx) {
+            ctx.setObject(rsaValue, forKeyedSubscript: "__lxRsaEncryptNative" as NSString)
+        }
         if let utils = lx.forProperty("utils") { utils.setValue(cryptoObj, forProperty: "crypto") }
+        ctx.evaluateScript("""
+        (function () {
+          var nativeMd5 = lx.utils.crypto.md5;
+          lx.utils.crypto.md5 = function (text) {
+            if (typeof text !== 'string') throw new Error('param required a string');
+            return nativeMd5(text);
+          };
+        })();
+        lx.utils.crypto.randomBytes = __lxRandomBytes;
+        lx.utils.crypto.aesDecrypt = __lxAesDecrypt;
+        lx.utils.crypto.rsaEncrypt = __lxRsaEncrypt;
+        """)
 
         // atob/btoa（JSC 自带没有）与 window/self（都指向 globalThis）。
         ctx.evaluateScript("var atob = __lxAtob; var btoa = __lxBtoa; var window = globalThis; var self = globalThis;")
@@ -657,6 +793,103 @@ enum LXScriptRuntime {
         ctx.setObject(setIntervalValue, forKeyedSubscript: "setInterval" as NSString)
         ctx.setObject(clearTimeoutValue, forKeyedSubscript: "clearTimeout" as NSString)
         ctx.setObject(clearTimeoutValue, forKeyedSubscript: "clearInterval" as NSString)
+
+        // 官方语义包装：send/on 返回 Promise（不支持/重复事件 reject）；
+        // request 返回取消函数（取消后回调不再触发）。原生块只回错误串。
+        ctx.evaluateScript("""
+        (function () {
+          var nativeRequest = lx.request, nativeOn = lx.on, nativeSend = lx.send;
+          lx.request = function (url, options, callback) {
+            if (typeof options === 'function') { callback = options; options = {}; }
+            var cancelled = false;
+            var cb = typeof callback === 'function' ? callback : function () {};
+            nativeRequest(url, options || {}, function (err, resp, body) {
+              if (cancelled) return;
+              if (resp && Array.isArray(resp.raw)) resp.raw = new Uint8Array(resp.raw);
+              if (resp && options && options.binary === true && Array.isArray(resp.body)) {
+                resp.body = new Uint8Array(resp.body);
+                body = resp.body;
+              }
+              cb(err, resp, body);
+            });
+            return function () { cancelled = true; };
+          };
+          lx.on = function (event, handler) {
+            var err = nativeOn(event, handler);
+            return err ? Promise.reject(new Error(err)) : Promise.resolve();
+          };
+          lx.send = function (event, data) {
+            var err = nativeSend(event, data);
+            return err ? Promise.reject(new Error(err)) : Promise.resolve();
+          };
+          var nativeSetTimeout = globalThis.setTimeout, nativeSetInterval = globalThis.setInterval;
+          globalThis.setTimeout = function (fn, ms) {
+            var args = Array.prototype.slice.call(arguments, 2);
+            return nativeSetTimeout(function () { fn.apply(null, args); }, ms || 0);
+          };
+          globalThis.setInterval = function (fn, ms) {
+            var args = Array.prototype.slice.call(arguments, 2);
+            return nativeSetInterval(function () { fn.apply(null, args); }, Math.max(10, ms || 0));
+          };
+          // Coda 同款：lx 深冻结，脚本改不了宿主面。
+          (function deepFreeze(value) {
+            if (value == null || (typeof value !== 'object' && typeof value !== 'function') || Object.isFrozen(value)) return;
+            Object.freeze(value);
+            Object.values(value).forEach(deepFreeze);
+          })(lx);
+          if (typeof queueMicrotask !== 'function') {
+            globalThis.queueMicrotask = function (fn) { Promise.resolve().then(fn); };
+          }
+          if (typeof TextEncoder === 'undefined') globalThis.TextEncoder = __lxTextEncoder;
+          if (typeof TextDecoder === 'undefined') globalThis.TextDecoder = __lxTextDecoder;
+          if (typeof URLSearchParams === 'undefined') globalThis.URLSearchParams = __lxURLSearchParams;
+        })();
+        """)
+    }
+
+    /// form/formData 对象 -> application/x-www-form-urlencoded。
+    static func formEncode(_ dict: [String: Any]) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return dict.keys.sorted().map { key in
+            let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+            let v = "\(dict[key] ?? "")".addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            return "\(k)=\(v)"
+        }.joined(separator: "&")
+    }
+
+    /// RSA 无填充加密（官方 rsaEncrypt）：明文左补零到密钥长度。
+    /// keyString 为 PEM（-----BEGIN PUBLIC KEY----- / RSA PUBLIC KEY）
+    /// 或裸 base64 DER（SPKI 或 PKCS#1）。失败返回 nil。
+    static func rsaEncryptNoPadding(plain: Data, keyString: String) -> Data? {
+        let b64 = keyString
+            .replacingOccurrences(of: "-----BEGIN PUBLIC KEY-----", with: "")
+            .replacingOccurrences(of: "-----END PUBLIC KEY-----", with: "")
+            .replacingOccurrences(of: "-----BEGIN RSA PUBLIC KEY-----", with: "")
+            .replacingOccurrences(of: "-----END RSA PUBLIC KEY-----", with: "")
+            .components(separatedBy: .whitespacesAndNewlines).joined()
+        guard let der = Data(base64Encoded: b64), !der.isEmpty else { return nil }
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
+        ]
+        var key = SecKeyCreateWithData(der as CFData, attrs as CFDictionary, nil)
+        if key == nil {
+            // 个别系统只认 PKCS#1：SPKI 头（SEQUENCE+算法标识+BIT STRING 头）
+            // 对 1024/2048 位密钥分别为 22/24 字节，逐个试剥。
+            for header in [22, 24, 26] where der.count > header {
+                key = SecKeyCreateWithData(Data(der.dropFirst(header)) as CFData, attrs as CFDictionary, nil)
+                if key != nil { break }
+            }
+        }
+        guard let key else { return nil }
+        let blockSize = SecKeyGetBlockSize(key)
+        guard blockSize > 0, plain.count <= blockSize,
+              SecKeyIsAlgorithmSupported(key, .encrypt, .rsaEncryptionRaw) else { return nil }
+        var padded = Data(count: blockSize)
+        padded.replaceSubrange(blockSize - plain.count..<blockSize, with: plain)
+        var error: Unmanaged<CFError>?
+        return SecKeyCreateEncryptedData(key, .rsaEncryptionRaw, padded as CFData, &error) as Data?
     }
 
     static let utilsJS = """
@@ -708,7 +941,7 @@ enum LXScriptRuntime {
       return out;
     };
     var __lxBase64ToBytes = function (str) {
-      var clean = String(str).replace(/[^A-Za-z0-9+/=]/g, '');
+      var clean = String(str).replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
       var bytes = [];
       for (var i = 0; i < clean.length; i += 4) {
         var n = (__lxB64Chars.indexOf(clean[i]) << 18) | (__lxB64Chars.indexOf(clean[i + 1]) << 12) |
@@ -733,6 +966,17 @@ enum LXScriptRuntime {
     };
     var __lxToBytes = function (data, enc) {
       if (data && data.__lxBytes !== undefined) return data.__lxBytes.slice();
+      if (data && typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(data)) {
+        var view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        var va = [];
+        for (var vi = 0; vi < view.length; vi++) va.push(view[vi]);
+        return va;
+      }
+      if (data && typeof ArrayBuffer !== 'undefined' && data instanceof ArrayBuffer) {
+        var ab = new Uint8Array(data), aa = [];
+        for (var ai = 0; ai < ab.length; ai++) aa.push(ab[ai]);
+        return aa;
+      }
       if (data && typeof data.length === 'number' && typeof data !== 'string') {
         var arr = [];
         for (var i = 0; i < data.length; i++) arr.push(data[i] & 255);
@@ -766,7 +1010,11 @@ enum LXScriptRuntime {
       return buf;
     };
     var __lxBuffer = {
-      from: function (data, enc) { return __lxMakeBuffer(__lxToBytes(data, enc || 'utf-8')); },
+      from: function (data, enc, length) {
+        var bytes = __lxToBytes(data, typeof enc === 'string' ? enc : 'utf-8');
+        if (typeof enc === 'number') bytes = bytes.slice(enc, length === undefined ? undefined : enc + length);
+        return __lxMakeBuffer(bytes);
+      },
       bufToString: function (buf, enc) {
         enc = (enc || 'utf-8').toLowerCase();
         var bytes = __lxToBytes(buf, 'utf-8');
@@ -807,6 +1055,7 @@ enum LXScriptRuntime {
         for (var i = 0; i < size; i++) b.push(fill || 0);
         return __lxMakeBuffer(b);
       },
+      allocUnsafe: function (size) { return Buffer.alloc(size, 0); },
       byteLength: function (s) { return __lxToBytes(s, 'utf-8').length; },
       concat: function (list) {
         var out = [];
@@ -818,7 +1067,7 @@ enum LXScriptRuntime {
     // aesEncrypt(data, mode, key, iv)，mode 如 'aes-128-ecb' / 'aes-256-cbc'；
     // 只加密，返回字节 buffer（杰翔/星澜拿它拼网易 eapi 参数，再经
     // utils.buffer.bufToString(buf, 'hex') 转十六进制）。
-    var __lxAesEncrypt = (function () {
+    var __lxAes = (function () {
       function gfMul(a, b) {
         var p = 0;
         for (var i = 0; i < 8; i++) {
@@ -883,13 +1132,46 @@ enum LXScriptRuntime {
         for (var i = 0; i < len; i++) out.push(i < bytes.length ? bytes[i] & 0xff : 0);
         return out;
       }
-      return function (data, mode, key, iv) {
+      var INV_SBOX = [];
+      for (var ii = 0; ii < 256; ii++) INV_SBOX[SBOX[ii]] = ii;
+      function decryptBlock(block, w, Nr) {
+        function addKey(s, round) {
+          for (var c = 0; c < 4; c++) for (var r = 0; r < 4; r++) s[r + 4 * c] ^= w[round * 4 + c][r];
+        }
+        function invSub(s) { for (var q = 0; q < 16; q++) s[q] = INV_SBOX[s[q]]; }
+        function invShift(s) {
+          var t = s.slice();
+          for (var r = 0; r < 4; r++) for (var c = 0; c < 4; c++) s[r + 4 * c] = t[r + 4 * ((c - r + 4) % 4)];
+        }
+        function invMix(s) {
+          for (var c = 0; c < 4; c++) {
+            var a = [s[4 * c], s[4 * c + 1], s[4 * c + 2], s[4 * c + 3]];
+            s[4 * c] = gfMul(a[0], 14) ^ gfMul(a[1], 11) ^ gfMul(a[2], 13) ^ gfMul(a[3], 9);
+            s[4 * c + 1] = gfMul(a[0], 9) ^ gfMul(a[1], 14) ^ gfMul(a[2], 11) ^ gfMul(a[3], 13);
+            s[4 * c + 2] = gfMul(a[0], 13) ^ gfMul(a[1], 9) ^ gfMul(a[2], 14) ^ gfMul(a[3], 11);
+            s[4 * c + 3] = gfMul(a[0], 11) ^ gfMul(a[1], 13) ^ gfMul(a[2], 9) ^ gfMul(a[3], 14);
+          }
+        }
+        var s = block.slice();
+        addKey(s, Nr);
+        for (var round = Nr - 1; round >= 1; round--) { invShift(s); invSub(s); addKey(s, round); invMix(s); }
+        invShift(s); invSub(s); addKey(s, 0);
+        return s;
+      }
+      function parseArgs(data, mode, key, iv) {
         var m = String(mode || 'aes-128-cbc').toLowerCase();
         var bits = m.indexOf('256') >= 0 ? 256 : m.indexOf('192') >= 0 ? 192 : 128;
-        var ecb = m.indexOf('ecb') >= 0;
-        var kb = expandKey(fit(__lxUtf8Bytes(key || ''), bits / 8));
-        var ivb = fit(__lxUtf8Bytes(iv || ''), 16);
-        var plain = __lxUtf8Bytes(data);
+        return {
+          ecb: m.indexOf('ecb') >= 0,
+          kb: expandKey(fit(__lxToBytes(key == null ? '' : key, 'utf-8'), bits / 8)),
+          ivb: fit(__lxToBytes(iv == null ? '' : iv, 'utf-8'), 16),
+          bytes: __lxToBytes(data == null ? '' : data, 'utf-8')
+        };
+      }
+      function encrypt(data, mode, key, iv) {
+        var a = parseArgs(data, mode, key, iv);
+        var ecb = a.ecb, kb = a.kb, ivb = a.ivb;
+        var plain = a.bytes;
         var pad = 16 - (plain.length % 16);
         for (var i = 0; i < pad; i++) plain.push(pad);
         var out = [], prev = ivb.slice();
@@ -901,8 +1183,247 @@ enum LXScriptRuntime {
           prev = enc;
         }
         return __lxMakeBuffer(out);
+      }
+      // aesDecrypt 是超集（官方只有 aesEncrypt）：PKCS7 去填充，
+      // 填充不合法时原样返回全部明文（不抛错，老源容错）。
+      function decrypt(data, mode, key, iv) {
+        var a = parseArgs(data, mode, key, iv);
+        var cipher = a.bytes, out = [], prev = a.ivb.slice();
+        for (var off = 0; off + 16 <= cipher.length; off += 16) {
+          var block = cipher.slice(off, off + 16);
+          var dec = decryptBlock(block, a.kb.w, a.kb.Nr);
+          if (!a.ecb) dec = dec.map(function (b, j) { return b ^ prev[j]; });
+          for (var q = 0; q < 16; q++) out.push(dec[q]);
+          prev = block;
+        }
+        var pad = out.length ? out[out.length - 1] : 0;
+        if (pad >= 1 && pad <= 16 && pad <= out.length) {
+          var ok = true;
+          for (var i = out.length - pad; i < out.length; i++) if (out[i] !== pad) ok = false;
+          if (ok) out = out.slice(0, out.length - pad);
+        }
+        return __lxMakeBuffer(out);
+      }
+      return { encrypt: encrypt, decrypt: decrypt };
+    })();
+    var __lxAesEncrypt = __lxAes.encrypt;
+    var __lxAesDecrypt = __lxAes.decrypt;
+    // randomBytes（官方 crypto 有、旧实现缺）：返回字节 buffer。
+    // mobile 官方用 Math.random 填充，这里同款（不作安全用途）。
+    var __lxRandomBytes = function (size) {
+      var n = Math.max(0, Math.floor(Number(size) || 0));
+      var b = [];
+      for (var i = 0; i < n; i++) b.push(Math.floor(Math.random() * 256));
+      return __lxMakeBuffer(b);
+    };
+    // rsaEncrypt（官方 crypto 有、旧实现缺）：buffer/string + PEM/base64
+    // 公钥，RSA 无填充（原生桥 __lxRsaEncryptNative 做左补零与加密）。
+    var __lxRsaEncrypt = function (buffer, key) {
+      if (typeof key !== 'string') throw new Error('Invalid RSA key');
+      var bytes = __lxToBytes(buffer, 'utf-8');
+      var out = __lxRsaEncryptNative(__lxBytesToBase64(bytes), key);
+      if (!out) throw new Error('rsaEncrypt failed');
+      return __lxMakeBuffer(__lxBase64ToBytes(out));
+    };
+    // zlib（官方桌面端有、mobile 无；colder 作为超集补上）：
+    // inflate/deflate 均返回 Promise<buffer>。deflate 用 stored 块
+    // （合法 zlib 流，体积不压缩）；inflate 是完整 DEFLATE 解码，
+    // 认 zlib / gzip / raw 三种包装。
+    var __lxZlib = (function () {
+      function adler32(bytes) {
+        var a = 1, b = 0;
+        for (var i = 0; i < bytes.length; i++) { a = (a + bytes[i]) % 65521; b = (b + a) % 65521; }
+        return ((b << 16) | a) >>> 0;
+      }
+      function deflateBytes(bytes) {
+        var out = [0x78, 0x01];
+        if (bytes.length === 0) out.push(1, 0, 0, 255, 255);
+        for (var off = 0; off < bytes.length; off += 65535) {
+          var chunk = bytes.slice(off, off + 65535);
+          var last = off + chunk.length >= bytes.length ? 1 : 0;
+          out.push(last, chunk.length & 255, (chunk.length >> 8) & 255,
+                   (~chunk.length) & 255, ((~chunk.length) >> 8) & 255);
+          for (var i = 0; i < chunk.length; i++) out.push(chunk[i]);
+        }
+        var ad = adler32(bytes);
+        out.push((ad >> 24) & 255, (ad >> 16) & 255, (ad >> 8) & 255, ad & 255);
+        return out;
+      }
+      function inflateRaw(bytes, start) {
+        var pos = start || 0, bitBuf = 0, bitCnt = 0, out = [];
+        function bits(n) {
+          while (bitCnt < n) {
+            if (pos >= bytes.length) throw new Error('inflate: unexpected end');
+            bitBuf |= bytes[pos++] << bitCnt; bitCnt += 8;
+          }
+          var v = bitBuf & ((1 << n) - 1);
+          bitBuf >>= n; bitCnt -= n;
+          return v;
+        }
+        function buildHuffman(lengths) {
+          var maxBits = 0, blCount = [], i;
+          for (i = 0; i < lengths.length; i++) {
+            if (lengths[i] > maxBits) maxBits = lengths[i];
+            blCount[lengths[i]] = (blCount[lengths[i]] || 0) + 1;
+          }
+          blCount[0] = 0;
+          var nextCode = [], code = 0;
+          for (var b = 1; b <= maxBits; b++) {
+            code = (code + (blCount[b - 1] || 0)) << 1;
+            nextCode[b] = code;
+          }
+          var map = {};
+          for (i = 0; i < lengths.length; i++) {
+            if (lengths[i]) map[lengths[i] + ':' + (nextCode[lengths[i]]++)] = i;
+          }
+          return { map: map, maxBits: maxBits };
+        }
+        function decode(huff) {
+          var code = 0;
+          for (var len = 1; len <= huff.maxBits; len++) {
+            code = (code << 1) | bits(1);
+            var sym = huff.map[len + ':' + code];
+            if (sym !== undefined) return sym;
+          }
+          throw new Error('inflate: bad code');
+        }
+        var LEN_BASE = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+        var LEN_EXTRA = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+        var DIST_BASE = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+        var DIST_EXTRA = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+        var CLEN_ORDER = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+        var last = 0;
+        while (!last) {
+          last = bits(1);
+          var type = bits(2);
+          if (type === 0) {
+            bitBuf = 0; bitCnt = 0;
+            var len = bytes[pos] | (bytes[pos + 1] << 8);
+            pos += 4;
+            for (var i = 0; i < len; i++) out.push(bytes[pos++]);
+          } else {
+            var litLengths = [], distLengths = [], j;
+            if (type === 1) {
+              for (j = 0; j < 288; j++) litLengths.push(j < 144 ? 8 : j < 256 ? 9 : j < 280 ? 7 : 8);
+              for (j = 0; j < 32; j++) distLengths.push(5);
+            } else if (type === 2) {
+              var hlit = bits(5) + 257, hdist = bits(5) + 1, hclen = bits(4) + 4;
+              var clen = [];
+              for (j = 0; j < 19; j++) clen.push(0);
+              for (j = 0; j < hclen; j++) clen[CLEN_ORDER[j]] = bits(3);
+              var clenHuff = buildHuffman(clen);
+              var lengths = [];
+              while (lengths.length < hlit + hdist) {
+                var sym = decode(clenHuff);
+                if (sym < 16) lengths.push(sym);
+                else if (sym === 16) {
+                  var prev = lengths[lengths.length - 1], rep = 3 + bits(2);
+                  for (j = 0; j < rep; j++) lengths.push(prev);
+                } else if (sym === 17) {
+                  var rep17 = 3 + bits(3);
+                  for (j = 0; j < rep17; j++) lengths.push(0);
+                } else {
+                  var rep18 = 11 + bits(7);
+                  for (j = 0; j < rep18; j++) lengths.push(0);
+                }
+              }
+              litLengths = lengths.slice(0, hlit);
+              distLengths = lengths.slice(hlit, hlit + hdist);
+            } else throw new Error('inflate: bad block type');
+            var litHuff = buildHuffman(litLengths);
+            var distHuff = buildHuffman(distLengths);
+            for (;;) {
+              var s = decode(litHuff);
+              if (s < 256) out.push(s);
+              else if (s === 256) break;
+              else {
+                var li = s - 257;
+                var length = LEN_BASE[li] + bits(LEN_EXTRA[li]);
+                var ds = decode(distHuff);
+                var dist = DIST_BASE[ds] + bits(DIST_EXTRA[ds]);
+                var from = out.length - dist;
+                if (from < 0) throw new Error('inflate: bad distance');
+                for (var k = 0; k < length; k++) out.push(out[from + k]);
+              }
+            }
+          }
+        }
+        return out;
+      }
+      function inflateBytes(bytes) {
+        if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+          var flg = bytes[3], p = 10;
+          if (flg & 4) p += 2 + (bytes[p] | (bytes[p + 1] << 8));
+          if (flg & 8) { while (bytes[p++]) {} }
+          if (flg & 16) { while (bytes[p++]) {} }
+          if (flg & 2) p += 2;
+          return inflateRaw(bytes, p);
+        }
+        if (bytes.length >= 2 && (bytes[0] & 15) === 8 && (((bytes[0] << 8) | bytes[1]) % 31) === 0) {
+          return inflateRaw(bytes, 2);
+        }
+        return inflateRaw(bytes, 0);
+      }
+      return {
+        inflate: function (buf) {
+          return Promise.resolve().then(function () {
+            return __lxMakeBuffer(inflateBytes(__lxToBytes(buf, 'utf-8')));
+          });
+        },
+        deflate: function (data) {
+          return Promise.resolve().then(function () {
+            return __lxMakeBuffer(deflateBytes(__lxToBytes(data, 'utf-8')));
+          });
+        }
       };
     })();
+    // TextEncoder/TextDecoder/URLSearchParams：JSC 自带没有，
+    // 部分新源脚本会用，纯 JS 补（UTF-8 语义）。
+    var __lxTextEncoder = function () {};
+    __lxTextEncoder.prototype.encode = function (str) {
+      var bytes = __lxUtf8Bytes(str == null ? '' : String(str));
+      return new Uint8Array(bytes);
+    };
+    var __lxTextDecoder = function () {};
+    __lxTextDecoder.prototype.decode = function (buf) {
+      if (buf == null) return '';
+      return __lxUtf8Decode(__lxToBytes(buf, 'utf-8'));
+    };
+    var __lxURLSearchParams = function (init) {
+      this._pairs = [];
+      if (typeof init === 'string') {
+        var q = init.charAt(0) === '?' ? init.slice(1) : init;
+        if (q) {
+          var parts = q.split('&');
+          for (var i = 0; i < parts.length; i++) {
+            var eq = parts[i].indexOf('=');
+            var k = eq >= 0 ? parts[i].slice(0, eq) : parts[i];
+            var v = eq >= 0 ? parts[i].slice(eq + 1) : '';
+            this._pairs.push([decodeURIComponent(k.replace(/\\+/g, ' ')), decodeURIComponent(v.replace(/\\+/g, ' '))]);
+          }
+        }
+      } else if (init && typeof init === 'object') {
+        for (var key in init) this._pairs.push([key, String(init[key])]);
+      }
+    };
+    __lxURLSearchParams.prototype.get = function (k) {
+      for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] === k) return this._pairs[i][1];
+      return null;
+    };
+    __lxURLSearchParams.prototype.has = function (k) { return this.get(k) !== null; };
+    __lxURLSearchParams.prototype.set = function (k, v) {
+      this._pairs = this._pairs.filter(function (p) { return p[0] !== k; });
+      this._pairs.push([k, String(v)]);
+    };
+    __lxURLSearchParams.prototype.append = function (k, v) { this._pairs.push([k, String(v)]); };
+    __lxURLSearchParams.prototype.delete = function (k) {
+      this._pairs = this._pairs.filter(function (p) { return p[0] !== k; });
+    };
+    __lxURLSearchParams.prototype.toString = function () {
+      return this._pairs.map(function (p) {
+        return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]);
+      }).join('&');
+    };
     """
 }
 
@@ -1238,9 +1759,37 @@ final class LXScriptInstance {
                             throw colderError("落雪脚本未返回 Promise")
                         }
                         let fulfilled: @convention(block) (JSValue?) -> Void = { value in
-                            let url = value?.toString() ?? ""
+                            // Coda 同款：结果可为字符串，或带 ekey（QQ 加密
+                            // 文件）/ spade_a（汽水加密 MP4）的对象，key 挂
+                            // URL fragment（不发给服务器，播放器侧解密用）。
+                            var url = ""
+                            if let value, value.isString {
+                                url = value.toString() ?? ""
+                            } else if let value, value.isObject {
+                                let address = ["url", "playUrl", "music_url"]
+                                    .compactMap { value.forProperty($0)?.toString() }
+                                    .first { $0.hasPrefix("http://") || $0.hasPrefix("https://") } ?? ""
+                                let ekey = ["ekey", "qmc2_ekey"]
+                                    .compactMap { value.forProperty($0)?.toString() }
+                                    .first { !$0.isEmpty && $0 != "undefined" }
+                                let spade = ["spade_a", "spadeA", "play_auth"]
+                                    .compactMap { value.forProperty($0)?.toString() }
+                                    .first { !$0.isEmpty && $0 != "undefined" }
+                                if !address.isEmpty {
+                                    let base = address.split(separator: "#", maxSplits: 1).first.map(String.init) ?? address
+                                    if let ekey {
+                                        let encoded = ekey.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ekey
+                                        url = "\(base)#coda-ekey=\(encoded)"
+                                    } else if let spade {
+                                        let encoded = spade.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? spade
+                                        url = "\(base)#coda-spade=\(encoded)"
+                                    } else {
+                                        url = address
+                                    }
+                                }
+                            }
                             AppLog.info("LX取链", "Promise fulfilled，返回值长度=\(url.count) 地址=\(AppLog.safeURLString(url))")
-                            if (url.hasPrefix("http://") || url.hasPrefix("https://")) && url.count <= 2048 {
+                            if (url.hasPrefix("http://") || url.hasPrefix("https://")) && url.count <= 4096 {
                                 box.resume(returning: url)
                             } else {
                                 box.resume(throwing: colderError("落雪脚本未返回音频链接"))
@@ -1379,6 +1928,18 @@ final class LXScriptInstance {
         return out
     }
 
+    /// 官方 pic action：{source, action:"pic", info:{type:"music", musicInfo}}。
+    /// 返回值校验与 musicUrl 同款：字符串、长度 ≤2048、匹配 /^https?:/。
+    /// 仅声明了 pic 的源才调；官方仅对 local 开放，colder 对声明源都放行。
+    func pic(source: String, musicInfo: [String: Any]) async throws -> String? {
+        guard declaredActions[source]?.contains("pic") == true else { return nil }
+        let result = try await callAction(source: source, action: "pic",
+                                          info: ["type": "music", "musicInfo": musicInfo])
+        guard let url = result as? String, url.count <= 2048,
+              url.hasPrefix("http://") || url.hasPrefix("https://") else { return nil }
+        return url
+    }
+
     // MARK: 加载脚本（只在 jsQueue 上跑）
 
     private func loadOnQueue(requireHandler: Bool = true) throws {
@@ -1394,7 +1955,11 @@ final class LXScriptInstance {
             "author": LXSourceStore.headerValue(scriptText, "author") ?? "",
             "description": LXSourceStore.headerValue(scriptText, "description") ?? "",
             "homepage": LXSourceStore.headerValue(scriptText, "homepage") ?? "",
+            // 官方 currentScriptInfo.rawScript：脚本原文（只给脚本自己，
+            // 绝不进日志）。
+            "rawScript": scriptText,
         ]
+        AppLog.info("LX宿主", "加载源《\(scriptInfo["name"] ?? "")》源版本=\(scriptInfo["version"] ?? "") 宿主协议版本=\(LXScriptRuntime.hostVersion) 脚本长度=\(scriptText.count)")
         AppLog.info("LX脚本", "加载脚本《\(scriptInfo["name"] ?? "")》版本=\(scriptInfo["version"] ?? "") 脚本长度=\(scriptText.count)")
         LXScriptRuntime.install(into: ctx, sink: freshSink, scriptInfo: scriptInfo)
         if let exc = ctx.exception {
@@ -1663,6 +2228,7 @@ final class LXService: PlatformService {
         switch lxSource {
         case "tx": musicInfo["mid"] = songId
         case "wy": musicInfo["id"] = songId; musicInfo["songid"] = songId
+        case "kg": musicInfo["hash"] = songId.lowercased()
         default: break
         }
         let metas = LXSourceRegistry.shared.list().filter { $0.enabled && $0.platforms.contains(lxSource) }

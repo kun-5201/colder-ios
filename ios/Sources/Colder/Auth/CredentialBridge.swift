@@ -45,6 +45,10 @@ final class ColderCredentialBridge: ColderCredentialProvider {
                 "accessCode": c.accessCode,
                 "deviceId": c.deviceId,
                 "userId": c.userId,
+                // 网页登录会话：推荐/搜索/播放时 QishuiAPI 附带 Cookie 头
+                "sessionid": c.webSessionId ?? "",
+                "cookie": c.webCookie ?? "",
+                "isVip": c.isVip ? "1" : "0",
             ]
         case .bodian:
             guard let c: BodianAuth.Credential = ColderKeychain.load(BodianAuth.Credential.self, for: .bodian) else { return [:] }
@@ -71,8 +75,9 @@ final class ColderCredentialBridge: ColderCredentialProvider {
             auth.setAccount(.init(platform: .kugou, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.vipType > 0 ? "VIP" : nil))
             restored.append(Platform.kugou.displayName)
         }
-        if let c: QishuiAuth.Credential = ColderKeychain.load(QishuiAuth.Credential.self, for: .qishui), !c.ticket.isEmpty {
-            auth.setAccount(.init(platform: .qishui, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.isVip ? "VIP" : nil))
+        if let c: QishuiAuth.Credential = ColderKeychain.load(QishuiAuth.Credential.self, for: .qishui),
+           !c.ticket.isEmpty || !(c.webSessionId ?? "").isEmpty {
+            auth.setAccount(.init(platform: .qishui, nickname: c.nickname.isEmpty ? "汽水用户" : c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.isVip ? "VIP" : nil))
             restored.append(Platform.qishui.displayName)
         }
         if let c: BodianAuth.Credential = ColderKeychain.load(BodianAuth.Credential.self, for: .bodian), !c.token.isEmpty {

@@ -95,6 +95,14 @@ final class QishuiAPIService: PlatformService {
 
     private var isLoggedIn: Bool { session != nil }
 
+    /// 网页登录会话 cookie（无 ticket 时推荐/搜索/播放附带 Cookie 头，
+    /// 让上游按登录态出内容；ticket 在时以 guard 头为准，不叠加）。
+    private var webCookie: String {
+        ColderCredentials.fields(for: .qishui)["cookie"] ?? ""
+    }
+
+    private var hasWebSession: Bool { !webCookie.isEmpty }
+
     // MARK: 通用查询与请求
 
     private func qishuiParams(deviceId: String) -> String {
@@ -193,6 +201,10 @@ final class QishuiAPIService: PlatformService {
             for (k, v) in try guardHeaders(credential: c, path: path) { headers[k] = v }
         } else {
             headers["access-token"] = try await clientToken()
+            if hasWebSession {
+                headers["cookie"] = webCookie
+                AppLog.debug("汽水", "platform \(path) 附带网页登录 cookie（长度=\(webCookie.count)）")
+            }
         }
         do {
             let data = try await qsFetch(url: url, headers: headers, method: "POST", body: bodyData)
@@ -534,7 +546,7 @@ final class QishuiAPIService: PlatformService {
     /// （has_more/next_cursor），两路各自兜底、按 id 去重。
     /// 未登录回空。
     func myPlaylists() async throws -> [Playlist] {
-        guard isLoggedIn else { return [] }
+        guard isLoggedIn || hasWebSession else { return [] }
         var playlists: [Playlist] = []
         var seen = Set<String>()
         for path in ["/me/playlist/", "/me/collection/mixed/"] {

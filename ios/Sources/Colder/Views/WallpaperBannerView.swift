@@ -25,17 +25,28 @@ actor WallpaperService {
     private var lastRequest = Date.distantPast
     private var cached: [WallpaperVideo] = []
 
-    /// 拉视频列表（每平台至少能拿到视频时返回 >= 6 条）。
-    /// 失败返回已缓存的（没有缓存就返回空数组，调用方走渐变兜底）。
+    /// 首页横幅池：宽条选宽屏比例 + 4K 原图条目。
+    /// 实测（2026-12-12）：wpType 3=电脑动态横屏（4/6 线上为空、5 是手机竖屏），
+    /// ratioId 是 K 档筛选（"4"=4K 原图，7998 条）；匿名播放文件封顶
+    /// previewPath 960x540/5s（videoPath 是 640x360/2s 降清最低档），
+    /// 真 4K 原文件要登录哲风账号（getCompleteUrl 匿名 401），拿不到不假装。
     func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
         if !cached.isEmpty && !forceRefresh {
             AppLog.debug("壁纸", "壁纸列表命中缓存 \(cached.count) 条")
             return cached
         }
         do {
-            let videos = try await requestVideos()
+            var videos = try await requestVideos(wpType: "3", ratioId: "4")
+            videos = videos.filter { $0.rlevel >= 4 }
+            if videos.isEmpty {
+                AppLog.warn("壁纸", "4K 档壁纸为空，去掉 K 档重试")
+                videos = try await requestVideos(wpType: "3", ratioId: nil)
+            }
             if !videos.isEmpty { cached = videos }
-            AppLog.info("壁纸", "壁纸列表加载成功 \(videos.count) 条")
+            AppLog.info("壁纸", "壁纸列表加载成功 \(videos.count) 条（宽屏 4K 原图条目，匿名播放 preview 960x540）")
+            for v in videos.prefix(3) {
+                AppLog.debug("壁纸", "选用壁纸 原图\(v.width)x\(v.height) rlevel=\(v.rlevel) \(AppLog.safeURL(v.url))")
+            }
             return videos
         } catch {
             AppLog.error("壁纸", "壁纸列表加载失败：\(AppLog.scrub("\(error)"))，退回缓存 \(cached.count) 条")
@@ -43,7 +54,31 @@ actor WallpaperService {
         }
     }
 
-    private func requestVideos() async throws -> [WallpaperVideo] {
+    /// 开幕池：按屏幕比例选——竖屏手机动态（wpType 5）、横屏电脑动态（wpType 3）；
+    /// 先 4K 档、再 2K 档（ratioId 3）、再不限档，池内按 rlevel 高优先。
+    func fetchSplashVideos(landscape: Bool) async -> [WallpaperVideo] {
+        let wpType = landscape ? "3" : "5"
+        for ratio in ["4", "3", nil] as [String?] {
+            if let videos = try? await requestVideos(wpType: wpType, ratioId: ratio),
+               !videos.isEmpty {
+                let picked = videos.sorted { $0.rlevel > $1.rlevel }
+                AppLog.info("开幕", "开幕视频池 wpType=\(wpType) ratioId=\(ratio ?? "不限") 共\(picked.count)条 最高原图\(picked.first?.width ?? 0)x\(picked.first?.height ?? 0)")
+                return picked
+            }
+        }
+        AppLog.warn("开幕", "开幕视频池拉取失败，退缓存/渐变")
+        return []
+    }
+
+    /// 从池里按比例挑一条：横屏要宽>高、竖屏要高>宽，rlevel 高优先。
+    nonisolated static func pickSplashVideo(from videos: [WallpaperVideo], landscape: Bool) -> WallpaperVideo? {
+        let oriented = videos.filter { v in
+            v.width == 0 || (landscape ? v.width >= v.height : v.height >= v.width)
+        }
+        return (oriented.isEmpty ? videos : oriented).max { $0.rlevel < $1.rlevel }
+    }
+
+    private func requestVideos(wpType: String, ratioId: String?) async throws -> [WallpaperVideo] {
         // 站方节流：两次请求至少隔 1.3 秒。
         let now = Date()
         let earliest = lastRequest.addingTimeInterval(1.3)
@@ -52,14 +87,15 @@ actor WallpaperService {
         }
         lastRequest = Date()
 
-        let params: [String: Any] = [
+        var params: [String: Any] = [
             "page": 1,
             "rows": 12,
             "sortType": 2, // 推荐
-            "wpType": "3,4,5,6", // 全部动态壁纸（电脑 + 手机）
+            "wpType": wpType, // 3=电脑动态横屏，5=手机动态竖屏（4/6 线上为空）
             "lbId": "",
             "isFavorites": false,
         ]
+        if let ratioId { params["ratioId"] = ratioId } // K 档：4=4K 原图，3=2K 级
         let jsonData = try JSONSerialization.data(withJSONObject: params)
         guard let jsonString = String(data: jsonData, encoding: .utf8),
               let cipher = Self.encryptBase64(jsonString),
@@ -81,8 +117,10 @@ actor WallpaperService {
         let result = try JSONDecoder().decode(WallpaperListResponse.self, from: plain)
         let platforms = Platform.allCases
         return result.list.enumerated().compactMap { index, item in
-            // 动态壁纸：videoPath 是 .mp4；没有时 previewPath 是 .mp4 也可用。
-            let path = item.videoPath ?? item.previewPath
+            // 播放文件优先 previewPath（960x540/5s/30fps），
+            // videoPath 是降清最低档（640x360/2s）只作兜底——旧顺序正是播了最低档。
+            let path = (item.previewPath?.hasSuffix(".mp4") == true ? item.previewPath : nil)
+                ?? item.videoPath
             guard let path, path.hasSuffix(".mp4"),
                   let videoURL = URL(string: Self.cdnBase + path)
             else { return nil }
@@ -94,7 +132,10 @@ actor WallpaperService {
                 url: videoURL,
                 posterURL: posterPath.flatMap { URL(string: Self.cdnBase + $0) },
                 title: item.title,
-                platform: platforms[index % platforms.count]
+                platform: platforms[index % platforms.count],
+                width: Int(item.rw ?? "") ?? 0,
+                height: Int(item.rh ?? "") ?? 0,
+                rlevel: item.rlevel ?? 0
             )
         }
     }
@@ -203,9 +244,12 @@ private struct WallpaperListItem: Decodable {
     var previewPath: String?
     var videoPath: String?
     var thumbPath: String?
+    var rw: String?
+    var rh: String?
+    var rlevel: Int?
 
     enum CodingKeys: String, CodingKey {
-        case labelList, previewPath, videoPath, thumbPath
+        case labelList, previewPath, videoPath, thumbPath, rw, rh, rlevel
     }
 
     init(from decoder: Decoder) throws {
@@ -214,6 +258,9 @@ private struct WallpaperListItem: Decodable {
         previewPath = try? container.decode(String.self, forKey: .previewPath)
         videoPath = try? container.decode(String.self, forKey: .videoPath)
         thumbPath = try? container.decode(String.self, forKey: .thumbPath)
+        rw = try? container.decode(String.self, forKey: .rw)
+        rh = try? container.decode(String.self, forKey: .rh)
+        rlevel = try? container.decode(Int.self, forKey: .rlevel)
     }
 
     /// 列表里没有单独的标题字段，标题用标签拼。
@@ -255,6 +302,11 @@ struct LoopingVideoView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
+        load(url: url, into: view, coordinator: context.coordinator)
+        return view
+    }
+
+    private func load(url: URL, into view: PlayerLayerView, coordinator: Coordinator) {
         // 带 Referer/UA 请求头建 asset（CDN 防盗链时裸 AVPlayer(url:) 会被拒）；
         // 静音 + 不等缓冲攒够就播，ready 后再 play 一次确保真播放。
         let asset = AVURLAsset(url: url, options: [
@@ -269,10 +321,10 @@ struct LoopingVideoView: UIViewRepresentable {
         player.actionAtItemEnd = .none
         player.automaticallyWaitsToMinimizeStalling = false
         view.playerLayer.player = player
-        context.coordinator.player = player
-        context.coordinator.onFailed = onFailed
+        coordinator.player = player
+        coordinator.onFailed = onFailed
         let videoURL = url
-        context.coordinator.statusObservation = item.observe(\.status, options: [.new]) { item, _ in
+        coordinator.statusObservation = item.observe(\.status, options: [.new]) { item, _ in
             DispatchQueue.main.async {
                 switch item.status {
                 case .readyToPlay:
@@ -281,13 +333,13 @@ struct LoopingVideoView: UIViewRepresentable {
                 case .failed:
                     let reason = item.error.map { AppLog.scrub("\($0)") } ?? "未知错误"
                     AppLog.error("壁纸", "壁纸视频播放失败 \(AppLog.safeURL(videoURL))：\(reason)，退回封面")
-                    context.coordinator.onFailed?()
+                    coordinator.onFailed?()
                 default:
                     break
                 }
             }
         }
-        context.coordinator.endObserver = NotificationCenter.default.addObserver(
+        coordinator.endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
@@ -296,11 +348,18 @@ struct LoopingVideoView: UIViewRepresentable {
             player.play()
         }
         player.play()
-        return view
+        coordinator.currentURL = url
     }
 
     func updateUIView(_ uiView: PlayerLayerView, context: Context) {
         context.coordinator.onFailed = onFailed
+        if context.coordinator.currentURL != url {
+            // 切歌换壁纸：新 URL 必须真的换 item，不能只对旧 player 调 play()。
+            AppLog.info("壁纸", "壁纸视频切换 \(AppLog.safeURL(context.coordinator.currentURL ?? url)) -> \(AppLog.safeURL(url))")
+            context.coordinator.cleanup()
+            load(url: url, into: uiView, coordinator: context.coordinator)
+            return
+        }
         if context.coordinator.player?.timeControlStatus != .playing {
             context.coordinator.player?.play()
         }
@@ -311,6 +370,7 @@ struct LoopingVideoView: UIViewRepresentable {
     }
 
     final class Coordinator {
+        var currentURL: URL?
         var player: AVPlayer?
         var endObserver: NSObjectProtocol?
         var statusObservation: NSKeyValueObservation?
@@ -325,6 +385,7 @@ struct LoopingVideoView: UIViewRepresentable {
             statusObservation = nil
             player?.pause()
             player = nil
+            currentURL = nil
         }
     }
 }
@@ -339,6 +400,9 @@ struct WallpaperBannerView: View {
     @State private var pageIndex = 0
     /// 播放失败的视频地址（退回封面图，不再重试建播放器）。
     @State private var failedVideoURLs: Set<URL> = []
+    /// 音乐播放状态（player 是嵌套 ObservableObject，单独订阅刷新按钮图标）。
+    @State private var musicPlaying = false
+    @State private var lastWallpaperIndex = 0
 
     private var platforms: [Platform] { Platform.allCases }
 
@@ -370,13 +434,15 @@ struct WallpaperBannerView: View {
             if idx != pageIndex { pageIndex = idx }
         }
         .onChange(of: state.wallpaperIndex) { newIndex in
-            // 切歌换视频：记新序号和当前页换上的视频域名（只记域名）。
+            // 切歌换视频：记旧/新序号和当前页换上的视频域名路径。
             if let current = video(for: pageIndex) {
-                AppLog.info("壁纸", "切歌换壁纸视频（序号 \(newIndex)）\(AppLog.safeURL(current.url))")
+                AppLog.info("壁纸", "切歌换壁纸视频 序号 \(lastWallpaperIndex)->\(newIndex) \(AppLog.safeURL(current.url))")
             } else {
-                AppLog.debug("壁纸", "切歌换壁纸视频（序号 \(newIndex)），当前无可用视频走封面/渐变")
+                AppLog.debug("壁纸", "切歌换壁纸视频 序号 \(lastWallpaperIndex)->\(newIndex)，当前无可用视频走封面/渐变")
             }
+            lastWallpaperIndex = newIndex
         }
+        .onReceive(state.player.$isPlaying) { musicPlaying = $0 }
         .task {
             let videos = await WallpaperService.shared.fetchVideos()
             if !videos.isEmpty {
@@ -421,14 +487,26 @@ struct WallpaperBannerView: View {
                 }
                 .id(pageVideo.url)
             }
-            // 中央播放按钮（装饰，点击由整幅横幅的手势处理）
-            Image(systemName: "play.fill")
-                .font(.system(size: 18))
-                .foregroundStyle(Color(white: 0.13))
-                .frame(width: 48, height: 48)
-                .colderGlassCircle()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .center) {
+            // 中央播放/暂停按钮：控制音乐播放/暂停（不是壁纸视频，
+            // 视频保持自动播放循环）；图标跟音乐状态同步。
+            // 点它只切音乐，不进播放器；点壁纸其他地方才进播放器。
+            Button {
+                AppLog.info("播放", "壁纸按钮\(musicPlaying ? "暂停" : "继续")音乐")
+                state.player.toggle()
+            } label: {
+                Image(systemName: musicPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color(white: 0.13))
+                    .frame(width: 48, height: 48)
+                    .colderGlassCircle()
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(musicPlaying ? "暂停音乐" : "播放音乐")
+        }
         // 壁纸画面还是哲风视频，只叠加正在播放的歌名+歌手（切歌跟着换）；
         // 标签/壁纸标题/平台名都不显示，没在播的歌时不显示任何字。
         .overlay(alignment: .bottomLeading) {

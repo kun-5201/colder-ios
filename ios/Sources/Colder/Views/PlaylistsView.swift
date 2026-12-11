@@ -14,6 +14,10 @@ struct PlaylistsView: View {
     /// 上次加载的平台+登录态标记：进页重复触发时不重复请求，
     /// 登录态变化（从“我”页登录回来）时标记不同、自动重拉。
     @State private var lastLoadKey = ""
+    /// 加载失败的真实原因（带接口+业务码，服务层记进 ColderLoadErrors）；
+    /// 有原因时界面显示原因，不再只说「暂无歌单」。
+    @State private var myError: String?
+    @State private var recommendedError: String?
 
     private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian]
 
@@ -94,6 +98,8 @@ struct PlaylistsView: View {
                     text: "登录\(platform.displayName)后查看我的歌单，去“我”页登录")
         } else if isLoading && myPlaylists.isEmpty {
             loadingRow("正在加载我的歌单…")
+        } else if myPlaylists.isEmpty, let myError {
+            errorRow(myError)
         } else if myPlaylists.isEmpty {
             hintRow(icon: "music.note.list", text: "暂无歌单")
         } else {
@@ -107,9 +113,11 @@ struct PlaylistsView: View {
             loadingRow("正在加载推荐歌单…")
         } else if recommendedPlaylists.isEmpty {
             VStack(spacing: 10) {
-                Text("暂无推荐歌单")
+                Text(recommendedError ?? "暂无推荐歌单")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
                 Button { Task { await reload(force: true) } } label: {
                     Text("点一下重试")
                         .font(.system(size: 15, weight: .semibold))
@@ -141,6 +149,31 @@ struct PlaylistsView: View {
                 Divider().padding(.leading, 88)
             }
         }
+    }
+
+    /// 失败原因行：真实原因（带业务码）+ 重试，不装「暂无」。
+    private func errorRow(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+                Text(text)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            Button { Task { await reload(force: true) } } label: {
+                Text("点一下重试")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .colderGlass(cornerRadius: 20)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
     }
 
     private func hintRow(icon: String, text: String) -> some View {
@@ -198,7 +231,11 @@ struct PlaylistsView: View {
         if !force && key == lastLoadKey { return }
         lastLoadKey = key
         isLoading = true
+        myError = nil
+        recommendedError = nil
         await state.loadPlaylists(for: platform)
+        myError = ColderLoadErrors.message(platform: platform, kind: .myPlaylists)
+        recommendedError = ColderLoadErrors.message(platform: platform, kind: .recommendedPlaylists)
         isLoading = false
     }
 }
@@ -282,6 +319,8 @@ struct PlaylistDetailView: View {
     let playlist: Playlist
     @State private var tracks: [Track] = []
     @State private var isLoading = true
+    /// 取曲失败的真实原因（带接口+业务码），空列表时显示它。
+    @State private var loadError: String?
 
     var body: some View {
         Group {
@@ -298,8 +337,10 @@ struct PlaylistDetailView: View {
                     Image(systemName: "music.note.list")
                         .font(.largeTitle)
                         .foregroundStyle(.secondary)
-                    Text("歌单里暂无歌曲")
+                    Text(loadError ?? "歌单里暂无歌曲")
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
                     Button { Task { await reload() } } label: {
                         Text("点一下重试")
                             .font(.system(size: 15, weight: .semibold))
@@ -309,26 +350,29 @@ struct PlaylistDetailView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List {
-                    Section {
+                // 歌单详情歌曲全卡片（用户 2026-12-12 定：点击进去也改成
+                // 卡片式的）：3 个一排卡片网格，顶部歌单头保留。
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
                         header
-                            .listRowSeparator(.hidden)
-                    }
-                    Section {
-                        ForEach(tracks) { track in
-                            Button { state.play(track, queue: tracks) } label: {
-                                TrackRowView(track: track)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 12)
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                            spacing: 20
+                        ) {
+                            ForEach(tracks) { track in
+                                Button { state.play(track, queue: tracks) } label: {
+                                    TrackCardView(track: track)
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
-                    }
-                    Section {
-                        Spacer()
-                            .frame(height: 72)
-                            .listRowSeparator(.hidden)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 20)
+                        Spacer().frame(height: 96)
                     }
                 }
-                .listStyle(.plain)
             }
         }
         .navigationTitle(playlist.name)
@@ -384,7 +428,9 @@ struct PlaylistDetailView: View {
 
     private func reload() async {
         isLoading = true
+        loadError = nil
         tracks = await state.playlistTracks(playlist)
+        loadError = ColderLoadErrors.message(platform: playlist.platform, kind: .playlistTracks)
         isLoading = false
     }
 }

@@ -17,8 +17,8 @@ import WebKit
 ///   经 `webkit.messageHandlers.colderStage` 转给原生，宿主合成事件不回环。
 /// - 加载：`loadFileURL` + 读权限给到 bundle 根目录。
 ///
-/// 播放状态一律读 `PlayerEngine`（不另建状态机）：切歌 / 行变 / 播放切换
-/// 订阅 engine 的发布值；锁屏走 PlayerEngine 的 MPNowPlayingInfoCenter，
+/// 播放状态一律读 `PlaybackStore`（不另建状态机）：切歌 / 行变 / 播放切换
+/// 订阅 engine 的发布值；锁屏走 NowPlayingCoordinator 的 MPNowPlayingInfoCenter，
 /// 本桥不碰锁屏。
 @MainActor
 final class StageBridge: NSObject, ObservableObject {
@@ -37,7 +37,7 @@ final class StageBridge: NSObject, ObservableObject {
 
     // MARK: - 内部
 
-    private weak var engine: PlayerEngine?
+    private weak var engine: PlaybackStore?
     private weak var webView: WKWebView?
     private var cancellables: Set<AnyCancellable> = []
     private var tickTimer: Timer?
@@ -100,8 +100,8 @@ final class StageBridge: NSObject, ObservableObject {
 
     // MARK: - 接线
 
-    /// PlayerView.onAppear 时把 PlayerEngine 接进来；重复调是幂等的。
-    func attach(engine: PlayerEngine) {
+    /// PlayerView.onAppear 时把 PlaybackStore 接进来；重复调是幂等的。
+    func attach(engine: PlaybackStore) {
         guard self.engine == nil else { return }
         self.engine = engine
         engine.$currentTrack

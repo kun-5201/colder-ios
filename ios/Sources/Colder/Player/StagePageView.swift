@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 单独舞台页（用户 2026-12-12 定：像 lizikun 那样，照搬 lizikun
 /// StageView / StagePickerView / StageSettingsView / StageFloatPanel
-/// 那套布局，只适配 colder 接口：PlayerEngine、10 个舞台、状态栏隐藏）。
+/// 那套布局，只适配 colder 接口：PlaybackStore、10 个舞台、状态栏隐藏）。
 ///
 /// - 全屏舞台特效画面（StageWebView 复用播放页同一个 bridge，歌词跟着走，
 ///   两处选舞台状态同步）。
@@ -14,7 +14,7 @@ import SwiftUI
 /// - HUD 闲置 2.6 秒自动藏起，点一下屏幕唤醒；面板开着时不藏。
 /// - 返回回播放页，歌不停。
 struct StagePageView: View {
-    @ObservedObject var engine: PlayerEngine
+    @ObservedObject var engine: PlaybackStore
     @ObservedObject var bridge: StageBridge
     @Binding var stageEnabled: Bool
     @Environment(\.dismiss) private var dismiss

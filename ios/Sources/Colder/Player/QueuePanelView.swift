@@ -5,7 +5,7 @@ import SwiftUI
 /// 当前在播的行高亮 + 「正在播放」标记；
 /// 左滑删除单行 + 头部「清空」按钮（二次确认后清空并停止）。
 struct QueuePanelView: View {
-    @ObservedObject var engine: PlayerEngine
+    @ObservedObject var engine: PlaybackStore
 
     /// 关闭回调（不传时不显示关闭按钮）。
     var onClose: (() -> Void)? = nil

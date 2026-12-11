@@ -13,6 +13,8 @@ struct DiscoverView: View {
     @State private var didSyncPlatform = false
     @State private var isLoading = true
     @State private var loadFailed = false
+    /// 服务层记下的真实失败原因（带接口+业务码时原样显示）。
+    @State private var loadError: String?
 
     private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian]
 
@@ -71,24 +73,27 @@ struct DiscoverView: View {
                         .padding(.horizontal, 20)
                         .padding(.top, 12)
 
-                        // 列表区：其余推荐歌曲
+                        // 全部推荐区：其余推荐歌曲（卡片网格）
                         if tracks.count > 9 {
                             Text("全部推荐")
                                 .font(.system(size: 17, weight: .bold))
                                 .padding(.horizontal, 20)
                                 .padding(.top, 24)
-                            VStack(spacing: 0) {
+                            // 全部推荐也全卡片（用户 2026-12-12 定）：和新歌推荐
+                            // 一样的 3 个一排卡片网格，不留列表行。
+                            LazyVGrid(
+                                columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
+                                spacing: 20
+                            ) {
                                 ForEach(Array(tracks.dropFirst(9))) { track in
                                     Button { state.play(track, queue: tracks) } label: {
-                                        TrackRowView(track: track)
+                                        TrackCardView(track: track)
                                     }
                                     .buttonStyle(.plain)
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 8)
-                                    Divider().padding(.leading, 80)
                                 }
                             }
-                            .padding(.top, 4)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 12)
                         }
                     }
 
@@ -170,8 +175,10 @@ struct DiscoverView: View {
             Image(systemName: "safari")
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
-            Text(loadFailed ? "推荐加载失败" : "暂无推荐歌曲")
+            Text(loadError ?? (loadFailed ? "\(platform.displayName)推荐加载失败" : "暂无推荐歌曲"))
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
             Button { Task { await reload() } } label: {
                 Text("点一下重试")
                     .font(.system(size: 15, weight: .semibold))
@@ -189,7 +196,9 @@ struct DiscoverView: View {
     private func reload() async {
         isLoading = true
         loadFailed = false
+        loadError = nil
         await state.loadRecommendations(for: platform)
+        loadError = ColderLoadErrors.message(platform: platform, kind: .recommend)
         isLoading = false
         loadFailed = (state.recommendations[platform] ?? []).isEmpty
     }

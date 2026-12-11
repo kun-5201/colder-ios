@@ -1,0 +1,781 @@
+import AVFoundation
+import Combine
+import Foundation
+import UIKit
+
+/// 循环模式：顺序到底停住 / 全部循环 / 单曲循环。
+enum RepeatMode: String, CaseIterable {
+    case off, all, one
+
+    var iconName: String {
+        switch self {
+        case .off: return "repeat"
+        case .all: return "repeat"
+        case .one: return "repeat.1"
+        }
+    }
+}
+
+/// 播放系统（用户 2026-12-12 定：播放系统就用 lizikun 的）。
+///
+/// 照搬 lizikun `PlaybackStore` 的核心架构与行为，适配 colder 接口；
+/// lizikun 与 Lizi 模型深度耦合的部分不搬（Apple Music 整首引擎、云盘/
+/// 质量阶梯/降档重试、喜欢、睡眠定时、待播下一首、启动恢复上次曲目）。
+/// 锁屏/远程命令拆到 `NowPlayingCoordinator`，直链失败的代理重试拆到
+/// `AudioProxyLoader`，与 lizikun 三文件分工一致。旧 `PlayerEngine` 已删，
+/// 公开 API 与旧引擎保持兼容（视图层只改类型名），AppLog 埋点全保留。
+///
+/// 搬过来的 lizikun 行为：
+/// - AVPlayer 常驻一只，0.25 秒 periodic observer 只装一次；
+/// - 取链代际（generation）：新点播/停播时 +1 并取消在飞的取链/歌词任务，
+///   旧任务回来对不上代际就退，绝不盖到新歌头上；
+/// - 音频会话 `.playback` + `.mixWithOthers`，启动只设类别、第一次真正
+///   播放才激活，激活不闩死（中断/后台丢会话后能重激活）；
+/// - 中断 began 暂停并记 wasPlaying、ended 强制恢复（不等 shouldResume）；
+///   输出路由旧设备拔掉（耳机/蓝牙）同步暂停态；回前台时 UI 认为在播就
+///   补激活+续播，治「假在播没声」；
+/// - 随机上一首也随机挑、全部循环时上一首/下一首绕回另一端；
+///   随机/循环模式写盘，重启保留；
+/// - seek 零容差；item 状态/结束/中途失败观察每次换 item 重建并带代际
+///   守门，旧观察不串台；直链 item 失败自动走音频代理重试一次（每首
+///   只一次），代理也失败才报错停住；
+/// - resume 时没有 item / 已报错就重新取链起播，不假装在播。
+///
+/// 取链路：官方 `streamResolver`（`bind(registry:)` 接五平台 registry）
+/// → 失败先试云盘匹配 `cloudStreamResolver`（用户 2026-12-12 网盘功能，
+/// 实现另一路接线）→ 再走 LX 自定义源兜底 `lxStreamResolver` → 三路都
+/// 取不到停住并把原因写进 `errorMessage`，不编假地址、不静默跳歌。
+///
+/// 切歌换壁纸：手动下一首、手动上一首、歌自然播完三条路都先调
+/// `onTrackChanged`（state 接上后换壁纸视频）再切歌；上一首进度 >3 秒
+/// 是重播本首、顺序到底停住，都不算切歌、不换壁纸。
+@MainActor
+final class PlaybackStore: ObservableObject {
+    @Published private(set) var currentTrack: Track?
+    @Published private(set) var isPlaying = false
+    @Published private(set) var currentTime: TimeInterval = 0
+    @Published private(set) var duration: TimeInterval = 0
+    @Published private(set) var queue: [Track] = []
+    @Published private(set) var queueIndex = 0
+    @Published private(set) var lyrics: [LyricLine] = []
+    @Published private(set) var currentLyricIndex: Int = -1
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var streamQuality: String?
+    @Published private(set) var isFromLX = false
+    @Published var volume: Double = 1.0 {
+        didSet { player.volume = Float(max(0, min(1, volume))) }
+    }
+    @Published private(set) var repeatMode: RepeatMode = .off
+    @Published private(set) var isShuffled = false
+
+    /// 切歌的回调（state 接上后换壁纸视频）：手动下一首、手动上一首、
+    /// 歌自然播完三条路各调一次；同一条换壁纸路径，不要另写一套。
+    var onTrackChanged: (() -> Void)?
+
+    /// 取链解析器：总协调接线。默认未接线时 play 会报“播放服务未接线”。
+    var streamResolver: ((Track) async throws -> StreamInfo)?
+    /// 歌词解析器：总协调接线（平台 lyrics 接口）。
+    var lyricsResolver: ((Track) async throws -> [LyricLine])?
+    /// 云盘匹配：官方取链失败后先试它（网盘实现另一路接线，未接线时
+    /// 跳过直接走 LX）。命中回直链 + 音质说明，未命中抛错。
+    var cloudStreamResolver: ((Track) async throws -> (url: URL, quality: String))?
+    /// LX 自定义源兜底：总协调接线 `LXFallback.resolve(track:)`。
+    var lxStreamResolver: ((Track) async throws -> StreamInfo)?
+
+    /// 把一个 PlatformRegistry 接进来（总协调在 ColderState.init 里调一次）：
+    /// `player.bind(registry: platforms)`。
+    func bind(registry: PlatformRegistry) {
+        streamResolver = { [weak registry] track in
+            guard let registry else {
+                throw NSError(domain: "colder", code: 404,
+                              userInfo: [NSLocalizedDescriptionKey: "播放服务未接线"])
+            }
+            return try await registry.streamURL(for: track)
+        }
+        lyricsResolver = { [weak registry] track in
+            guard let registry else { return [] }
+            return try await registry.service(for: track.platform).lyrics(for: track)
+        }
+    }
+
+    // MARK: - 内部
+
+    private let player = AVPlayer()
+    private let proxyLoader = AudioProxyLoader()
+    private let nowPlaying = NowPlayingCoordinator()
+    private var timeObserver: Any?
+    private var itemStatusObserver: NSKeyValueObservation?
+    private var itemObservers: [NSObjectProtocol] = []
+    private var sessionObservers: [NSObjectProtocol] = []
+    /// 取链代际：新点播/停播时 +1，在飞任务回来对不上就退。
+    private var generation = 0
+    private var loadTask: Task<Void, Never>?
+    private var lyricsTask: Task<Void, Never>?
+    /// 当前这首歌的直链地址（代理重试用它重新拉流）。
+    private var currentDirectURL: URL?
+    /// 当前 item 若走代理，它的 colder-audio:// 地址（换 item 后释放映射）。
+    private var currentProxyURL: URL?
+    /// 这首歌是否已走过一次音频代理重试（每首只一次）。
+    private var proxyTried = false
+    /// 当前直链是否来自云盘匹配（云盘 CDN 域名任意，代理重试按 LX 同款
+    /// 不限域名放行，不能按平台白名单拦）。
+    private var isFromCloud = false
+    /// 已处理过失败的 item（status failed 与 failedToEnd 可能双发，只处理一次）。
+    private var lastFailedItemID: ObjectIdentifier?
+    private var audioSessionActivated = false
+    private var wasPlayingBeforeInterruption = false
+
+    private static let repeatModeKey = "colder.player.repeatMode"
+    private static let shuffleKey = "colder.player.isShuffled"
+
+    init() {
+        // 随机与循环重启后保留（缺省：顺序、不随机；旧值非法时回落缺省）。
+        if let raw = UserDefaults.standard.string(forKey: Self.repeatModeKey),
+           let mode = RepeatMode(rawValue: raw) {
+            repeatMode = mode
+        }
+        isShuffled = UserDefaults.standard.bool(forKey: Self.shuffleKey)
+        configureAudioSession()
+        player.volume = Float(volume)
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            Task { @MainActor in self?.handleTimeUpdate(time) }
+        }
+        sessionObservers.append(NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in self?.handleInterruption(note) }
+        })
+        // 输出路由变化（耳机/蓝牙拔掉）：系统会自己把 AVPlayer 停掉，
+        // 不监听的话 isPlaying 还挂着 true，UI 显示在播、实际没声。
+        sessionObservers.append(NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in self?.handleRouteChange(note) }
+        })
+        // 回前台补激活：后台丢会话后 .ended 可能漏掉；只在 UI 认为在播时
+        // 补一道（会话重激活 + 续播），没在播时什么都不做，不抢别的 App。
+        sessionObservers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleDidBecomeActive() }
+        })
+        nowPlaying.bind(store: self)
+    }
+
+    deinit {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        itemStatusObserver?.invalidate()
+        for observer in itemObservers { NotificationCenter.default.removeObserver(observer) }
+        for observer in sessionObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    // MARK: - 音频会话（lizikun：类别先设、播放才激活、激活不闩死）
+
+    private func configureAudioSession() {
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        } catch {
+            // 后台音频失败不挡前台播放；错误留在日志里。
+            AppLog.error("播放", "音频会话设置失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// setActive(true) 在已激活时是空操作，随时调都安全；第一次成功记一笔，
+    /// 之后成功不记（每首起播都调，记了刷屏），失败永远记。
+    private func ensureAudioSessionActive() {
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            if !audioSessionActivated {
+                audioSessionActivated = true
+                AppLog.debug("播放", "音频会话已激活（首次播放）")
+            }
+        } catch {
+            AppLog.error("播放", "音频会话激活失败：\(error.localizedDescription)")
+            // 激活失败也不拦着播；媒体播放时系统自己也会激活。
+        }
+    }
+
+    private func handleInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        switch type {
+        case .began:
+            wasPlayingBeforeInterruption = isPlaying
+            if isPlaying {
+                AppLog.info("播放", "音频中断开始，暂停（中断前在播）")
+                pause()
+            }
+        case .ended:
+            // 强制恢复——不等系统给 .shouldResume（系统常常不带，旧代码
+            // 就此死停）。中断前在播、且当前曲目还在就重激活会话再续播。
+            if wasPlayingBeforeInterruption, currentTrack != nil {
+                wasPlayingBeforeInterruption = false
+                AppLog.info("播放", "音频中断结束，强制续播")
+                resume()
+            } else {
+                wasPlayingBeforeInterruption = false
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    /// 只在旧设备拔掉时同步状态（不自动恢复：拔掉耳机后从扬声器突然
+    /// 出声是错的，用户自己按播放再续）；新设备接上什么都不做。
+    private func handleRouteChange(_ note: Notification) {
+        guard let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
+              reason == .oldDeviceUnavailable else { return }
+        guard isPlaying else { return }
+        AppLog.info("播放", "输出设备拔掉（耳机/蓝牙），暂停")
+        pause()
+    }
+
+    private func handleDidBecomeActive() {
+        guard isPlaying else { return }
+        ensureAudioSessionActive()
+        AppLog.debug("播放", "回前台补激活（UI 认为在播）")
+        resume()
+    }
+
+    // MARK: - 播放控制
+
+    func play(_ track: Track, queue: [Track]) {
+        AppLog.info("播放", "点歌 \(track.platform.displayName)《\(track.title)》- \(track.artist)，队列 \(queue.count) 首")
+        let q = queue.isEmpty ? [track] : queue
+        self.queue = q
+        queueIndex = q.firstIndex(of: track) ?? 0
+        loadCurrent()
+    }
+
+    func playAt(index: Int) {
+        guard queue.indices.contains(index) else { return }
+        queueIndex = index
+        loadCurrent()
+    }
+
+    func toggle() {
+        guard currentTrack != nil else { return }
+        AppLog.info("播放", isPlaying ? "暂停" : "继续播放")
+        if isPlaying { pause() } else { resume() }
+    }
+
+    /// 继续播放：没有 item（还没取到链/已被停）或已报错时重新取链起播，
+    /// 不拿 player.play() 空转假装在播；暂停后恢复（item 还在）直接播。
+    func resume() {
+        guard currentTrack != nil else { return }
+        ensureAudioSessionActive()
+        if player.currentItem == nil || errorMessage != nil {
+            loadCurrent()
+        } else {
+            player.play()
+            isPlaying = true
+            nowPlaying.writeNowPlaying()
+        }
+    }
+
+    func pause() {
+        player.pause()
+        isPlaying = false
+        nowPlaying.writeNowPlaying()
+    }
+
+    func next() {
+        guard !queue.isEmpty else { return }
+        guard let target = advanceTarget() else {
+            // 顺序到底停住：最后一首且循环关时不切歌，也不换壁纸。
+            AppLog.debug("播放", "下一首已到队尾且循环关，停住不切")
+            return
+        }
+        AppLog.info("播放", "切歌来源=下一首，换壁纸")
+        onTrackChanged?()
+        playAt(index: target)
+    }
+
+    func previous() {
+        guard !queue.isEmpty else { return }
+        if currentTime > 3 {
+            // 播了 3 秒以上按上一首是重播本首，不是切歌，不换壁纸。
+            seek(to: 0)
+            return
+        }
+        var target: Int?
+        if isShuffled, queue.count > 1 {
+            var idx = queueIndex
+            while idx == queueIndex { idx = Int.random(in: 0..<queue.count) }
+            target = idx
+        } else if queueIndex > 0 {
+            target = queueIndex - 1
+        } else if repeatMode == .all {
+            target = queue.count - 1
+        }
+        guard let target else {
+            seek(to: 0)
+            return
+        }
+        AppLog.info("播放", "切歌来源=上一首，换壁纸")
+        onTrackChanged?()
+        playAt(index: target)
+    }
+
+    /// 下一首的目标下标（手动下一首与播完自动进共用）：随机挑一首不一样
+    /// 的；顺序 +1；全部循环绕回队首；顺序到底返回 nil（停住）。
+    private func advanceTarget() -> Int? {
+        if isShuffled, queue.count > 1 {
+            var idx = queueIndex
+            while idx == queueIndex { idx = Int.random(in: 0..<queue.count) }
+            return idx
+        }
+        if queueIndex + 1 < queue.count { return queueIndex + 1 }
+        if repeatMode == .all, !queue.isEmpty { return 0 }
+        return nil
+    }
+
+    func seek(to time: TimeInterval) {
+        guard player.currentItem != nil, duration > 0 else { return }
+        let t = max(0, min(duration, time))
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            guard finished else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                self.currentTime = t
+                self.updateLyricIndex()
+            }
+        }
+        currentTime = t
+        updateLyricIndex()
+        nowPlaying.writeNowPlaying()
+    }
+
+    /// 循环模式切换（顺序 → 全部循环 → 单曲循环；切完即写盘，重启保留）。
+    func cycleRepeatMode() {
+        switch repeatMode {
+        case .off: repeatMode = .all
+        case .all: repeatMode = .one
+        case .one: repeatMode = .off
+        }
+        UserDefaults.standard.set(repeatMode.rawValue, forKey: Self.repeatModeKey)
+    }
+
+    func toggleShuffle() {
+        setShuffled(!isShuffled)
+    }
+
+    /// 随机开关（切完即写盘，重启保留）。
+    func setShuffled(_ on: Bool) {
+        isShuffled = on
+        UserDefaults.standard.set(on, forKey: Self.shuffleKey)
+    }
+
+    func setVolume(_ value: Double) {
+        volume = min(max(value, 0), 1)
+    }
+
+    func retry() {
+        guard currentTrack != nil else { return }
+        loadCurrent()
+    }
+
+    func removeFromQueue(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        let removedCurrent = index == queueIndex
+        queue.remove(at: index)
+        if queue.isEmpty {
+            stop()
+            return
+        }
+        if removedCurrent {
+            queueIndex = min(index, queue.count - 1)
+            loadCurrent()
+        } else if index < queueIndex {
+            queueIndex -= 1
+        }
+    }
+
+    func clearQueue() {
+        stop()
+    }
+
+    /// 停止并清空：先推进代际取消在飞取链（免得停播后取链回来又起播），
+    /// 再停 player、释放代理映射、清状态、清锁屏信息。
+    private func stop() {
+        advanceGeneration()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        clearItemObservers()
+        if let currentProxyURL { proxyLoader.release(url: currentProxyURL) }
+        currentProxyURL = nil
+        currentDirectURL = nil
+        proxyTried = false
+        lastFailedItemID = nil
+        currentTrack = nil
+        queue = []
+        queueIndex = 0
+        lyrics = []
+        currentLyricIndex = -1
+        currentTime = 0
+        duration = 0
+        isPlaying = false
+        errorMessage = nil
+        streamQuality = nil
+        isFromLX = false
+        isFromCloud = false
+        nowPlaying.writeNowPlaying()
+    }
+
+    /// 代际 +1，并取消所有进行中的取链/歌词任务。唯一的代际入口：
+    /// 新点播（loadCurrent）与停播（stop）都走这里，不各自加一。
+    @discardableResult
+    private func advanceGeneration() -> Int {
+        generation += 1
+        loadTask?.cancel()
+        loadTask = nil
+        lyricsTask?.cancel()
+        lyricsTask = nil
+        return generation
+    }
+
+    // MARK: - 取链 + 装载
+
+    /// 音质档映射（用户 2026-12-12 定，照 lizikun AudioQuality）：
+    /// 标准/高品质/无损/高解析 → 各平台取链认的 quality 串，
+    /// 平台没有的档由各 API ladder 自动降到最高可用，不编。
+    /// 官方/云盘/落雪三腿都用映射后的 track（落雪 128k/320k/flac/flac24bit）。
+    private func qualityTrack(_ track: Track) -> Track {
+        var t = track
+        let selected = AudioQuality.current
+        switch (track.platform, selected) {
+        case (.netease, .standard): t.quality = "standard"
+        case (.netease, .high): t.quality = "exhigh"
+        case (.netease, .lossless): t.quality = "lossless"
+        case (.netease, .hires): t.quality = "hires"
+        case (_, .standard): t.quality = "128k"
+        case (_, .high): t.quality = "320k"
+        case (_, .lossless): t.quality = "flac"
+        case (_, .hires): t.quality = track.platform == .lx ? "flac24bit" : "hires"
+        }
+        return t
+    }
+
+    /// 切档后当前歌按新档重新取链，保持进度（音质 UI 调）。
+    func reloadCurrentForQualityChange() {
+        guard currentTrack != nil else { return }
+        AppLog.info("音质", "切档重取链 档位=\(AudioQuality.current.displayName) 进度=\(Int(currentTime))s")
+        loadCurrent(resumeAt: currentTime)
+    }
+
+    private func loadCurrent(resumeAt: Double = 0) {
+        guard queue.indices.contains(queueIndex) else {
+            AppLog.warn("播放", "loadCurrent 队列下标越界 index=\(queueIndex) count=\(queue.count)")
+            return
+        }
+        let track = qualityTrack(queue[queueIndex])
+        AppLog.info("播放", "开始取链 \(track.platform.displayName)《\(track.title)》- \(track.artist) sid长度=\(track.sid.count) 选档=\(AudioQuality.current.displayName) 请求音质=\(track.quality ?? "默认")")
+        let gen = advanceGeneration()
+        currentTrack = track
+        currentTime = resumeAt
+        duration = (track.duration.isFinite && track.duration > 0) ? min(track.duration, 86400) : 0
+        lyrics = []
+        currentLyricIndex = -1
+        errorMessage = nil
+        streamQuality = nil
+        isFromLX = false
+        isFromCloud = false
+        isPlaying = false
+        currentDirectURL = nil
+        proxyTried = false
+        lastFailedItemID = nil
+        nowPlaying.writeNowPlaying()
+
+        // 歌词与取链并行：歌词慢/挂不能挡播放。失败只留空。
+        if let resolver = lyricsResolver {
+            lyricsTask = Task { [weak self] in
+                AppLog.debug("歌词", "开始取歌词 \(track.platform.displayName)《\(track.title)》")
+                let lines: [LyricLine]
+                do {
+                    lines = try await resolver(track)
+                    AppLog.debug("歌词", "歌词取到 \(lines.count) 行")
+                } catch {
+                    AppLog.warn("歌词", "歌词取失败：\(error.localizedDescription)")
+                    lines = []
+                }
+                guard let self, gen == self.generation, self.currentTrack?.id == track.id else { return }
+                self.lyrics = lines
+                self.updateLyricIndex()
+            }
+        }
+
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            // 取链编排：官方 → 云盘匹配 → 落雪兜底。
+            var info: StreamInfo?
+            var viaCloud = false
+            var lastError: Error?
+            if let resolver = self.streamResolver {
+                do {
+                    AppLog.info("取链", "调 \(track.platform.displayName) 官方取链")
+                    info = try await resolver(track)
+                    if let info {
+                        AppLog.info("取链", "官方取链成功 音质=\(info.quality) 地址=\(AppLog.safeURL(info.url)) 长度=\(info.url.absoluteString.count)")
+                    }
+                } catch {
+                    AppLog.warn("取链", "官方取链失败：\(error.localizedDescription)，转云盘匹配")
+                    lastError = error
+                }
+            } else {
+                lastError = NSError(domain: "colder", code: 404,
+                                    userInfo: [NSLocalizedDescriptionKey: "播放服务未接线，总协调待接线"])
+            }
+            if info == nil, let cloud = self.cloudStreamResolver {
+                do {
+                    AppLog.info("取链-云盘", "官方失败，试云盘匹配（平台=\(track.platform.displayName)《\(track.title)》）")
+                    let hit = try await cloud(track)
+                    info = StreamInfo(url: hit.url, quality: hit.quality, fromLX: false)
+                    viaCloud = true
+                    AppLog.info("取链-云盘", "命中 音质=\(hit.quality) 地址=\(AppLog.safeURL(hit.url)) 长度=\(hit.url.absoluteString.count)")
+                } catch {
+                    AppLog.warn("取链-云盘", "未命中：\(error.localizedDescription)，转 LX 兜底")
+                    // 云盘未命中不覆盖 lastError：最终报错仍报官方/LX 的原因。
+                }
+            }
+            if info == nil, let lx = self.lxStreamResolver {
+                do {
+                    AppLog.info("取链", "调 LX 自定义源兜底（平台=\(track.platform.displayName)）")
+                    info = try await lx(track)
+                    if let info {
+                        AppLog.info("取链", "LX 取链成功 音质=\(info.quality) 地址=\(AppLog.safeURL(info.url)) 长度=\(info.url.absoluteString.count)")
+                    }
+                } catch {
+                    AppLog.error("取链", "LX 兜底也失败：\(error.localizedDescription)")
+                    lastError = error
+                }
+            }
+            guard !Task.isCancelled, gen == self.generation, self.currentTrack?.id == track.id else { return }
+            guard let info else {
+                AppLog.error("播放", "取链全部失败，停住：\(lastError?.localizedDescription ?? "未知错误")")
+                self.errorMessage = "取不到播放地址：\(lastError?.localizedDescription ?? "未知错误")"
+                self.isPlaying = false
+                self.nowPlaying.writeNowPlaying()
+                return
+            }
+            self.streamQuality = info.quality
+            self.isFromLX = info.fromLX
+            self.isFromCloud = viaCloud
+            AppLog.info("音质", "实际档=\(info.quality.isEmpty ? "未知" : info.quality) 选档=\(AudioQuality.current.displayName) 来源=\(info.fromLX ? "落雪" : (viaCloud ? "云盘" : "官方"))")
+            self.startPlayback(url: info.url, track: track, gen: gen, resumeAt: resumeAt)
+        }
+    }
+
+    /// 把地址交给 AVPlayer 并起播。非 http/https/代理 scheme 的地址直接
+    /// 拒掉并报错（进 AVPlayer 也只会把失败推迟到 item failed）。
+    private func startPlayback(url: URL, track: Track, gen: Int, resumeAt: Double = 0) {
+        guard gen == generation, currentTrack?.id == track.id else { return }
+        guard url.scheme == "http" || url.scheme == "https"
+                || url.scheme == AudioProxyLoader.scheme else {
+            AppLog.error("播放", "播放地址 scheme 不支持 scheme=\(url.scheme ?? "-")，停住")
+            errorMessage = "播放地址无效（scheme=\(url.scheme ?? "-")），点按重试"
+            isPlaying = false
+            nowPlaying.writeNowPlaying()
+            return
+        }
+        AppLog.info("播放", "创建 AVPlayerItem 地址=\(AppLog.safeURL(url)) 长度=\(url.absoluteString.count)")
+        if url.scheme == "http" || url.scheme == "https" {
+            currentDirectURL = url
+        }
+        let asset = AVURLAsset(url: url)
+        if url.scheme == AudioProxyLoader.scheme {
+            asset.resourceLoader.setDelegate(proxyLoader, queue: .main)
+        }
+        let item = AVPlayerItem(asset: asset)
+        observe(item: item, gen: gen)
+        let oldProxyURL = currentProxyURL
+        player.replaceCurrentItem(with: item)
+        // 旧 item 已被替换，它若走代理，映射现在才能释放（提前释放会让
+        // 旧 item 后续的 Range 请求找不到 job）。
+        if let oldProxyURL, oldProxyURL != url {
+            proxyLoader.release(url: oldProxyURL)
+        }
+        currentProxyURL = url.scheme == AudioProxyLoader.scheme ? url : nil
+        player.volume = Float(max(0, min(1, volume)))
+        ensureAudioSessionActive()
+        if resumeAt > 1 {
+            player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600),
+                        toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        AppLog.info("播放", "已装载 item，调 play()")
+        player.play()
+        isPlaying = true
+        errorMessage = nil
+        nowPlaying.writeNowPlaying()
+    }
+
+    /// 监听当前 item 的状态与结束事件（每次换 item 都重建观察并带代际
+    /// 守门，避免旧观察串台）。
+    private func observe(item: AVPlayerItem, gen: Int) {
+        clearItemObservers()
+        itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self, gen == self.generation else { return }
+                switch item.status {
+                case .readyToPlay:
+                    AppLog.info("播放", "AVPlayerItem readyToPlay，时长=\(item.duration.seconds.isFinite ? String(format: "%.1f", item.duration.seconds) : "?")s")
+                    let d = item.duration.seconds
+                    if d.isFinite, d > 0 { self.duration = d }
+                    self.nowPlaying.writeNowPlaying()
+                case .failed:
+                    AppLog.error("播放", "AVPlayerItem failed：\(item.error?.localizedDescription ?? "未知") code=\((item.error as NSError?)?.code ?? 0)")
+                    self.handlePlaybackFailure(item: item, gen: gen, error: item.error)
+                case .unknown:
+                    AppLog.debug("播放", "AVPlayerItem status unknown")
+                @unknown default:
+                    break
+                }
+            }
+        }
+        itemObservers.append(NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, gen == self.generation else { return }
+                self.handleTrackEnded()
+            }
+        })
+        itemObservers.append(NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+        ) { [weak self] note in
+            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            AppLog.error("播放", "播放中途失败：\(err?.localizedDescription ?? "未知")")
+            Task { @MainActor in
+                guard let self, gen == self.generation else { return }
+                self.handlePlaybackFailure(item: item, gen: gen, error: err)
+            }
+        })
+        itemObservers.append(NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
+        ) { _ in
+            AppLog.warn("播放", "播放卡顿（stalled）")
+        })
+    }
+
+    private func clearItemObservers() {
+        itemStatusObserver?.invalidate()
+        itemStatusObserver = nil
+        for observer in itemObservers { NotificationCenter.default.removeObserver(observer) }
+        itemObservers = []
+    }
+
+    /// 地址进了播放器才发现是死的（防盗链 403 / CDN 抽风 / 解码失败）：
+    /// 同一条直链走音频代理再试一次（每首只一次，带平台 Referer + Range
+    /// 重新拉流）；代理也失败才报错停住，把原因写进 errorMessage。
+    /// 播到一半失败走代理会从头播（lizikun 同款）。
+    private func handlePlaybackFailure(item: AVPlayerItem, gen: Int, error: Error?) {
+        guard gen == generation, player.currentItem === item, let track = currentTrack else { return }
+        guard lastFailedItemID != ObjectIdentifier(item) else { return }
+        lastFailedItemID = ObjectIdentifier(item)
+        if !proxyTried, let direct = currentDirectURL,
+           direct.scheme == "http" || direct.scheme == "https" {
+            proxyTried = true
+            let source = (isFromLX || isFromCloud) ? "lx" : track.platform.rawValue
+            AppLog.warn("播放", "直链播放失败，自动走音频代理重试一次 source=\(source) 地址=\(AppLog.safeURL(direct))")
+            let proxyURL = proxyLoader.proxyURL(for: direct, source: source)
+            startPlayback(url: proxyURL, track: track, gen: gen)
+            return
+        }
+        AppLog.error("播放", "播放失败且代理重试已用过/不可用，停住：\(error?.localizedDescription ?? "未知错误")")
+        isPlaying = false
+        errorMessage = "播放失败：\(error?.localizedDescription ?? "未知错误")，点按重试"
+        nowPlaying.writeNowPlaying()
+    }
+
+    /// 自然播完：先通知 state 换壁纸，再按模式决定下一首（单曲循环重播
+    /// 本首；随机挑一首；顺序下一首；全部循环绕回；到底停住）。
+    private func handleTrackEnded() {
+        guard currentTrack != nil else { return }
+        AppLog.info("播放", "一首播完《\(currentTrack?.title ?? "")》，切歌来源=播完，换壁纸")
+        onTrackChanged?()
+        if repeatMode == .one {
+            seek(to: 0)
+            ensureAudioSessionActive()
+            player.play()
+            isPlaying = true
+            nowPlaying.writeNowPlaying()
+            return
+        }
+        if let target = advanceTarget() {
+            playAt(index: target)
+        } else {
+            // 最后一首播完停住。
+            isPlaying = false
+            player.pause()
+            nowPlaying.writeNowPlaying()
+        }
+    }
+
+    // MARK: - 进度与歌词当前行
+
+    private func handleTimeUpdate(_ time: CMTime) {
+        guard let item = player.currentItem, item.status == .readyToPlay else { return }
+        let seconds = time.seconds
+        guard seconds.isFinite else { return }
+        currentTime = seconds
+        if duration <= 0 {
+            let d = item.duration.seconds
+            if d.isFinite, d > 0 { duration = d }
+        }
+        updateLyricIndex()
+        // Now Playing 进度由 NowPlayingCoordinator 以 5 秒 throttle 复写，
+        // 不在这里每 0.25 秒重写（更不重解封面）。
+    }
+
+    private func updateLyricIndex() {
+        let idx = ColderLyricsParser.currentLineIndex(lines: lyrics, at: currentTime)
+        if idx != currentLyricIndex { currentLyricIndex = idx }
+    }
+}
+
+// MARK: - LRC 解析（原 PlayerEngine.swift 尾部，平台组实现 lyrics(for:) 时可直接用）
+
+/// 最小 LRC 解析：`[mm:ss.xx]歌词` 行；一行多个时间戳会拆成多行；
+/// 无时间戳 / 空行跳过；不编假词，解析不到返回空数组。
+enum ColderLyricsParser {
+    static func parseLRC(_ lrc: String) -> [LyricLine] {
+        var out: [LyricLine] = []
+        let pattern = #"\[(\d+):(\d+(?:[.:]\d+)?)\]"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        for raw in lrc.components(separatedBy: "\n") {
+            let ns = raw as NSString
+            let matches = regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { continue }
+            var text = regex.stringByReplacingMatches(
+                in: raw, range: NSRange(location: 0, length: ns.length), withTemplate: ""
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            text = text.replacingOccurrences(of: #"<\d+:\d+(?:\.\d+)?>"#, with: "",
+                                             options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            for m in matches {
+                guard m.numberOfRanges == 3 else { continue }
+                let mm = Double(Int(ns.substring(with: m.range(at: 1))) ?? 0)
+                let ss = Double(ns.substring(with: m.range(at: 2))
+                    .replacingOccurrences(of: ":", with: ".")) ?? 0
+                out.append(LyricLine(time: mm * 60 + ss, text: text))
+            }
+        }
+        out.sort { $0.time < $1.time }
+        return out
+    }
+
+    /// 当前行下标（还没开唱返回 -1）。
+    static func currentLineIndex(lines: [LyricLine], at time: TimeInterval) -> Int {
+        var idx = -1
+        for (i, line) in lines.enumerated() {
+            if line.time <= time { idx = i } else { break }
+        }
+        return idx
+    }
+}
