@@ -31,6 +31,13 @@ actor WallpaperService {
     /// previewPath 960x540/5s（videoPath 是 640x360/2s 降清最低档），
     /// 真 4K 原文件要登录哲风账号（getCompleteUrl 匿名 401），拿不到不假装。
     func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
+        // Looksets 优先（真 2K/4K/8K 直链），拿不到退哲风预览/登录原画质。
+        let look = await looksetsVideos(landscape: true)
+        if !look.isEmpty {
+            cached = look
+            AppLog.info("壁纸", "Looksets 宽屏池 \(look.count) 条，最高 \(look.map { max($0.width, $0.height) }.max() ?? 0)px")
+            return look
+        }
         if !cached.isEmpty && !forceRefresh {
             AppLog.debug("壁纸", "壁纸列表命中缓存 \(cached.count) 条")
             return cached
@@ -57,6 +64,13 @@ actor WallpaperService {
     /// 开幕池：按屏幕比例选——竖屏手机动态（wpType 5）、横屏电脑动态（wpType 3）；
     /// 先 4K 档、再 2K 档（ratioId 3）、再不限档，池内按 rlevel 高优先。
     func fetchSplashVideos(landscape: Bool) async -> [WallpaperVideo] {
+        // 按当前屏幕方向选池：竖屏 phone 池、横屏 desktop 池；
+        // 2K/4K/8K 都收、低于 2K 不选，aspectFill 铺满。
+        let look = await looksetsVideos(landscape: landscape)
+        if !look.isEmpty {
+            AppLog.info("开幕", "Looksets \(landscape ? "横屏" : "竖屏")池 \(look.count) 条")
+            return look
+        }
         let wpType = landscape ? "3" : "5"
         for ratio in ["4", "3", nil] as [String?] {
             if let videos = try? await requestVideos(wpType: wpType, ratioId: ratio),
@@ -76,6 +90,84 @@ actor WallpaperService {
             v.width == 0 || (landscape ? v.width >= v.height : v.height >= v.width)
         }
         return (oriented.isEmpty ? videos : oriented).max { $0.rlevel < $1.rlevel }
+    }
+
+
+    /// Looksets（looksets.com）4K 动态壁纸：feed 卡片给 slug/宽高，
+    /// 详情页给 /media/dh/files/*.mp4 真直链（实测 3840x2160，Range 206；
+    /// preview 只有 960x540 不用）。竖屏 phone 列表里 live 条目详情同法。
+    /// 只收长边 >=2560（2K/4K/8K），低于 2K 不选。
+    func looksetsVideos(landscape: Bool) async -> [WallpaperVideo] {
+        var slugs: [(slug: String, w: Int, h: Int)] = []
+        if landscape {
+            guard let html = await Self.fetchText("https://www.looksets.com/api/feed?device=desktop")
+            else { return [] }
+            for card in html.components(separatedBy: "class=\\\"card\\\"") {
+                guard card.contains("data-preview"),
+                      let w = Self.intAttr(card, "data-w"), let h = Self.intAttr(card, "data-h"),
+                      max(w, h) >= 2560,
+                      let slug = Self.firstMatch(card, #"/wallpaper/([a-z0-9-]+)"#)
+                else { continue }
+                slugs.append((slug, w, h))
+                if slugs.count >= 8 { break }
+            }
+        } else {
+            guard let html = await Self.fetchText("https://www.looksets.com/phone-wallpapers")
+            else { return [] }
+            var seen = Set<String>()
+            for slug in Self.allMatches(html, #"/wallpaper/([a-z0-9-]*live[a-z0-9-]*)"#)
+            where seen.insert(slug).inserted {
+                slugs.append((slug, 2160, 3840))
+                if slugs.count >= 8 { break }
+            }
+            if slugs.isEmpty {
+                // 竖屏 live 池空：宽屏 aspectFill 裁切铺满。
+                return await looksetsVideos(landscape: true)
+            }
+        }
+        var videos: [WallpaperVideo] = []
+        let platforms = Platform.allCases
+        for (i, item) in slugs.enumerated() {
+            guard let detail = await Self.fetchText("https://www.looksets.com/wallpaper/\(item.slug)"),
+                  let path = Self.firstMatch(detail, #"(/media/dh/files/[^"]+\.mp4)"#),
+                  let url = URL(string: "https://www.looksets.com" + path)
+            else { continue }
+            let native = detail.contains("native \(item.w)")
+            AppLog.info("壁纸", "Looksets \(item.slug) \(item.w)x\(item.h) \(native ? "native" : "档位见页面")")
+            videos.append(WallpaperVideo(
+                url: url, posterURL: nil, title: item.slug,
+                platform: platforms[i % platforms.count],
+                width: item.w, height: item.h,
+                rlevel: max(item.w, item.h) >= 7680 ? 8 : (max(item.w, item.h) >= 3840 ? 4 : 3)))
+        }
+        return videos
+    }
+
+    private static func fetchText(_ urlString: String) async -> String? {
+        guard let url = URL(string: urlString) else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 20)
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func intAttr(_ text: String, _ name: String) -> Int? {
+        firstMatch(text, name + #"=\\"(\d+)\\""#).flatMap(Int.init)
+            ?? firstMatch(text, name + #"="(\d+)""#).flatMap(Int.init)
+    }
+
+    private static func firstMatch(_ text: String, _ pattern: String) -> String? {
+        allMatches(text, pattern).first
+    }
+
+    private static func allMatches(_ text: String, _ pattern: String) -> [String] {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let range = NSRange(text.startIndex..., in: text)
+        return re.matches(in: text, range: range).compactMap { m in
+            guard m.numberOfRanges > 1, let r = Range(m.range(at: 1), in: text) else { return nil }
+            return String(text[r])
+        }
     }
 
     private func requestVideos(wpType: String, ratioId: String?) async throws -> [WallpaperVideo] {
