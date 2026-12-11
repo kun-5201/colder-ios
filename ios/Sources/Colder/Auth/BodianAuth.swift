@@ -26,6 +26,9 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
 
     private var qrKey: String?
     private var qrExpires: Date?
+    /// pollOnce status=3 时换到的凭证缓存，finishLogin 直接用，不二次换票
+    /// （qrCode 一次性，第二次 exchangeLogin 会被上游拒）
+    private var confirmedCredential: Credential?
 
     struct Credential: Codable {
         var uid: String
@@ -38,6 +41,7 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
     // MARK: QRLoginFlow
 
     func fetchQR() async throws {
+        confirmedCredential = nil
         let obj = try await call(path: "/api/ucenter/login/qrCode", signed: true)
         let data = jsonDict(obj["data"])
         let key = jsonStr(data, "qrCode")
@@ -61,9 +65,9 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
         case 2:
             return .expired
         case 3:
-            // 已确认：换 token（上游 11027 表示已扫未确认，走 scanned）
+            // 已确认：换 token 并缓存（上游 11027 表示已扫未确认，走 scanned）
             do {
-                _ = try await exchangeLogin(key: key)
+                confirmedCredential = try await exchangeLogin(key: key)
                 return .confirmed
             } catch let e as AuthError {
                 if case .upstream(let code, _) = e, code == "11027" {
@@ -77,9 +81,17 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
     }
 
     func finishLogin(auth: AuthStore) async throws -> AuthStore.Account {
-        guard let key = qrKey else { throw AuthError.invalidResponse("二维码未生成") }
-        let credential = try await exchangeLogin(key: key)
-        ColderKeychain.save(credential, for: .bodian)
+        // 优先用 pollOnce 缓存的凭证；没有缓存才现场换（兜底）
+        let credential: Credential
+        if let cached = confirmedCredential {
+            credential = cached
+        } else {
+            guard let key = qrKey else { throw AuthError.invalidResponse("二维码未生成") }
+            credential = try await exchangeLogin(key: key)
+        }
+        guard ColderKeychain.save(credential, for: .bodian) else {
+            throw AuthError.invalidResponse("登录凭证保存失败，请重新扫码")
+        }
         let account = AuthStore.Account(
             platform: .bodian,
             nickname: credential.nickname,
@@ -89,12 +101,14 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
         auth.setAccount(account)
         qrKey = nil
         qrContent = nil
+        confirmedCredential = nil
         return account
     }
 
     func cancel() {
         qrKey = nil
         qrContent = nil
+        confirmedCredential = nil
     }
 
     func logout(auth: AuthStore) {
@@ -140,10 +154,11 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
         guard path.hasPrefix("/"), !path.contains("..") else {
             throw AuthError.invalidResponse("非法波点路径")
         }
-        let session: Credential? = ColderKeychain.load(Credential.self, for: .bodian)
+        // 登录三接口（取码/轮询/换票）强制匿名：uid=-1、token 空、不带 Cookie，
+        // 绝不读 Keychain 旧凭证——带旧会话取码/换票会被上游当已登录拒绝或串号
         var pairs: [(String, String)] = [
-            ("uid", session?.uid ?? "-1"),
-            ("token", session?.token ?? ""),
+            ("uid", "-1"),
+            ("token", ""),
         ]
         pairs.append(contentsOf: params)
         let isGET = method.uppercased() == "GET"
@@ -175,14 +190,12 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
             "api-ver": "application/json",
             "brand": "Windows",
             "net": "wifi",
-            "devid": Self.deviceId(),
-            "qimei36": Self.deviceId(),
+            "devid": Self.sharedDeviceId(),
+            "qimei36": Self.sharedDeviceId(),
             "Accept-Encoding": "gzip",
         ]
         if !isGET { headers["Content-Type"] = "application/json" }
-        if let session, !session.token.isEmpty {
-            headers["Cookie"] = "token=\(session.token); uid=\(session.uid)"
-        }
+        // 匿名：不设 Cookie 头
         let (obj, _) = try await AuthHTTP.json(
             url: url, method: method, headers: headers,
             body: isGET ? nil : Data(bodyText.utf8)
@@ -205,13 +218,25 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
         return MD5.hex(seed + path)
     }
 
-    /// 设备 id：首次生成后存 Keychain 不变
-    private static func deviceId() -> String {
+    /// 设备 id 统一一处：登录与 API 共用（API/BodianAPI 调这里）。
+    /// 唯一落点 Keychain device-bodian（32 位小写 hex）；旧版 API 存在
+    /// UserDefaults colder.bodian.deviceId 的值迁移进来，之后镜像回
+    /// UserDefaults 保持两处一致，老读者也不会读到另一份。
+    nonisolated static func sharedDeviceId() -> String {
         if let saved = ColderKeychain.loadDevice(key: "bodian"), !saved.isEmpty {
+            if UserDefaults.standard.string(forKey: "colder.bodian.deviceId") != saved {
+                UserDefaults.standard.set(saved, forKey: "colder.bodian.deviceId")
+            }
             return saved
         }
-        let d = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        if let legacy = UserDefaults.standard.string(forKey: "colder.bodian.deviceId"),
+           !legacy.isEmpty {
+            ColderKeychain.saveDevice(legacy, key: "bodian")
+            return legacy
+        }
+        let d = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
         ColderKeychain.saveDevice(d, key: "bodian")
+        UserDefaults.standard.set(d, forKey: "colder.bodian.deviceId")
         return d
     }
 }

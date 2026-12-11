@@ -32,6 +32,7 @@ final class ColderCredentialBridge: ColderCredentialProvider {
                 "token": c.token,
                 "userid": c.userid,
                 "vip_type": String(c.vipType),
+                "vip_token": c.vipToken,
                 "cookie": KugouAuth.cookieHeader(),
             ]
         case .qishui:

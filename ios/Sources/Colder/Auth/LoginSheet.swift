@@ -198,7 +198,15 @@ struct LoginSheet: View {
     }
 
     private func pollLoop(flow: any QRLoginFlow) async {
+        // 判死上限：连续失败 8 次、或总时长超 3 分钟，报错停轮，
+        // 不能抛错一律继续轮、永不判死（二维码早过期了还在转圈）。
+        let startedAt = Date()
+        var consecutiveFailures = 0
         while !Task.isCancelled {
+            if Date().timeIntervalSince(startedAt) > 180 {
+                phase = .failed("扫码超时，请重新获取二维码")
+                return
+            }
             do {
                 try await Task.sleep(nanoseconds: UInt64(flow.pollInterval * 1_000_000_000))
             } catch {
@@ -206,7 +214,9 @@ struct LoginSheet: View {
             }
             guard !Task.isCancelled else { return }
             do {
-                switch try await flow.pollOnce() {
+                let state = try await flow.pollOnce()
+                consecutiveFailures = 0
+                switch state {
                 case .waiting:
                     phase = .waiting
                 case .scanned(let nickname):
@@ -223,8 +233,18 @@ struct LoginSheet: View {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                // 单轮网络抖动不判死：继续下一轮；连续失败由各 flow 自身抛错后才停
-                phase = .waiting
+                if error is CancellationError { return }
+                // 单轮网络抖动不判死：继续下一轮；连续 8 次失败判死停轮
+                consecutiveFailures += 1
+                if consecutiveFailures >= 8 {
+                    phase = .failed("轮询多次失败：\(error.localizedDescription)，请重新获取二维码")
+                    return
+                }
+                if case .scanned(_) = phase {
+                    // 已扫状态不被一轮抖动打回等待
+                } else {
+                    phase = .waiting
+                }
             }
         }
     }

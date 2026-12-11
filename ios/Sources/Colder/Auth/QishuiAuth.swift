@@ -26,7 +26,7 @@ import CryptoKit
 @MainActor
 final class QishuiAuth: ObservableObject, QRLoginFlow {
 let platform: Platform = .qishui
-var scanHint: String { "请用已登录的汽水音乐 App 扫码登录"}
+var scanHint: String { "请打开抖音扫一扫扫码登录（单设备：截图二维码，到抖音扫一扫里选相册识别）"}
 var pollInterval: TimeInterval { 2.2}
 
 private(set) var qrContent: String? = nil
@@ -145,14 +145,26 @@ guard let cred = confirmedCredential else {
 throw AuthError.invalidResponse("扫码未完成")
 }
 var finalCred = cred
-// 画像：/me/info/；拿不到也不阻塞登录（昵称/头像可用占位），但 id 必须对上
-if let user = try? await getUser(credential: cred) {
+// 画像：/me/info/ 必须拿到 userId 才算登录完成。失败重试一次，
+// 仍拿不到就报错，绝不存 userId 为空的半成品凭证。
+var user: UserInfo?
+for attempt in 0..<2 {
+    if let fetched = try? await getUser(credential: cred), !fetched.id.isEmpty {
+        user = fetched
+        break
+    }
+    if attempt == 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
+}
+guard let user, !user.id.isEmpty else {
+    throw AuthError.invalidResponse("汽水画像获取失败，登录未完成，请重新扫码")
+}
 finalCred.userId = user.id
 finalCred.nickname = user.nickname
 finalCred.avatarURL = user.avatar
 finalCred.isVip = user.isVip
+guard ColderKeychain.save(finalCred, for:.qishui) else {
+    throw AuthError.invalidResponse("登录凭证保存失败，请重新扫码")
 }
-ColderKeychain.save(finalCred, for:.qishui)
 let account = AuthStore.Account(
 platform:.qishui,
 nickname: finalCred.nickname.isEmpty ? "汽水用户" : finalCred.nickname,
@@ -205,16 +217,23 @@ return cred
 
 /// 换 ticket：P-256 密钥对 + 手工 DER PKCS#10 CSR；ticket 从响应头读
 private func exchangeTicket(credential: Credential, expiresTime: Any?) async throws -> Credential {
-let (guardKey, csr) = try Self.createGuard()
+// 密钥配对：已有 cert+guardKey 时复用原 guardKey、只发 cert 头，
+// 服务端回的 cert 仍与原私钥配对。绝不能每次生成新密钥对却不发 CSR，
+// 最后把新私钥与旧证书存成一对（guard 签名必然验不过）。
+// 无 cert（首次）或 guardKey 缺失时才生成新密钥对 + 发 CSR 换新 cert。
+let reuseGuard = !credential.guardCert.isEmpty && !credential.guardKey.isEmpty
+var created: (guardKey: String, csr: String)?
+if !reuseGuard { created = try Self.createGuard() }
+let guardKey = reuseGuard ? credential.guardKey : (created?.guardKey ?? "")
 var headers: [String: String] = [
 "user-agent": Self.ua,
 "bd-ticket-guard-version": "1",
 "content-type": "application/x-www-form-urlencoded",
 ]
-if !credential.guardCert.isEmpty {
+if reuseGuard {
 headers["bd-ticket-guard-client-cert"] = credential.guardCert
-} else {
-headers["bd-ticket-guard-client-csr"] = csr
+} else if let created {
+headers["bd-ticket-guard-client-csr"] = created.csr
 }
 let body = AuthHTTP.formEncode([
 ("access_code", credential.accessCode),
@@ -227,7 +246,7 @@ var req = URLRequest(url: url, timeoutInterval: 25)
 req.httpMethod = "POST"
 for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k)}
 req.httpBody = Data(body.utf8)
-let (data, resp) = try await URLSession.shared.data(for: req)
+let (data, resp) = try await AuthHTTP.session.data(for: req)
 if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
 try Self.checkResponse(obj)
 }
@@ -297,8 +316,7 @@ let newCode = jsonStr(cd, "access_code")
 guard !newCode.isEmpty else { return false}
 cred.accessCode = newCode
 cred = try await auth.exchangeTicket(credential: cred, expiresTime: cd["expires_time"])
-ColderKeychain.save(cred, for:.qishui)
-return true
+return ColderKeychain.save(cred, for:.qishui)
 } catch {
 return false
 }
@@ -317,7 +335,7 @@ for (k, v) in try Self.guardHeaders(credential: credential, path: path) {
 req.setValue(v, forHTTPHeaderField: k)
 }
 req.httpBody = Data("{}".utf8)
-let (data, _) = try await URLSession.shared.data(for: req)
+let (data, _) = try await AuthHTTP.session.data(for: req)
 guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
 throw AuthError.invalidResponse("汽水接口返回无法解析")
 }

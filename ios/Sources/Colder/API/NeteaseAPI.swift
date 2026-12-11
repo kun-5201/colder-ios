@@ -288,12 +288,17 @@ final class NeteaseAPIService: PlatformService {
             throw colderError("eapi 加密失败")
         }
         let url = URL(string: Self.baseURL + "/eapi" + apiPath)!
+        // X-Real-IP/X-Forwarded-For 必须带（与 weapi 同款）：eapi 取链按
+        // 来源 IP 判地域，海外 IP 不带这两头时 data[].url 大面积为 null
+        // （code 404）；带上后免费歌正常出链（2026-12-11 海外出口实测）。
         let headers: [String: String] = [
             "Content-Type": "application/x-www-form-urlencoded",
             "Referer": "https://music.163.com",
             "Origin": "https://music.163.com",
             "User-Agent": Self.neteaseUA,
             "Cookie": cookieHeader,
+            "X-Real-IP": "118.88.88.88",
+            "X-Forwarded-For": "118.88.88.88",
         ]
         let body = formBody([("params", params)])
         return try await fetchUpstream(url: url, headers: headers, body: body)

@@ -736,7 +736,11 @@ final class QQMusicAPIService: PlatformService {
             URLQueryItem(name: "needNewCode", value: "0"),
         ]
         guard let url = comps?.url else { return nil }
-        var headers = ["Referer": "https://c.y.qq.com/"]
+        // 必须带浏览器 UA：只带 Referer（或 URLSession 默认 UA）时 CGI
+        // 回 code -1、cdlist 为空，推荐歌单点进去一首歌都没有；带上
+        // 浏览器 UA 后同参数回 code 0 + 完整 songlist（2026-12-11 实测）。
+        var headers = ["Referer": "https://y.qq.com/",
+                       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"]
         if isLoggedIn, let cookie = ColderCredentials.cookieHeader(for: .qq) {
             headers["Cookie"] = cookie
         }

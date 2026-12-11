@@ -46,9 +46,8 @@ final class BodianAPIService: PlatformService {
     // MARK: 设备与会话
 
     private func deviceId() -> String {
-        ColderDevice.persistedID(key: "colder.bodian.deviceId") {
-            (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
-        }
+        // 与登录共用同一设备 id（唯一落点见 BodianAuth.sharedDeviceId）
+        BodianAuth.sharedDeviceId()
     }
 
     private var session: (uid: String, token: String)? {
@@ -147,7 +146,15 @@ final class BodianAPIService: PlatformService {
     // MARK: 归一化
 
     private func bodianTrack(_ it: [String: Any]) -> Track? {
-        let id = cdStr(it, "id").isEmpty ? cdStr(it, "musicRid") : cdStr(it, "id")
+        // id 是数字（228908），cdStr 读不到；musicRid 是 "MUSIC_228908"
+        // 带前缀，拿它当 sid 时 checkRight/audioUrl 回 400（musicId 须
+        // Long）、歌词 rid 也查不到——取链与歌词全灭。sid 必须是纯数字
+        // id，musicRid 只作兜底且要剥掉 MUSIC_ 前缀（2026-12-11 实测）。
+        var id = cdStrOrNum(it, "id")
+        if id.isEmpty {
+            id = cdStr(it, "musicRid")
+            if id.hasPrefix("MUSIC_") { id = String(id.dropFirst("MUSIC_".count)) }
+        }
         guard !id.isEmpty else { return nil }
         let cover = cdStr(it, "albumPic").isEmpty ? cdStr(it, "albumPic120") : cdStr(it, "albumPic")
         // 封面规则（SPEC.md）：无真实封面的歌不进 recommend/search 列表。
@@ -161,14 +168,18 @@ final class BodianAPIService: PlatformService {
         let name = cdStr(it, "name").isEmpty
             ? (cdStr(it, "songName").isEmpty ? cdStr(it, "FSONGNAME") : cdStr(it, "songName"))
             : cdStr(it, "name")
-        let durationMs = cdInt(it, "duration") // 上游 duration 单位是毫秒
+        // 上游 duration 单位是秒（搜索/推荐/歌单行实测 63~299），不是
+        // 毫秒；此前按毫秒除 1000，时长全变成 0.2 秒。个别行若给毫秒
+        // （>10000）再换算回秒。
+        let durationRaw = cdInt(it, "duration")
+        let durationSec = durationRaw > 10000 ? durationRaw / 1000 : durationRaw
         return Track(
             sid: id, platform: .bodian,
             title: name.isEmpty ? "未知歌曲" : name,
             artist: artists.joined(separator: " / "),
             album: cdStr(it, "album"),
             coverURL: URL(string: cover),
-            duration: TimeInterval(durationMs) / 1000
+            duration: TimeInterval(durationSec)
         )
     }
 
@@ -331,12 +342,17 @@ final class BodianAPIService: PlatformService {
         if trackCount == 0 { trackCount = cdInt(it, "total") }
         if trackCount == 0 { trackCount = cdInt(it, "count") }
         if trackCount == 0 { trackCount = cdInt(it, "songNum") }
+        // sourceType 存进 ownerId：歌单取曲必须带 source 参数（推荐
+        // 歌单行 sourceType=4），不带回 code -10 参数错误、一首歌都
+        // 没有（2026-12-11 实测）。
+        let sourceType = cdInt(it, "sourceType")
         return Playlist(
             sid: sid, platform: .bodian,
             name: name.isEmpty ? "未命名歌单" : name,
             coverURL: cover.isEmpty ? nil : URL(string: cover),
             trackCount: trackCount,
-            creator: cdFirstStr(it, "creatorName", "nickname", "userName")
+            creator: cdFirstStr(it, "creatorName", "nickname", "userName"),
+            ownerId: sourceType > 0 ? String(sourceType) : ""
         )
     }
 
@@ -385,6 +401,8 @@ final class BodianAPIService: PlatformService {
             let fond = try await dataOf(path: "/api/service/playlist/fond", params: params)
             if var liked = bodianPlaylist(fond) {
                 if liked.name == "未命名歌单" { liked.name = "我喜欢的音乐" }
+                // 「我喜欢」取曲的 source 是 5（行里没带 sourceType 时补上）。
+                if liked.ownerId.isEmpty { liked.ownerId = "5" }
                 add(liked)
             }
         } catch { /* 喜欢表取不到不拖垮自建 */ }
@@ -392,31 +410,43 @@ final class BodianAPIService: PlatformService {
     }
 
     /// 歌单歌曲：dataOf /api/service/playlist/{id}/musicList，
-    /// params pn（1 起）/rn 100 分页（最多 20 页），data.list 歌曲行
-    /// 走 bodianTrack。id 只放行字母数字与 -_，防路径注入。
+    /// params 带 source（歌单行 sourceType，存 ownerId）+ pn（1 起）/
+    /// rn 100 分页（最多 20 页），data.list 歌曲行走 bodianTrack。
+    /// 不带 source 上游回 code -10 参数错误（2026-12-11 实测：推荐
+    /// 歌单 source=4 回 100 首/页，source=5 回空，缺省/1/0 全 -10）；
+    /// ownerId 没带 source 时依次试 4（发现页歌单）、5（我喜欢）。
+    /// id 只放行字母数字与 -_，防路径注入。
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
         let sid = playlist.sid
         guard !sid.isEmpty,
               sid.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return [] }
-        var tracks: [Track] = []
-        var seen = Set<String>()
-        for pn in 1...20 {
-            do {
-                let data = try await dataOf(path: "/api/service/playlist/\(sid)/musicList",
-                                            params: [("pn", String(pn)), ("rn", "100")])
-                let rows = cdArr(data, "list")
-                if rows.isEmpty { break }
-                for row in rows {
-                    if let track = bodianTrack(row), !seen.contains(track.id) {
-                        seen.insert(track.id)
-                        tracks.append(track)
-                    }
-                }
-                if rows.count < 100 { break }
-            } catch {
-                break
-            }
+        var sources: [String] = []
+        for s in [playlist.ownerId, "4", "5"] where !s.isEmpty && !sources.contains(s) {
+            sources.append(s)
         }
-        return tracks
+        for source in sources {
+            var tracks: [Track] = []
+            var seen = Set<String>()
+            for pn in 1...20 {
+                do {
+                    let data = try await dataOf(path: "/api/service/playlist/\(sid)/musicList",
+                                                params: [("source", source),
+                                                         ("pn", String(pn)), ("rn", "100")])
+                    let rows = cdArr(data, "list")
+                    if rows.isEmpty { break }
+                    for row in rows {
+                        if let track = bodianTrack(row), !seen.contains(track.id) {
+                            seen.insert(track.id)
+                            tracks.append(track)
+                        }
+                    }
+                    if rows.count < 100 { break }
+                } catch {
+                    break
+                }
+            }
+            if !tracks.isEmpty { return tracks }
+        }
+        return []
     }
 }

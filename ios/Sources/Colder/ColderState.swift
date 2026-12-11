@@ -33,7 +33,8 @@ final class ColderState: ObservableObject {
         player.lxStreamResolver = { track in try await LXFallback.resolve(track: track) }
         Task { await QQAuth.startRenewalLoop(auth: auth) }
         Task { _ = await QishuiAuth.refreshIfNeeded() }
-        NeteaseAuth().restoreSession()
+        // 网易续期同 QQ 节奏：启动即查 + 每 30 分钟查（内部每日一次闸）
+        Task { await NeteaseAuth.startRenewalLoop() }
         if let data = UserDefaults.standard.data(forKey: historyKey),
            let saved = try? JSONDecoder().decode([Track].self, from: data) {
             history = saved

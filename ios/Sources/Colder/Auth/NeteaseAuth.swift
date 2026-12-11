@@ -42,6 +42,9 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
 
     func fetchQR() async throws {
         cancelled = false
+        // 重新登录先清罐：旧 MUSIC_U 留在罐里会让 803 误判、画像读到旧会话
+        cookieJar = [:]
+        unikey = nil
         let (obj, _) = try await eapiRequest(path: "/login/qrcode/unikey", payload: ["type": 3])
         guard let key = jsonStr(jsonDict(obj["data"]), "unikey").nilIfEmpty
                 ?? jsonStr(obj, "unikey").nilIfEmpty else {
@@ -66,7 +69,18 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
                 .nilIfEmpty ?? jsonStr(obj, "nickname").nilIfEmpty
             return .scanned(nickname: nickname)
         case 803:
-            // 成功：Set-Cookie 已吸收；MUSIC_U 必须在罐里，否则不算登录成功
+            // 成功：Set-Cookie 已吸收；个别响应不下 Set-Cookie、只在响应体
+            // cookie 字段里给整串，兜底解析一遍再判 MUSIC_U
+            if cookieJar["MUSIC_U"] == nil {
+                for holder in [obj, jsonDict(obj["data"])] {
+                    let bodyCookie = jsonStr(holder, "cookie")
+                    if !bodyCookie.isEmpty {
+                        for (k, v) in AuthHTTP.parseCookieHeader(bodyCookie) {
+                            cookieJar[k] = v
+                        }
+                    }
+                }
+            }
             guard cookieJar["MUSIC_U"] != nil else {
                 return .failed("扫码成功但未拿到登录 Cookie，请重新扫码")
             }
@@ -77,7 +91,8 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
     }
 
     func finishLogin(auth: AuthStore) async throws -> AuthStore.Account {
-        let profile = try await fetchProfile()
+        // 强制用本次扫码的 cookieJar 快照，绝不让 Keychain 旧凭证覆盖
+        let profile = try await fetchProfile(useCurrentJar: true)
         let credential = Credential(
             cookies: cookieJar,
             userId: profile.userId,
@@ -87,7 +102,9 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
             lastTokenRefreshDay: "",
             savedAt: Date().timeIntervalSince1970
         )
-        ColderKeychain.save(credential, for: .netease)
+        guard ColderKeychain.save(credential, for: .netease) else {
+            throw AuthError.invalidResponse("登录凭证保存失败，请重新扫码")
+        }
         let account = AuthStore.Account(
             platform: .netease,
             nickname: profile.nickname,
@@ -105,10 +122,15 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
     }
 
     func logout(auth: AuthStore) {
-        // 隔离请求撤销服务端会话，失败也不阻塞本地登出
-        Task {
-            let jar = cookieJar
-            _ = try? await eapiRequest(path: "/logout", payload: [:], cookies: jar)
+        // 隔离请求撤销服务端会话，失败也不阻塞本地登出。
+        // CredentialBridge 新建的实例 cookieJar 是空的，必须从 Keychain
+        // 读已存凭证带上再发，否则 /logout 是匿名请求、撤不掉会话。
+        let saved: Credential? = ColderKeychain.load(Credential.self, for: .netease)
+        let jar = saved?.cookies ?? cookieJar
+        if !jar.isEmpty {
+            Task {
+                _ = try? await eapiRequest(path: "/logout", payload: [:], cookies: jar)
+            }
         }
         cookieJar = [:]
         ColderKeychain.delete(for: .netease)
@@ -124,18 +146,29 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         var vipLabel: String?
     }
 
-    /// weapi /w/nuser/account/get 取画像；Cookie 来自 Keychain 里的已存凭证
-    func fetchProfile() async throws -> Profile {
-        guard let saved: Credential = ColderKeychain.load(Credential.self, for: .netease)
-                ?? currentCredentialSnapshot() else {
+    /// weapi /w/nuser/account/get 取画像。
+    /// useCurrentJar=true（finishLogin 路径）：强制用当前 cookieJar 快照，
+    /// 不读 Keychain——重登时旧凭证会覆盖本次扫码的新 Cookie。
+    /// 否则优先 Keychain 已存凭证，罐里有现成会话时用罐里的。
+    func fetchProfile(useCurrentJar: Bool = false) async throws -> Profile {
+        if useCurrentJar {
+            guard !cookieJar.isEmpty else {
+                throw AuthError.invalidResponse("没有网易登录凭证")
+            }
+        } else if let saved: Credential = ColderKeychain.load(Credential.self, for: .netease) {
+            cookieJar = saved.cookies
+        } else if cookieJar.isEmpty {
             throw AuthError.invalidResponse("没有网易登录凭证")
         }
-        cookieJar = saved.cookies
-        let (obj, setCookies) = try await weapiRequest(path: "/nuser/account/get", payload: [:])
+        // 路径必须是 /weapi/w/nuser/account/get（同 API 侧 NeteaseAPI）；
+        // 旧写法拼成 /weapi/api/nuser/account/get 实测 404
+        let (obj, setCookies) = try await weapiRequest(
+            path: "/w/nuser/account/get", payload: ["csrf_token": csrf])
         AuthHTTP.mergeSetCookies(setCookies, into: &cookieJar)
         let data = jsonDict(obj["data"])
-        let profileRaw = data["profile"]
-        let profile = jsonDict(profileRaw is NSNull ? obj["profile"] : profileRaw)
+        // profile 可能在顶层、也可能在 data 里，两处都认
+        var profile = jsonDict(obj["profile"])
+        if profile.isEmpty { profile = jsonDict(data["profile"]) }
         let nickname = jsonStr(profile, "nickname")
         guard !nickname.isEmpty else {
             throw AuthError.invalidResponse("网易画像返回缺昵称（登录可能已失效）")
@@ -144,7 +177,8 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         let avatar = jsonStr(profile, "avatarUrl")
         let vipType = jsonInt(profile, "vipType")
         // vipInfo 的 expireTime 参与判定：过期不算 VIP（Coda 同款口径）
-        let vipInfo = jsonDict(data["vipInfo"])
+        var vipInfo = jsonDict(data["vipInfo"])
+        if vipInfo.isEmpty { vipInfo = jsonDict(obj["vipInfo"]) }
         let vipExpire = jsonDouble(vipInfo, "expireTime")
         let vipActive = vipExpire <= 0 || vipExpire > Date().timeIntervalSince1970 * 1000
         let vipLabel: String? = {
@@ -174,8 +208,17 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         AuthHTTP.mergeSetCookies(setCookies, into: &cookieJar)
         saved.cookies = cookieJar
         saved.lastTokenRefreshDay = today
-        ColderKeychain.save(saved, for: .netease)
-        return true
+        // 写失败不算刷新成功（下次启动还会再试）
+        return ColderKeychain.save(saved, for: .netease)
+    }
+
+    /// 续期循环：启动即查一次，之后每 30 分钟查一次（同 QQ 节奏）；
+    /// refreshTokenIfNeeded 内部有每日一次的闸，不会频繁打上游。
+    static func startRenewalLoop() async {
+        while !Task.isCancelled {
+            _ = try? await NeteaseAuth().refreshTokenIfNeeded()
+            try? await Task.sleep(nanoseconds: 30 * 60 * 1_000_000_000)
+        }
     }
 
     /// 启动时恢复已存会话（只恢复 Cookie，不自动判登录；画像由调用方另行校验）
@@ -187,16 +230,12 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
 
     // MARK: 内部请求
 
-    private func currentCredentialSnapshot() -> Credential? {
-        guard !cookieJar.isEmpty else { return nil }
-        return Credential(cookies: cookieJar, userId: "", nickname: "", avatarURL: "",
-                          vipLabel: nil, lastTokenRefreshDay: "", savedAt: Date().timeIntervalSince1970)
-    }
-
     private func eapiRequest(path: String, payload: [String: Any],
                              cookies: [String: String]? = nil) async throws -> (obj: [String: Any], setCookies: [String]) {
         let apiPath = path.hasPrefix("/api") ? path : "/api" + path
-        guard let params = NetEaseCrypto.eapi(apiPath: apiPath, object: payload, csrf: csrf) else {
+        // 显式传 cookies 时（登出）csrf 也从那份罐里取，不读实例罐
+        let effectiveCsrf = cookies?["__csrf"] ?? csrf
+        guard let params = NetEaseCrypto.eapi(apiPath: apiPath, object: payload, csrf: effectiveCsrf) else {
             throw AuthError.invalidResponse("eapi 加密失败")
         }
         guard let url = URL(string: "https://music.163.com/eapi\(path)") else {
@@ -215,11 +254,14 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
     }
 
     private func weapiRequest(path: String, payload: [String: Any]) async throws -> (obj: [String: Any], setCookies: [String]) {
-        guard let enc = NetEaseCrypto.weapi(payload) else {
+        // 同 API 侧 NeteaseAPI.weapiRequest：payload 里补 csrf_token，
+        // URL 是 /weapi + path 原样（不再拼 /api 前缀）
+        var obj = payload
+        if obj["csrf_token"] == nil { obj["csrf_token"] = csrf }
+        guard let enc = NetEaseCrypto.weapi(obj) else {
             throw AuthError.invalidResponse("weapi 加密失败")
         }
-        let apiPath = path.hasPrefix("/api") ? path : "/api" + path
-        guard let url = URL(string: "https://music.163.com/weapi\(apiPath)") else {
+        guard let url = URL(string: "https://music.163.com/weapi\(path)") else {
             throw AuthError.invalidResponse("请求地址构造失败")
         }
         var headers: [String: String] = [
@@ -230,7 +272,7 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         ]
         if !cookieJar.isEmpty { headers["Cookie"] = AuthHTTP.cookieHeader(cookieJar) }
         return try await AuthHTTP.json(url: url, method: "POST", headers: headers,
-                                       body: AuthHTTP.formBody([("params", enc.params), ("encSecKey", enc.encSecKey)]))
+                                       body: AuthHTTP.formBody([("params", enc.params), ("encSecKey", enc.encSecKey), ("csrf_token", csrf)]))
     }
 
     private static func dayString(_ date: Date) -> String {

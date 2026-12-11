@@ -44,16 +44,14 @@ final class KugouAPIService: PlatformService {
     // MARK: 设备与登录态
 
     private var device: (guid: String, mid: String, dfid: String) {
-        let guid = ColderDevice.persistedID(key: "colder.kugou.guid") {
-            UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        }
-        let mid = Self.hexToDecimal(ColderCrypto.md5Hex(guid))
-        let dfid = UserDefaults.standard.string(forKey: "colder.kugou.dfid") ?? "-"
-        return (guid, mid, dfid.isEmpty ? "-" : dfid)
+        // 与登录共用同一设备身份（唯一落点见 Auth/KugouAuth.swift 的 KugouDevice）
+        let d = KugouDevice.current()
+        return (d.guid, d.mid, d.dfid)
     }
 
     private func saveDfid(_ dfid: String) {
-        UserDefaults.standard.set(dfid, forKey: "colder.kugou.dfid")
+        // register_dev 的 dfid 回写统一设备身份，登录侧读到的也是它
+        KugouDevice.saveDfid(dfid)
     }
 
     private var login: (token: String, userid: String, vipType: String, vipToken: String) {
@@ -136,20 +134,6 @@ final class KugouAPIService: PlatformService {
         ColderCrypto.md5Hex(hash + signKeyLiteSalt + appid + mid + (userid.isEmpty ? "0" : userid))
     }
 
-    private static func hexToDecimal(_ hex: String) -> String {
-        var digits: [Int] = [0]
-        for ch in hex.lowercased() {
-            guard let v = Int(String(ch), radix: 16) else { continue }
-            var carry = v
-            for i in (0..<digits.count).reversed() {
-                let cur = digits[i] * 16 + carry
-                digits[i] = cur % 10
-                carry = cur / 10
-            }
-            while carry > 0 { digits.insert(carry % 10, at: 0); carry /= 10 }
-        }
-        return digits.map(String.init).joined()
-    }
 
     private static func litePublicKey() -> SecKey? {
         guard let der = Data(base64Encoded: liteRSAPublicKeyB64) else { return nil }
@@ -390,7 +374,10 @@ final class KugouAPIService: PlatformService {
             value = cdStr(tp, "union_cover")
         }
         if value.isEmpty {
-            value = cdFirstStr(raw, "sizable_cover", "Image", "image", "img", "pic", "picUrl", "cover", "coverUrl", "sizable_avatar")
+            // imgurl/flexible_cover 排在 pic 前：精选歌单行里 pic 是酷狗
+            // 图标（kugouicon），真封面在 imgurl/flexible_cover
+            // （2026-12-11 实测），先读 pic 会把图标当歌单封面。
+            value = cdFirstStr(raw, "sizable_cover", "Image", "image", "img", "imgurl", "flexible_cover", "pic", "picUrl", "cover", "coverUrl", "sizable_avatar")
         }
         guard !value.isEmpty else { return "" }
         let cover = value.trimmingCharacters(in: .whitespaces)

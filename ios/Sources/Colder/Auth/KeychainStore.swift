@@ -66,10 +66,12 @@ protocol QRLoginFlow: AnyObject {
 enum ColderKeychain {
     static let service = "colder-accounts"
 
-    /// 每个平台一条记录，account = 平台 rawValue，value = JSON 编码的凭证
-    static func save<T: Encodable>(_ value: T, for platform: Platform) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
-        save(data: data, account: platform.rawValue)
+    /// 每个平台一条记录，account = 平台 rawValue，value = JSON 编码的凭证。
+    /// 返回是否真写进去了：finishLogin 写失败必须报错，不能假装登录成功。
+    @discardableResult
+    static func save<T: Encodable>(_ value: T, for platform: Platform) -> Bool {
+        guard let data = try? JSONEncoder().encode(value) else { return false }
+        return save(data: data, account: platform.rawValue)
     }
 
     static func load<T: Decodable>(_ type: T.Type, for platform: Platform) -> T? {
@@ -83,9 +85,10 @@ enum ColderKeychain {
 
     /// 设备标识（非账号凭证，如酷狗 GUID / 汽水 deviceId / 波点 deviceId）也放 Keychain，
     /// 不放 UserDefaults。account = "device-<平台>"。
-    static func saveDevice(_ value: String, key: String) {
-        guard let data = value.data(using: .utf8) else { return }
-        save(data: data, account: "device-\(key)")
+    @discardableResult
+    static func saveDevice(_ value: String, key: String) -> Bool {
+        guard let data = value.data(using: .utf8) else { return false }
+        return save(data: data, account: "device-\(key)")
     }
 
     static func loadDevice(key: String) -> String? {
@@ -95,7 +98,8 @@ enum ColderKeychain {
 
     // MARK: 底层
 
-    private static func save(data: Data, account: String) {
+    @discardableResult
+    private static func save(data: Data, account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -106,11 +110,13 @@ enum ColderKeychain {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if status == errSecSuccess { return true }
         if status == errSecItemNotFound {
             var add = query
             add.merge(attrs) { _, new in new }
-            SecItemAdd(add as CFDictionary, nil)
+            return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
         }
+        return false
     }
 
     private static func loadData(account: String) -> Data? {
@@ -139,6 +145,18 @@ enum ColderKeychain {
 // MARK: - 轻量 HTTP（URLSession 直连官方接口，不走任何中转）
 
 enum AuthHTTP {
+    /// 私有 session：ephemeral + 不收不发共享 Cookie 罐。
+    /// URLSession.shared 的共享罐会把匿名响应 Set-Cookie 收进去，之后与手工
+    /// Cookie 头一起发出去，新旧两份票据同发，上游判登录过期（Lizi 实测坑）。
+    /// 登录流全部走这只 session，cookie 只手工收发（同 API 侧 ColderHTTP）。
+    static let session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpShouldSetCookies = false
+        c.httpCookieAcceptPolicy = .never
+        c.httpCookieStorage = nil
+        return URLSession(configuration: c)
+    }()
+
     /// 返回 (JSON 对象, HTTP 响应头里的 Set-Cookie 值列表)
     @discardableResult
     static func json(
@@ -152,7 +170,7 @@ enum AuthHTTP {
         req.httpMethod = method
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = body
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else {
             throw AuthError.network("网络请求无响应")
         }
@@ -178,7 +196,7 @@ enum AuthHTTP {
         req.httpMethod = method
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = body
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else {
             throw AuthError.network("网络请求无响应")
         }
@@ -186,16 +204,52 @@ enum AuthHTTP {
         return (data, cookies, http.statusCode)
     }
 
-    /// 从 allHeaderFields 里遍历取 Set-Cookie（直接 as? [String: String] 转型不可靠）
+    /// 从 allHeaderFields 里遍历取 Set-Cookie（直接 as? [String: String] 转型不可靠）。
+    /// Foundation 会把多条 Set-Cookie 合并成一条逗号分隔的字符串，必须逗号感知
+    /// 切分后逐条返回，否则多条 cookie 只剩第一条（MUSIC_U 等关键票据会丢）。
     static func setCookieValues(from http: HTTPURLResponse) -> [String] {
         var out: [String] = []
         for (k, v) in http.allHeaderFields {
             if let ks = k as? String, ks.lowercased() == "set-cookie",
                let vs = v as? String {
-                out.append(vs)
+                out.append(contentsOf: splitSetCookieHeader(vs))
             }
         }
         return out
+    }
+
+    /// 逗号感知切分合并的 Set-Cookie：只在「, 后跟 token=」处切，
+    /// Expires 日期里的逗号（如 "Expires=Wed, 21 Oct ..."）后面跟的是
+    /// 日期数字+空格、不是 token=，不会被误切。
+    static func splitSetCookieHeader(_ raw: String) -> [String] {
+        let tokenChars = CharacterSet.alphanumerics
+            .union(CharacterSet(charactersIn: "!#$%&'*+-.^_`|~"))
+        var parts: [String] = []
+        var start = raw.startIndex
+        var i = raw.startIndex
+        while i < raw.endIndex {
+            if raw[i] == "," {
+                var j = raw.index(after: i)
+                while j < raw.endIndex, raw[j] == " " { j = raw.index(after: j) }
+                var k = j
+                while k < raw.endIndex,
+                      let scalar = raw[k].unicodeScalars.first,
+                      raw[k].unicodeScalars.count == 1,
+                      tokenChars.contains(scalar) {
+                    k = raw.index(after: k)
+                }
+                if k > j, k < raw.endIndex, raw[k] == "=" {
+                    parts.append(String(raw[start..<i])
+                        .trimmingCharacters(in: .whitespaces))
+                    start = j
+                    i = k
+                    continue
+                }
+            }
+            i = raw.index(after: i)
+        }
+        parts.append(String(raw[start...]).trimmingCharacters(in: .whitespaces))
+        return parts.filter { !$0.isEmpty }
     }
 
     /// form 表单编码（application/x-www-form-urlencoded）
@@ -231,12 +285,16 @@ enum AuthHTTP {
     /// 多条 Set-Cookie 合并进已有 Cookie 字典（同名覆盖）
     static func mergeSetCookies(_ setCookies: [String], into jar: inout [String: String]) {
         for raw in setCookies {
-            // 一条 Set-Cookie 只取第一个 "k=v" 段，后面是属性（Path/Expires/HttpOnly）
-            let first = raw.split(separator: ";", maxSplits: 1).first.map(String.init) ?? raw
-            let kv = first.split(separator: "=", maxSplits: 1)
-            guard kv.count == 2 else { continue }
-            jar[String(kv[0]).trimmingCharacters(in: .whitespaces)] =
-                String(kv[1]).trimmingCharacters(in: .whitespaces)
+            // 入参可能仍是合并串（调用方直接传原始头时），再切一遍兜底
+            for single in splitSetCookieHeader(raw) {
+                // 一条 Set-Cookie 只取第一个 "k=v" 段，后面是属性（Path/Expires/HttpOnly）
+                let first = single.split(separator: ";", maxSplits: 1).first.map(String.init) ?? single
+                let kv = first.split(separator: "=", maxSplits: 1)
+                guard kv.count == 2 else { continue }
+                let name = String(kv[0]).trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { continue }
+                jar[name] = String(kv[1]).trimmingCharacters(in: .whitespaces)
+            }
         }
     }
 
