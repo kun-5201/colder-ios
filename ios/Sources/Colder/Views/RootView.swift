@@ -23,25 +23,31 @@ struct RootView: View {
     }
 
     var body: some View {
-        TabView(selection: $tab) {
-            HomeView()
-                .tabItem { Label("首页", systemImage: "house.fill") }
-                .tag(0)
-            DiscoverView()
-                .tabItem { Label("发现", systemImage: "safari.fill") }
-                .tag(1)
-            PlaylistsView()
-                .tabItem { Label("歌单", systemImage: "music.note.list") }
-                .tag(2)
-            ChartsView()
-                .tabItem { Label("排行榜", systemImage: "chart.bar.fill") }
-                .tag(3)
-            MeView()
-                .tabItem { Label("我的", systemImage: "person.fill") }
-                .tag(4)
+        // iOS 26 系统 tab 栏是浮动玻璃胶囊，UITabBarAppearance/
+        // toolbarBackground 实底不生效、卡片封面透过可见（真机截图）。
+        // 改自绘底部栏：完全不透明系统背景 + 顶部分隔线，页面保活切换。
+        VStack(spacing: 0) {
+            ZStack {
+                HomeView().opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0)
+                DiscoverView().opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1)
+                PlaylistsView().opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2)
+                ChartsView().opacity(tab == 3 ? 1 : 0).allowsHitTesting(tab == 3)
+                MeView().opacity(tab == 4 ? 1 : 0).allowsHitTesting(tab == 4)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            HStack(spacing: 0) {
+                tabButton(0, "首页", "house.fill")
+                tabButton(1, "发现", "safari.fill")
+                tabButton(2, "歌单", "music.note.list")
+                tabButton(3, "排行榜", "chart.bar.fill")
+                tabButton(4, "我的", "person.fill")
+            }
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+            .background(Color(.systemBackground))
         }
-        .toolbarBackground(Color(.systemBackground), for: .tabBar)
-        .toolbarBackground(.visible, for: .tabBar)
+        .background(Color(.systemBackground))
         .overlay {
             if state.showSplash {
                 SplashView()
@@ -54,5 +60,18 @@ struct RootView: View {
             PlayerView()
                 .environmentObject(state)
         }
+    }
+
+    private func tabButton(_ index: Int, _ title: String, _ icon: String) -> some View {
+        Button { tab = index } label: {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 20))
+                Text(title).font(.system(size: 11))
+            }
+            .foregroundStyle(tab == index ? Color.accentColor : Color.secondary)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

@@ -24,6 +24,8 @@ final class ColderCredentialBridge: ColderCredentialProvider {
                 "musickey": c.musickey,
                 "uin": c.cookies["uin"] ?? c.musicid,
                 "loginType": String(c.loginType),
+                "encryptUin": c.cookies["encryptUin"] ?? c.cookies["enc_host_uin"] ?? "",
+                "musicid": c.musicid,
                 "cookie": AuthHTTP.cookieHeader(c.cookies),
             ]
         case .kugou:

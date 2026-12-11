@@ -373,12 +373,13 @@ final class KugouAPIService: PlatformService {
             guard let plain = Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key),
                   Self.upstreamStatus(plain) == 1,
                   let dfid = cdDict(plain, "data")["dfid"] as? String, !dfid.isEmpty else {
-                AppLog.warn("酷狗", "注册设备回包异常 http=\(res.httpStatus) 字节=\(res.raw.count) 解密=\(Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key) != nil)")
+                let plainLog = Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key)
+                AppLog.warn("酷狗", "注册设备回包异常 http=\(res.httpStatus) 字节=\(res.raw.count) 解密=\(plainLog != nil) status=\(Self.upstreamStatus(plainLog)) error_code=\(Self.upstreamErrorCode(plainLog)) dfid长度=\((cdDict(plainLog ?? [:], "data")["dfid"] as? String)?.count ?? 0) token长度=\(login.token.count) userid长度=\(login.userid.count)")
                 Self.lastRegisterFailureAt = Date()
                 return false
             }
             saveDfid(dfid)
-            AppLog.info("酷狗", "注册设备成功，dfid 已保存")
+            AppLog.info("酷狗", "注册设备成功，dfid 已保存 dfid长度=\(dfid.count) status=\(Self.upstreamStatus(plain)) error_code=\(Self.upstreamErrorCode(plain))")
             return true
         } catch {
             // 取消不是失败：不进 10 分钟冷却，下次立即能重试。
@@ -1120,7 +1121,7 @@ final class KugouAPIService: PlatformService {
     /// 登录有效性校验（Coda loginValidity 同款）：GET 网关
     /// /v1/user_verify，module_id=51，x-router trackercdngz；
     /// data.valid 1=有效 0=失效，查不到回 nil=未知（不当失效）。
-    private func verifyLoginValid() async -> Bool? {
+    func verifyLoginValid() async -> Bool? {
         do {
             let res = try await gateway(path: "/v1/user_verify", method: "GET",
                 params: ["module_id": "51"],
@@ -1275,39 +1276,46 @@ extension KugouAPIService {
               let cipherBytes = Data(base64Encoded: aes.base64, options: .ignoreUnknownCharacters) else {
             throw colderError("酷狗云盘请求加密失败")
         }
-        // Coda 云盘构造：概念版族 appid 3116 / clientver 11440，
-        // key=MD5(3116+lite盐+11440+时间戳)；旧标准族 1005/20489
-        // 与扫码 token 发行族不一致，登录态也被拒 20010。
-        let params: [String: String] = [
-            "clienttime": String(clienttime),
-            "mid": device.mid,
-            "key": ColderCrypto.md5Hex("3116" + Self.androidLiteSalt + "11440" + String(clienttime)),
-            "clientver": "11440",
-            "appid": "3116",
-            "p": p,
+        // 云盘双族依次试：扫码 token 发行 appid 与云盘族别真机未定
+        // （标准族曾 20010、概念族 20017），两族都试并日志记业务码，
+        // 任一成功即用；都失败报最后一族错误码。
+        let families: [(appid: String, clientver: String, salt: String, name: String)] = [
+            ("1005", "20489", "OIlwieks28dk2k092lksi2UIkp", "标准"),
+            ("3116", "11440", Self.androidLiteSalt, "概念"),
         ]
-        let res = try await gateway(path: "/v1/get_list",
-                                    baseURL: "https://mcloudservice.kugou.com",
-                                    method: "POST", params: params,
-                                    bodyRaw: cipherBytes,
-                                    clearDefault: true, skipSignature: true)
-        // 成功回包是 AES 密文；未登录/参数错时上游回明文 JSON
-        // （2026-12-12 本地实测：status 0 / error_code 20010），两种都认，
-        // 明文错误把 error_code 如实报出来，不笼统说解不开。
-        let plain: [String: Any]
-        if let decrypted = Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key) {
-            plain = decrypted
-        } else if let rawJSON = res.json {
-            plain = rawJSON
-        } else {
-            AppLog.error("云盘", "酷狗云盘列表回包解不开 http=\(res.httpStatus) 字节=\(res.raw.count)")
-            throw colderError("酷狗云盘回包解不开（登录可能已过期）")
+        var plain: [String: Any] = [:]
+        var lastErr = 0
+        for fam in families {
+            let params: [String: String] = [
+                "clienttime": String(clienttime),
+                "mid": device.mid,
+                "key": ColderCrypto.md5Hex(fam.appid + fam.salt + fam.clientver + String(clienttime)),
+                "clientver": fam.clientver,
+                "appid": fam.appid,
+                "p": p,
+            ]
+            let res = try await gateway(path: "/v1/get_list",
+                                        baseURL: "https://mcloudservice.kugou.com",
+                                        method: "POST", params: params,
+                                        bodyRaw: cipherBytes,
+                                        clearDefault: true, skipSignature: true)
+            let candidate: [String: Any]?
+            if let decrypted = Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key) {
+                candidate = decrypted
+            } else { candidate = res.json }
+            guard let cand = candidate else {
+                AppLog.error("云盘", "酷狗云盘\(fam.name)族回包解不开 http=\(res.httpStatus) 字节=\(res.raw.count)")
+                continue
+            }
+            let st = Self.upstreamStatus(cand)
+            let ec = Self.upstreamErrorCode(cand)
+            AppLog.info("云盘", "酷狗云盘\(fam.name)族 status=\(st) error_code=\(ec) dfid=\(device.dfid == "-" ? "未注册" : "已注册") token长度=\(login.token.count)")
+            plain = cand
+            lastErr = ec
+            if st == 1 { break }
         }
-        let status = Self.upstreamStatus(plain)
-        let errCode = Self.upstreamErrorCode(plain)
-        guard status == 1 else {
-            AppLog.error("云盘", "酷狗云盘列表上游状态不对 status=\(status) error_code=\(errCode)")
-            throw colderError("酷狗云盘加载失败（error_code=\(errCode)，登录可能已过期）")
+        guard Self.upstreamStatus(plain) == 1 else {
+            throw colderError("酷狗云盘加载失败（error_code=\(lastErr)，登录可能已过期，请重新扫码）")
         }
         let rows = Self.firstSongArray(plain)
         let songs = rows.compactMap { row -> KugouCloudSong? in

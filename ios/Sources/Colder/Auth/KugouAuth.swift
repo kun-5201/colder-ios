@@ -110,7 +110,7 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             "appid": "1001",
             "type": "1",
             "plat": "4",
-            "qrcode_txt": "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1005&",
+            "qrcode_txt": "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=3116&",
             "srcappid": "2919",
         ])
         let data = jsonDict(obj["data"])
@@ -130,7 +130,7 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         guard let key = qrKey else { throw AuthError.invalidResponse("二维码未生成") }
         var params: [String: String] = [
             "plat": "4",
-            "appid": "1005",
+            "appid": "3116",
             "srcappid": "2919",
             "qrcode": key,
         ]
@@ -234,8 +234,14 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         }
         AppLog.info("登录-酷狗", "登录完成 昵称=\(credential.nickname) vipType=\(vipType) vip=\(Self.vipLabel(for: vipType) ?? "无") webCookies键数=\(webCookies.count)")
         // 立即注册设备：dfid 与 token 同代绑定，歌单/会员/云盘才认。
-        let registered = await KugouAPIService().registerDeviceAfterLogin()
-        AppLog.info("登录-酷狗", "登录后注册设备结果=\(registered ? "成功" : "失败（后续接口被拒时自动重试）") dfid=\(KugouDevice.current().dfid == "-" ? "未注册" : "已注册")")
+        let service = KugouAPIService()
+        let registered = await service.registerDeviceAfterLogin()
+        let valid = await service.verifyLoginValid()
+        AppLog.info("登录-酷狗", "登录后注册设备结果=\(registered ? "成功" : "失败（后续接口被拒时自动重试）") dfid=\(KugouDevice.current().dfid == "-" ? "未注册" : "已注册") user_verify=\(valid.map { $0 ? "有效" : "失效" } ?? "未知")")
+        if valid == false {
+            ColderKeychain.delete(for: .kugou)
+            throw AuthError.invalidResponse("酷狗凭证未通过校验，请重新扫码登录")
+        }
         let account = AuthStore.Account(
             platform: .kugou,
             nickname: credential.nickname,

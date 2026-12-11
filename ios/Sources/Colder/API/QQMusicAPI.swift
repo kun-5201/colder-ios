@@ -822,7 +822,9 @@ final class QQMusicAPIService: PlatformService {
     /// 接着走落雪，不编假地址）。
     private func qqCloudWeb(param: [String: Any]) async throws -> [String: Any] {
         let payload: [String: Any] = [
-            "comm": ["ct": 24, "cv": 0],
+            "comm": ["ct": 24, "cv": 0, "qq": credentialMusicId(),
+                         "authst": credential["musickey"] ?? "",
+                         "tmeLoginType": Int(credential["loginType"] ?? "1") ?? 1],
             "req_1": ["module": "music.cloud.CloudSvr",
                       "method": "GetCloudSongList", "param": param],
         ]
@@ -860,11 +862,13 @@ final class QQMusicAPIService: PlatformService {
 
     func cloudSongs(page: Int = 1, pageSize: Int = 100) async throws -> [Track] {
         guard isLoggedIn else { throw colderError("QQ 未登录，云盘不可用") }
-        let param: [String: Any] = [
+        var param: [String: Any] = [
             "page": page, "pageSize": pageSize,
             "offset": (page - 1) * pageSize, "limit": pageSize,
             "start": (page - 1) * pageSize, "count": pageSize,
         ]
+        if let enc = credential["encryptUin"], !enc.isEmpty { param["encryptUin"] = enc }
+        AppLog.info("云盘", "QQ 云盘请求 musickey长度=\((credential["musickey"] ?? "").count) musicid长度=\(credentialMusicId().count) encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有") loginType=\(credential["loginType"] ?? "?")")
         // 网页版云盘 XHR 同款构造：GET musicu.fcg?format=json&data=
         // {comm:{ct:24,cv:0},req_1:{module,method,param}} + 整罐 Cookie。
         // 旧写法 android comm + req_0 POST 被拒（真机报 musicu 返回缺
@@ -887,7 +891,7 @@ final class QQMusicAPIService: PlatformService {
         if rows.isEmpty { rows = cdArr(data, "songlist") }
         if rows.isEmpty { rows = cdArr(data, "list") }
         let tracks = rows.compactMap { row -> Track? in
-            let mid = cdFirstStr(row, "songMid", "songmid", "mid", "strMediaMid", "mediaMid")
+            let mid = cdFirstStr(row, "songMid", "songmid", "mid", "strMediaMid", "mediaMid", "songId", "songid", "id")
             let title = cdFirstStr(row, "songName", "songname", "name", "title")
             guard !mid.isEmpty, !title.isEmpty else { return nil }
             let singerRaw = row["singer"]

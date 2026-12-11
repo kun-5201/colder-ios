@@ -10,9 +10,10 @@ actor WallpaperService {
     func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
         let look = await looksetsVideos(landscape: true)
         if !look.isEmpty {
-            cached = look
-            AppLog.info("壁纸", "宽屏池 \(look.count) 条，最高 \(look.map { max($0.width, $0.height) }.max() ?? 0)px")
-            return look
+            let merged = look + Self.seedVideos(landscape: true).filter { seed in !look.contains { $0.url == seed.url } }
+            cached = merged
+            AppLog.info("壁纸", "宽屏池 在线\(look.count)条+种子合并共\(merged.count)条，最高 \(merged.map { max($0.width, $0.height) }.max() ?? 0)px")
+            return merged
         }
         AppLog.warn("壁纸", "壁纸池拉取失败，退缓存 \(cached.count) 条")
         if !cached.isEmpty { return cached }
@@ -67,7 +68,7 @@ actor WallpaperService {
     /// preview 只有 960x540 不用）。竖屏 phone 列表里 live 条目详情同法。
     /// 只收长边 >=2560（2K/4K/8K），低于 2K 不选。
     func looksetsVideos(landscape: Bool) async -> [WallpaperVideo] {
-        var slugs: [(slug: String, w: Int, h: Int)] = []
+        var slugs: [(slug: String, w: Int, h: Int, poster: String?)] = []
         if landscape {
             guard let raw = await Self.fetchText("https://www.looksets.com/api/feed?device=desktop")
             else { return [] }
@@ -84,13 +85,13 @@ actor WallpaperService {
                 html = raw.replacingOccurrences(of: "\\/", with: "/")
                     .replacingOccurrences(of: "\\\"", with: "\"")
             }
-            for card in html.components(separatedBy: "class=\\\"card\\\"") {
+            for card in html.components(separatedBy: "class=\"card\"") {
                 guard card.contains("data-preview"),
                       let w = Self.intAttr(card, "data-w"), let h = Self.intAttr(card, "data-h"),
                       max(w, h) >= 2560,
                       let slug = Self.firstMatch(card, #"/wallpaper/([a-z0-9-]+)"#)
                 else { continue }
-                slugs.append((slug, w, h))
+                slugs.append((slug, w, h, Self.firstMatch(card, #"src="(/media/w/[^"]+\.webp)""#)))
                 if slugs.count >= 8 { break }
             }
         } else {
@@ -99,7 +100,7 @@ actor WallpaperService {
             var seen = Set<String>()
             for slug in Self.allMatches(html, #"/wallpaper/([a-z0-9-]*live[a-z0-9-]*)"#)
             where seen.insert(slug).inserted {
-                slugs.append((slug, 2160, 3840))
+                slugs.append((slug, 2160, 3840, nil))
                 if slugs.count >= 8 { break }
             }
             if slugs.isEmpty {
@@ -117,7 +118,7 @@ actor WallpaperService {
             let native = detail.contains("native \(item.w)")
             AppLog.info("壁纸", "\(item.slug) \(item.w)x\(item.h) \(native ? "native" : "档位见页面")")
             videos.append(WallpaperVideo(
-                url: url, posterURL: nil, title: item.slug,
+                url: url, posterURL: item.poster.flatMap { URL(string: "https://www.looksets.com" + $0) }, title: item.slug,
                 platform: platforms[i % platforms.count],
                 width: item.w, height: item.h,
                 rlevel: max(item.w, item.h) >= 7680 ? 8 : (max(item.w, item.h) >= 3840 ? 4 : 3)))
@@ -198,6 +199,10 @@ struct LoopingVideoView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: PlayerLayerView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
         load(url: url, into: view, coordinator: context.coordinator)
@@ -218,6 +223,8 @@ struct LoopingVideoView: UIViewRepresentable {
         player.isMuted = true
         player.actionAtItemEnd = .none
         player.automaticallyWaitsToMinimizeStalling = false
+        item.preferredForwardBufferDuration = 2
+        AppLog.info("壁纸", "视频层加载 url=\(AppLog.safeURL(url)) bounds=\(Int(view.bounds.width))x\(Int(view.bounds.height))")
         view.playerLayer.player = player
         coordinator.player = player
         coordinator.onFailed = onFailed
@@ -247,6 +254,12 @@ struct LoopingVideoView: UIViewRepresentable {
         }
         player.play()
         coordinator.currentURL = url
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak coordinator] in
+            guard let coordinator, coordinator.currentURL == videoURL,
+                  coordinator.player?.currentItem?.status != .readyToPlay else { return }
+            AppLog.error("壁纸", "视频10秒未就绪 status=\(String(describing: coordinator.player?.currentItem?.status)) 错误=\(coordinator.player?.currentItem?.error.map { AppLog.scrub("\($0)") } ?? "无") url=\(AppLog.safeURL(videoURL))，换下一条")
+            coordinator.onFailed?()
+        }
     }
 
     func updateUIView(_ uiView: PlayerLayerView, context: Context) {
@@ -299,6 +312,7 @@ struct WallpaperBannerView: View {
     @State private var pageIndex = 0
     /// 播放失败的视频地址（退回封面图，不再重试建播放器）。
     @State private var failedVideoURLs: Set<URL> = []
+    @State private var retryOffset = 0
     /// 音乐播放状态（player 是嵌套 ObservableObject，单独订阅刷新按钮图标）。
     @State private var musicPlaying = false
     @State private var lastWallpaperIndex = 0
@@ -308,7 +322,11 @@ struct WallpaperBannerView: View {
     /// 当前页显示的视频：切歌时 wallpaperIndex 变化，切到下一个视频。
     private func video(for page: Int) -> WallpaperVideo? {
         guard !state.wallpapers.isEmpty else { return nil }
-        return state.wallpapers[(page + state.wallpaperIndex) % state.wallpapers.count]
+        for step in 0..<state.wallpapers.count {
+            let v = state.wallpapers[(page + state.wallpaperIndex + retryOffset + step) % state.wallpapers.count]
+            if !failedVideoURLs.contains(v.url) { return v }
+        }
+        return nil
     }
 
     var body: some View {
@@ -346,6 +364,7 @@ struct WallpaperBannerView: View {
             let videos = await WallpaperService.shared.fetchVideos()
             if !videos.isEmpty {
                 state.wallpapers = videos
+                AppLog.info("壁纸", "横幅池就绪 条数=\(videos.count) 首选=\(videos.first.map { AppLog.safeURL($0.url) } ?? "无")")
             } else {
                 AppLog.warn("壁纸", "壁纸列表为空，横幅走封面/渐变兜底")
             }
@@ -381,9 +400,11 @@ struct WallpaperBannerView: View {
             }
             if let pageVideo, index == pageIndex, !failedVideoURLs.contains(pageVideo.url) {
                 LoopingVideoView(url: pageVideo.url) {
-                    AppLog.warn("壁纸", "壁纸视频失败退回封面 \(AppLog.safeURL(pageVideo.url))")
+                    AppLog.warn("壁纸", "壁纸视频失败换下一条 \(AppLog.safeURL(pageVideo.url)) 已失败=\(failedVideoURLs.count + 1)/\(state.wallpapers.count)")
                     failedVideoURLs.insert(pageVideo.url)
+                    retryOffset += 1
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .id(pageVideo.url)
             }
         }
