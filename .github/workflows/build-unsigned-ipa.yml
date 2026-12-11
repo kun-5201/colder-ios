@@ -3,12 +3,10 @@ name: Build Unsigned IPA
 # colder：SwiftUI 原生音乐 App，编未签名 IPA 供全能签等侧载工具重签安装。
 # 界面里不写构建日期、版本号以外的构建信息。
 #
-# 打包方式：不用 xcodebuild archive——Xcode 26.6 下本工程 archive 在构建
-# 全过之后报 "Archive Missing Bundle Identifier"（2026-12-11，十余次 CI
-# 实测：Info.plist、scheme、PRODUCT_BUNDLE_IDENTIFIER、产物名、workspace、
-# AppIcon 全部逐一排除，xcresult 里也没有更深的原因）。改用 xcodebuild
-# build（编出的 .app 已实测完整：bundle id、arm64、图标、资源全对），
-# 直接把 .app 打进 Payload 做未签名 IPA；全能签重签安装不需要 .xcarchive。
+# 打包方式照 limi（animerep-ios，已验证能装）：xcodebuild archive。
+# v1.0.0 曾因 archive 报 "Archive Missing Bundle Identifier" 改走
+# build + zip Payload，产物在用户手机上被 iOS 拒绝安装（“无法安装”）；
+# v1.0.1 把 project.yml 全面对齐 limi 后恢复 archive。
 on:
   push:
     branches: [main]
@@ -24,50 +22,58 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # project.yml 是唯一事实来源（XcodeGen）；重新生成 Xcode 工程，
+      # 保证 archive 包含 project.yml 里的全部 target 与资源。
       - name: Generate Xcode project (XcodeGen)
         run: |
           brew install xcodegen
           cd ios
           xcodegen generate
 
-      - name: Build the iOS app (unsigned)
+      - name: Archive the iOS app (unsigned)
         run: |
           mkdir -p .build
-          xcodebuild build \
+          xcodebuild archive \
             -project ios/Colder.xcodeproj \
             -scheme Colder \
             -configuration Release \
             -destination 'generic/platform=iOS' \
+            -archivePath .build/Colder.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS=""
-          APP="$(find $HOME/Library/Developer/Xcode/DerivedData/Colder-*/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)"
-          echo "app: $APP"
-          rm -rf .build/Colder.app
-          cp -R "$APP" .build/Colder.app
-          /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" ".build/Colder.app/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" ".build/Colder.app/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print CFBundleVersion" ".build/Colder.app/Info.plist"
 
       - name: Verify the app bundle
         run: |
-          APP_PATH=".build/Colder.app"
+          APP_PATH="$(find .build/Colder.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
           echo "app: $APP_PATH"
+          ls "$APP_PATH"
+          echo "--- bundle id / version / arch ---"
           test "$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP_PATH/Info.plist")" = "com.kun5201.colder" || { echo "::error::bundle id is not com.kun5201.colder"; exit 1; }
           /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$APP_PATH/Info.plist"
           lipo -archs "$APP_PATH/Colder"
-          echo "--- no build date / version labels in UI strings ---"
+          echo "--- encryption export declaration must be false ---"
           test "$(/usr/libexec/PlistBuddy -c "Print ITSAppUsesNonExemptEncryption" "$APP_PATH/Info.plist")" = "false" || { echo "::error::ITSAppUsesNonExemptEncryption is not false"; exit 1; }
+          echo "--- stage resources present ---"
+          ls "$APP_PATH/Resources/stages"
+          test -f "$APP_PATH/Resources/stages/assets/custom-bg.js" || { echo "::error::stage assets missing"; exit 1; }
           echo "--- platform + login markers present ---"
-          for m in netease qq kugou qishui bodian lx CustomSource musickey Passport; do
+          for m in netease qq kugou qishui bodian lx musickey Passport; do
             if ! strings "$APP_PATH/Colder" 2>/dev/null | grep -qi "$m"; then echo "::warning::marker missing: $m"; fi
           done
 
       - name: Package the IPA
         run: |
           mkdir -p Payload dist
-          cp -R ".build/Colder.app" Payload/
+          APP_PATH="$(find .build/Colder.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::No .app found in archive" >&2
+            exit 1
+          fi
+          cp -R "$APP_PATH" Payload/
           rm -f dist/colder.ipa
           zip -qr dist/colder.ipa Payload
 

@@ -1,8 +1,19 @@
 name: Colder
+
 options:
   bundleIdPrefix: com.kun5201
   deploymentTarget:
     iOS: "16.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    MARKETING_VERSION: "1.0.1"
+    CURRENT_PROJECT_VERSION: "2"
+
 targets:
   Colder:
     type: application
@@ -15,12 +26,14 @@ targets:
       # 504 依赖相对路径 assets/custom-bg.js）
       - path: Sources/Colder/Resources
         type: folder
-    # Info.plist 改由 XcodeGen 生成（照 limi 的做法）：手写 Info.plist +
-    # INFOPLIST_FILE 在 Xcode 26.6 下归档报 "Archive Missing Bundle Identifier"
-    #（构建全过，只在写 .xcarchive 时取不到 bundle id）。
-    # 生成的 plist 自动带 CFBundleIdentifier=$(PRODUCT_BUNDLE_IDENTIFIER) 等标准键；
-    # 下面 properties 只放业务键，原手写 plist 的内容（已备份 /tmp/colder-Info.plist.bak）全搬过来了。
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.colder
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
+      # info.path 是 XcodeGen 必填项（缺了整个 spec 解码失败）——它不是
+      # 「读磁盘上已有的 plist」，而是 XcodeGen 生成工程时把下面 properties
+      # 写成 Info.plist 的落盘路径（构建机上生成，不进提交）。
       path: Sources/Colder/Info.plist
       properties:
         CFBundleDisplayName: colder
@@ -28,35 +41,10 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen: {}
+        ITSAppUsesNonExemptEncryption: false
+        # 平台接口里有明文 HTTP，必须放行。
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         UIBackgroundModes:
           - audio
-        UILaunchStoryboardName: ""
-        UIRequiredDeviceCapabilities:
-          - armv7
-        ITSAppUsesNonExemptEncryption: false
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.colder
-        MARKETING_VERSION: 1.0.0
-        CURRENT_PROJECT_VERSION: 1
-        SWIFT_VERSION: "5.0"
-        TARGETED_DEVICE_FAMILY: "1,2"
-
-# 显式 scheme：XcodeGen 默认应自动生成共享 scheme，但实测磁盘上没有
-# Colder.xcscheme（诊断 run 48706966669 的 grep 已证实）；显式声明后
-# scheme 已生成、ArchiveAction 也是 Release，但归档仍报
-# Archive Missing Bundle Identifier——scheme 不是原因（run 48708717779）。
-# 2026-12-11：又对齐 limi（能归档）——删 PRODUCT_NAME（产物改回
-# Colder.app，与 target/scheme 同名）与 target 层 CODE_SIGNING_ALLOWED
-#（只留命令行那份），再试归档。
-schemes:
-  Colder:
-    build:
-      targets:
-        Colder: all
-    run:
-      config: Debug
-    archive:
-      config: Release
