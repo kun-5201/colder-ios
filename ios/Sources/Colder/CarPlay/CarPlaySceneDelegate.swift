@@ -154,8 +154,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     // MARK: - 歌曲行：点歌播放并进正在播放页
 
-    private func trackItem(_ track: Track, queue: [Track]) -> CPListItem {
-        let detail = track.album.isEmpty ? track.artist : "\(track.artist) · \(track.album)"
+    private func trackItem(_ track: Track, queue: [Track], detail override: String? = nil) -> CPListItem {
+        let detail = override ?? (track.album.isEmpty ? track.artist : "\(track.artist) · \(track.album)")
         let item = CPListItem(text: track.title, detailText: detail.isEmpty ? nil : detail)
         loadImage(track.coverURL, into: item)
         item.handler = { [weak self] _, completion in
@@ -194,7 +194,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         guard let url else { return }
         let key = url.absoluteString
         if let cached = Self.imageCache[key] {
-            item.image = cached
+            item.setImage(cached)
             return
         }
         Task { @MainActor in
@@ -212,7 +212,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             guard let image else { return }
             if Self.imageCache.count > 200 { Self.imageCache.removeAll() }
             Self.imageCache[key] = image
-            item.image = image
+            item.setImage(image)
         }
     }
 }
@@ -225,11 +225,8 @@ extension CarPlaySceneDelegate: CPNowPlayingTemplateObserver {
         let queue = state.player.queue
         let currentId = state.player.currentTrack?.id
         let items = Array(queue.prefix(100)).map { track -> CPListItem in
-            let item = trackItem(track, queue: queue)
-            if track.id == currentId {
-                item.detailText = "正在播放 · \(track.artist)"
-            }
-            return item
+            trackItem(track, queue: queue,
+                      detail: track.id == currentId ? "正在播放 · \(track.artist)" : nil)
         }
         let template = CPListTemplate(title: "接下来播放", sections: [
             CPListSection(items: items.isEmpty
