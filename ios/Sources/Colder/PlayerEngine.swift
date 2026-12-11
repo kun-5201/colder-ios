@@ -83,6 +83,9 @@ final class PlayerEngine: ObservableObject {
     private var artworkData: Data?
     private var artworkImage: UIImage?
     private var artworkTrackId: String?
+    private var itemStatusObserver: NSKeyValueObservation?
+    private var itemFailObserver: NSObjectProtocol?
+    private var itemStallObserver: NSObjectProtocol?
 
     init() {
         setupAudioSession()
@@ -97,6 +100,7 @@ final class PlayerEngine: ObservableObject {
     // MARK: - 播放控制
 
     func play(_ track: Track, queue: [Track]) {
+        AppLog.info("播放", "点歌 \(track.platform.displayName)《\(track.title)》- \(track.artist)，队列 \(queue.count) 首")
         let q = queue.isEmpty ? [track] : queue
         self.queue = q
         queueIndex = q.firstIndex(of: track) ?? 0
@@ -111,6 +115,7 @@ final class PlayerEngine: ObservableObject {
 
     func toggle() {
         guard currentTrack != nil else { return }
+        AppLog.info("播放", isPlaying ? "暂停" : "继续播放")
         if isPlaying {
             player?.pause()
             isPlaying = false
@@ -216,8 +221,12 @@ final class PlayerEngine: ObservableObject {
     // MARK: - 取链 + 装载
 
     private func loadCurrent() {
-        guard queue.indices.contains(queueIndex) else { return }
+        guard queue.indices.contains(queueIndex) else {
+            AppLog.warn("播放", "loadCurrent 队列下标越界 index=\(queueIndex) count=\(queue.count)")
+            return
+        }
         let track = queue[queueIndex]
+        AppLog.info("播放", "开始取链 \(track.platform.displayName)《\(track.title)》- \(track.artist) sid长度=\(track.sid.count) 音质=\(track.quality ?? "默认")")
         loadTask?.cancel()
         currentTrack = track
         currentTime = 0
@@ -239,7 +248,15 @@ final class PlayerEngine: ObservableObject {
             // 最长 30 秒，串行等它等于点歌半分钟没声）。失败只留空。
             if let resolver = self.lyricsResolver {
                 Task { [weak self] in
-                    let lines = (try? await resolver(track)) ?? []
+                    AppLog.debug("歌词", "开始取歌词 \(track.platform.displayName)《\(track.title)》")
+                    let lines: [LyricLine]
+                    do {
+                        lines = try await resolver(track)
+                        AppLog.debug("歌词", "歌词取到 \(lines.count) 行")
+                    } catch {
+                        AppLog.warn("歌词", "歌词取失败：\(error.localizedDescription)")
+                        lines = []
+                    }
                     await MainActor.run {
                         guard let self, self.currentTrack?.id == track.id else { return }
                         self.lyrics = lines
@@ -253,8 +270,13 @@ final class PlayerEngine: ObservableObject {
             var lastError: Error?
             if let resolver = await self.streamResolver {
                 do {
+                    AppLog.info("取链", "调 \(track.platform.displayName) 官方取链")
                     info = try await resolver(track)
+                    if let info {
+                        AppLog.info("取链", "官方取链成功 音质=\(info.quality) 地址=\(AppLog.safeURL(info.url)) 长度=\(info.url.absoluteString.count)")
+                    }
                 } catch {
+                    AppLog.warn("取链", "官方取链失败：\(error.localizedDescription)，转 LX 兜底")
                     lastError = error
                 }
             } else {
@@ -263,8 +285,13 @@ final class PlayerEngine: ObservableObject {
             }
             if info == nil, let lx = await self.lxStreamResolver {
                 do {
+                    AppLog.info("取链", "调 LX 自定义源兜底（平台=\(track.platform.displayName)）")
                     info = try await lx(track)
+                    if let info {
+                        AppLog.info("取链", "LX 取链成功 音质=\(info.quality) 地址=\(AppLog.safeURL(info.url)) 长度=\(info.url.absoluteString.count)")
+                    }
                 } catch {
+                    AppLog.error("取链", "LX 兜底也失败：\(error.localizedDescription)")
                     lastError = error
                 }
             }
@@ -272,6 +299,7 @@ final class PlayerEngine: ObservableObject {
             await MainActor.run {
                 guard self.currentTrack?.id == track.id else { return }
                 guard let info else {
+                    AppLog.error("播放", "取链全部失败，停住：\(lastError?.localizedDescription ?? "未知错误")")
                     self.errorMessage = "取不到播放地址：\(lastError?.localizedDescription ?? "未知错误")"
                     self.isPlaying = false
                     self.updateNowPlayingInfo()
@@ -285,6 +313,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func startPlayback(url: URL, track: Track) {
+        AppLog.info("播放", "创建 AVPlayerItem 地址=\(AppLog.safeURL(url)) 长度=\(url.absoluteString.count)")
         if player == nil {
             player = AVPlayer()
             player?.volume = Float(volume)
@@ -302,8 +331,35 @@ final class PlayerEngine: ObservableObject {
             }
         }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let itemFailObserver { NotificationCenter.default.removeObserver(itemFailObserver) }
+        if let itemStallObserver { NotificationCenter.default.removeObserver(itemStallObserver) }
+        itemStatusObserver?.invalidate()
         let item = AVPlayerItem(url: url)
+        itemStatusObserver = item.observe(\.status, options: [.new]) { item, _ in
+            switch item.status {
+            case .readyToPlay:
+                AppLog.info("播放", "AVPlayerItem readyToPlay，时长=\(item.duration.seconds.isFinite ? String(format: "%.1f", item.duration.seconds) : "?")s")
+            case .failed:
+                AppLog.error("播放", "AVPlayerItem failed：\(item.error?.localizedDescription ?? "未知") code=\((item.error as NSError?)?.code ?? 0)")
+            case .unknown:
+                AppLog.debug("播放", "AVPlayerItem status unknown")
+            @unknown default:
+                break
+            }
+        }
+        itemFailObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+        ) { note in
+            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            AppLog.error("播放", "播放中途失败：\(err?.localizedDescription ?? "未知")")
+        }
+        itemStallObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
+        ) { _ in
+            AppLog.warn("播放", "播放卡顿（stalled）")
+        }
         player?.replaceCurrentItem(with: item)
+        AppLog.info("播放", "已装载 item，调 play()")
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
@@ -318,6 +374,7 @@ final class PlayerEngine: ObservableObject {
     /// 自然播完：先通知 state 换壁纸，再按循环模式决定下一首。
     private func handleTrackEnded() {
         guard currentTrack != nil else { return }
+        AppLog.info("播放", "一首播完《\(currentTrack?.title ?? "")》")
         onTrackChanged?()
         if repeatMode == .one {
             seek(to: 0)
@@ -361,7 +418,7 @@ final class PlayerEngine: ObservableObject {
             try session.setActive(true)
         } catch {
             // 后台音频失败不挡前台播放；错误留在日志里。
-            print("[PlayerEngine] audio session failed: \(error)")
+            AppLog.error("播放", "音频会话设置失败：\(error.localizedDescription)")
         }
     }
 

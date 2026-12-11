@@ -233,21 +233,26 @@ final class BodianAPIService: PlatformService {
         else if req.isEmpty { q = "high" }
         else { throw colderError("不支持的波点音质") }
         let (format, br) = map[q]!
+        AppLog.debug("取链-波点", "checkRight 请求 档位=\(q) format=\(format) br=\(br) 已登录=\(isLoggedIn)")
         let checkData = try await dataOf(path: "/api/play/music/v2/checkRight",
                                          params: [("musicId", id), ("freeSign", freeSign)], signed: true)
         guard checkData["status"] != nil else {
             // 无 status 但有 audition：该歌仅提供试听（不是登录失效）。
+            AppLog.warn("取链-波点", "checkRight 无 status 有audition=\(checkData["audition"] != nil) 档位=\(q)")
             if checkData["audition"] != nil {
                 throw colderError("波点仅提供试听")
             }
             throw colderError(isLoggedIn ? "波点歌曲不可播" : "波点登录已失效，请重新登录")
         }
         let st = cdInt(checkData, "status")
+        AppLog.debug("取链-波点", "checkRight status=\(st) 档位=\(q)")
         if st == 3 {
             // 试听：协议无 preview 概念，拿不到整首就抛错走 LX 兜底。
+            AppLog.warn("取链-波点", "checkRight status=3 仅试听，抛错不交试听")
             throw colderError("波点仅提供试听")
         }
         if st == 7 {
+            AppLog.warn("取链-波点", "checkRight status=7 需额外权益 已登录=\(isLoggedIn)")
             throw colderError(isLoggedIn ? "波点需要额外播放权益" : "波点登录已失效，请重新登录")
         }
         let audioData = try await dataOf(path: "/api/play/music/v2/audioUrl",
@@ -255,8 +260,10 @@ final class BodianAPIService: PlatformService {
                                                   ("br", br), ("freeSign", freeSign)], signed: true)
         guard let url = (audioData["audioHttpsUrl"] as? String) ?? (audioData["audioUrl"] as? String),
               !url.isEmpty, Self.bdValidateAudioURL(url) else {
+            AppLog.warn("取链-波点", "audioUrl 地址无效/为空 档位=\(q) 有audioHttpsUrl=\(audioData["audioHttpsUrl"] != nil) 有audioUrl=\(audioData["audioUrl"] != nil)")
             throw colderError("波点音频地址无效")
         }
+        AppLog.info("取链-波点", "取链成功 档位=\(q) 地址=\(AppLog.safeURLString(url)) 长度=\(url.count)")
         let label: String
         switch q {
         case "lossless": label = "flac"
@@ -267,6 +274,7 @@ final class BodianAPIService: PlatformService {
     }
 
     func streamURL(for track: Track) async throws -> StreamInfo {
+        AppLog.info("取链-波点", "开始取链 《\(track.title)》-\(track.artist) sid长度=\(track.sid.count) 请求档位=\(track.quality ?? "未指定") 已登录=\(isLoggedIn)")
         let ladder = ["lossless", "high", "standard"]
         let startIdx: Int
         switch track.quality?.lowercased() {
@@ -277,18 +285,26 @@ final class BodianAPIService: PlatformService {
         }
         var lastError: Error?
         for i in startIdx..<ladder.count {
+            AppLog.debug("取链-波点", "尝试档位 \(ladder[i])（ladder \(i)/\(ladder.count - 1)）")
             do {
                 let r = try await audioOp(id: track.sid, quality: ladder[i])
+                AppLog.info("取链-波点", "取链完成 归一档位=\(r.quality)")
                 return StreamInfo(url: URL(string: r.url)!, quality: r.quality, fromLX: false)
             } catch let e as NSError where e.domain == "colder" {
                 lastError = e
                 // 门禁（登录失效/地域限制）不重试降档，直接停。
                 if e.localizedDescription.contains("登录已失效") || e.localizedDescription.contains("版权保护") {
+                    AppLog.error("取链-波点", "档位 \(ladder[i]) 门禁停链：\(AppLog.scrub(e.localizedDescription))")
                     throw e
                 }
+                AppLog.warn("取链-波点", "档位 \(ladder[i]) 失败：\(AppLog.scrub(e.localizedDescription))，降档继续")
                 continue
+            } catch {
+                AppLog.error("取链-波点", "档位 \(ladder[i]) 非业务错误直接抛出：\(AppLog.scrub(error.localizedDescription))")
+                throw error
             }
         }
+        AppLog.error("取链-波点", "全部档位取链失败 《\(track.title)》-\(track.artist)：\(AppLog.scrub(lastError?.localizedDescription ?? "无具体错误"))")
         throw lastError ?? colderError("波点取链失败")
     }
 

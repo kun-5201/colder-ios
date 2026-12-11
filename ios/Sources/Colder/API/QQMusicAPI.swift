@@ -301,8 +301,10 @@ final class QQMusicAPIService: PlatformService {
     /// 但没给链接则记空、继续降档。返回实际命中档位。
     /// 注意：只出整首地址；试听片段（RS02）不顶上——拿不到整首就抛错走 LX 兜底。
     func streamURL(for track: Track) async throws -> StreamInfo {
+        AppLog.info("取链-QQ", "开始取链 《\(track.title)》-\(track.artist) sid长度=\(track.sid.count) 请求档位=\(track.quality ?? "未指定") 已登录=\(isLoggedIn)")
         let mid = track.sid
         let detail = await songDetail(mid: mid)
+        AppLog.debug("取链-QQ", "单曲详情 \(detail == nil ? "未拿到" : "已拿到") media_mid与sid相同=\(cdStr(cdDict(detail ?? [:], "file"), "media_mid").isEmpty || cdStr(cdDict(detail ?? [:], "file"), "media_mid") == mid) size_flac=\(cdInt(cdDict(detail ?? [:], "file"), "size_flac")) size_320mp3=\(cdInt(cdDict(detail ?? [:], "file"), "size_320mp3"))")
         let file = cdDict(detail ?? [:], "file")
         let mediaMid = cdStr(file, "media_mid").isEmpty ? mid : cdStr(file, "media_mid")
         let ladder = ["master", "atmos51", "atmos20", "hires", "flac", "320", "128"]
@@ -322,26 +324,41 @@ final class QQMusicAPIService: PlatformService {
         }
         let guid = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         var sawEmpty = false
+        AppLog.debug("取链-QQ", "档位 ladder 起点=\(ladder[start])（\(start)/\(ladder.count - 1)）通道=\(isLoggedIn ? "UrlGetVkey(登录)" : "CgiGetVkey(匿名)")")
         for attemptQuality in ladder[start...] {
             let filename = qqVkeyFilename(quality: attemptQuality, mid: mid, mediaMid: mediaMid)
+            AppLog.debug("取链-QQ", "尝试档位 \(attemptQuality) 文件名前缀=\(String(filename.prefix(4)))")
             do {
                 let data = try await vkeyRequest(mid: mid, filename: filename, guid: guid)
                 let (url, purl) = urlFromVkey(data, mid: mid)
-                if let url { return StreamInfo(url: URL(string: url)!, quality: qualityLabel(attemptQuality), fromLX: false) }
-                if let purl { return StreamInfo(url: URL(string: await cdnFallbackUrl(purl: purl, guid: guid))!, quality: qualityLabel(attemptQuality), fromLX: false) }
+                if let url {
+                    AppLog.info("取链-QQ", "取链成功 档位=\(attemptQuality) 归一档位=\(qualityLabel(attemptQuality)) 地址=\(AppLog.safeURLString(url)) 长度=\(url.count)")
+                    return StreamInfo(url: URL(string: url)!, quality: qualityLabel(attemptQuality), fromLX: false)
+                }
+                if let purl {
+                    AppLog.warn("取链-QQ", "档位 \(attemptQuality) 只回 purl 无 sip 域名（purl长度=\(purl.count)），走 CDN 兜底探测")
+                    let fallback = await cdnFallbackUrl(purl: purl, guid: guid)
+                    AppLog.info("取链-QQ", "CDN 兜底取链成功 档位=\(attemptQuality) 归一档位=\(qualityLabel(attemptQuality)) 地址=\(AppLog.safeURLString(fallback)) 长度=\(fallback.count)")
+                    return StreamInfo(url: URL(string: fallback)!, quality: qualityLabel(attemptQuality), fromLX: false)
+                }
+                AppLog.warn("取链-QQ", "档位 \(attemptQuality) 上游未给链接（purl 为空），降档继续")
                 sawEmpty = true
             } catch let e as NSError where e.domain == NSURLErrorDomain && [-1001, -1003, -1004, -1005, -1006, -1009, -1200].contains(e.code) {
                 // 传输失败：停链，播放层以后重试（不拿试听顶上）。
+                AppLog.error("取链-QQ", "档位 \(attemptQuality) 传输失败 NSURLError code=\(e.code)，停链")
                 throw colderError("QQ 取链网络失败")
             } catch {
                 // 凭证被拒（1000/104400/104401）停链；其余业务错继续降档。
                 if let msg = (error as NSError).userInfo[NSLocalizedDescriptionKey] as? String,
                    msg.contains("1000") || msg.contains("10440") {
+                    AppLog.error("取链-QQ", "档位 \(attemptQuality) 凭证被拒：\(AppLog.scrub(msg))，停链判登录失效")
                     throw colderError("QQ 登录已失效，请重新登录")
                 }
+                AppLog.warn("取链-QQ", "档位 \(attemptQuality) 失败：\(AppLog.scrub(error.localizedDescription))，降档继续")
                 continue
             }
         }
+        AppLog.error("取链-QQ", "全部档位取链失败 《\(track.title)》-\(track.artist) 曾回空链接=\(sawEmpty)")
         _ = sawEmpty
         throw colderError("QQ 取链失败")
     }

@@ -252,8 +252,16 @@ final class KugouAPIService: PlatformService {
         if method.uppercased() != "GET", body != nil, headers["Content-Type"] == nil {
             headers["Content-Type"] = "application/json"
         }
-        let (data, http) = try await ColderHTTP.fetch(url: url, headers: headers, method: method, body: bodyData, timeout: 20)
-        return KGResponse(httpStatus: http.statusCode, json: ColderHTTP.jsonObject(data), raw: data)
+        AppLog.debug("酷狗", "网关请求 \(method) \(path) 参数名=\(allParams.keys.sorted().joined(separator: ","))")
+        do {
+            let (data, http) = try await ColderHTTP.fetch(url: url, headers: headers, method: method, body: bodyData, timeout: 20)
+            let json = ColderHTTP.jsonObject(data)
+            AppLog.debug("酷狗", "网关响应 \(path) http=\(http.statusCode) status=\(Self.upstreamStatus(json)) error_code=\(Self.upstreamErrorCode(json)) 字节=\(data.count)")
+            return KGResponse(httpStatus: http.statusCode, json: json, raw: data)
+        } catch {
+            AppLog.warn("酷狗", "网关请求失败 \(path)：\(error.localizedDescription)")
+            throw error
+        }
     }
 
     private static func upstreamStatus(_ json: [String: Any]?) -> Int {
@@ -289,7 +297,9 @@ final class KugouAPIService: PlatformService {
     private func withRegisterRetry(_ work: () async throws -> KGResponse) async throws -> KGResponse {
         let first = try await work()
         guard Self.needsVerify(first.json) else { return first }
-        _ = await registerDevice()
+        AppLog.warn("酷狗", "风控需验证（20028），注册设备后重试一次")
+        let ok = await registerDevice()
+        AppLog.info("酷狗", "设备注册结果：\(ok ? "成功" : "失败")")
         return try await work()
     }
 
@@ -607,9 +617,11 @@ final class KugouAPIService: PlatformService {
                               xRouter: "trackercdn.kugou.com", encryptKey: true)
         }
         if res.httpStatus == 401 || res.httpStatus == 403 || Self.upstreamErrorCode(res.json) == 152 {
+            AppLog.warn("酷狗取链", "/v5/url quality=\(quality) 需登录 http=\(res.httpStatus) error_code=\(Self.upstreamErrorCode(res.json))")
             return (nil, true, nil)
         }
         if Self.needsVerify(res.json) {
+            AppLog.warn("酷狗取链", "/v5/url quality=\(quality) 风控需验证 error_code=\(Self.upstreamErrorCode(res.json))")
             // register_dev 重试后仍是 20028：直接认需要登录，不再降档。
             return (nil, true, nil)
         }
@@ -621,13 +633,16 @@ final class KugouAPIService: PlatformService {
         let served = cdFirstStr(payload, "quality", "audio_quality", "quality_level")
         let servedQuality: String? = served.isEmpty ? nil : served
         if let url = Self.audioUrlOf(payload["play_url"] ?? payload["playUrl"] ?? payload["url"]) {
+            AppLog.info("酷狗取链", "/v5/url quality=\(quality) 成功 served=\(servedQuality ?? "?") 地址=\(AppLog.safeURLString(url)) 长度=\(url.count)")
             return (url, false, servedQuality)
         }
         if let arr = rawData as? [[String: Any]], let first = arr.first,
            let url = Self.audioUrlOf(first["url"] ?? first["play_url"]) {
             let firstServed = cdFirstStr(first, "quality", "audio_quality", "quality_level")
+            AppLog.info("酷狗取链", "/v5/url quality=\(quality) 成功(数组) 地址=\(AppLog.safeURLString(url)) 长度=\(url.count)")
             return (url, false, firstServed.isEmpty ? servedQuality : firstServed)
         }
+        AppLog.warn("酷狗取链", "/v5/url quality=\(quality) 无地址 http=\(res.httpStatus) status=\(Self.upstreamStatus(res.json)) error_code=\(Self.upstreamErrorCode(res.json))")
         return (nil, false, nil)
     }
 
@@ -639,9 +654,15 @@ final class KugouAPIService: PlatformService {
                 url: url,
                 headers: ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"],
                 timeout: 15)
-            guard let json = ColderHTTP.jsonObject(data) else { return nil }
-            return Self.audioUrlOf(json["url"] ?? json["backup_url"])
+            guard let json = ColderHTTP.jsonObject(data) else {
+                AppLog.warn("酷狗取链", "legacy playInfo 回包非 JSON 字节=\(data.count)")
+                return nil
+            }
+            let url = Self.audioUrlOf(json["url"] ?? json["backup_url"])
+            AppLog.info("酷狗取链", "legacy playInfo \(url == nil ? "无地址" : "成功 地址=" + AppLog.safeURLString(url!))")
+            return url
         } catch {
+            AppLog.warn("酷狗取链", "legacy playInfo 失败：\(error.localizedDescription)")
             return nil
         }
     }
@@ -658,30 +679,44 @@ final class KugouAPIService: PlatformService {
         guard let url = comps?.url else { return nil }
         do {
             let (data, _) = try await ColderHTTP.fetch(url: url, timeout: 15)
-            guard let json = ColderHTTP.jsonObject(data) else { return nil }
+            guard let json = ColderHTTP.jsonObject(data) else {
+                AppLog.warn("酷狗取链", "网页 getdata 回包非 JSON 字节=\(data.count)")
+                return nil
+            }
             let d = cdDict(json, "data")
-            return Self.audioUrlOf(d["play_url"] ?? d["play_backup_url"] ?? d["url"])
+            let url = Self.audioUrlOf(d["play_url"] ?? d["play_backup_url"] ?? d["url"])
+            AppLog.info("酷狗取链", "网页 getdata \(url == nil ? "无地址" : "成功 地址=" + AppLog.safeURLString(url!))")
+            return url
         } catch {
+            AppLog.warn("酷狗取链", "网页 getdata 失败：\(error.localizedDescription)")
             return nil
         }
     }
 
     func streamURL(for track: Track) async throws -> StreamInfo {
         let hash = track.sid.uppercased()
-        guard !hash.isEmpty else { throw colderError("酷狗歌曲 hash 无效") }
+        AppLog.info("酷狗取链", "开始《\(track.title)》hash长度=\(hash.count) hash前缀=\(String(hash.prefix(8))) 档位=\(Self.qualityTiers(track.quality).joined(separator: ">")) 登录态=\(login.token.isEmpty ? "未登录" : "已登录")")
+        guard !hash.isEmpty else {
+            AppLog.error("酷狗取链", "hash 为空，无法取链")
+            throw colderError("酷狗歌曲 hash 无效")
+        }
         var sawAuthRequired = false
         for tier in Self.qualityTiers(track.quality) {
             do {
+                AppLog.debug("酷狗取链", "试档位 \(tier)")
                 let r = try await fetchSongURL(hash: hash, quality: tier)
-                if r.authRequired { sawAuthRequired = true; continue }
+                if r.authRequired { sawAuthRequired = true; AppLog.debug("酷狗取链", "档位 \(tier) 需登录，继续降档"); continue }
                 if let urlStr = r.url, let url = URL(string: urlStr) {
                     return StreamInfo(url: url, quality: Self.servedQualityLabel(r.servedQuality, requested: tier), fromLX: false)
                 }
                 // 20018（该档位不给地址）只降档，不映射成 VIP。
+                AppLog.debug("酷狗取链", "档位 \(tier) 无地址，降档")
             } catch {
+                AppLog.warn("酷狗取链", "档位 \(tier) 抛错：\(error.localizedDescription)，降档")
                 continue
             }
         }
+        AppLog.info("酷狗取链", "官方档位走完，试 legacy → 网页")
         // 兜底：legacy → 网页。实际档位未知，quality 回 ""（绝不谎报）。
         // authRequired 不再首档直接抛：官方三条路走完才认需要登录，
         // LX 兜底是最后手段而不是唯一手段。
@@ -691,6 +726,7 @@ final class KugouAPIService: PlatformService {
         if let urlStr = await webPlayURL(hash: hash), let url = URL(string: urlStr) {
             return StreamInfo(url: url, quality: "", fromLX: false)
         }
+        AppLog.error("酷狗取链", "官方三条路全灭 sawAuthRequired=\(sawAuthRequired)，抛错给上层走 LX")
         throw colderError(sawAuthRequired ? "酷狗登录已失效，请重新登录" : "酷狗取链失败")
     }
 

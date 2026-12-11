@@ -38,6 +38,8 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
     /// pollOnce 成功那一轮缓存的 data / Set-Cookie，finishLogin 直接用
     private var confirmedData: [String: Any]?
     private var confirmedSetCookies: [String] = []
+    /// 上一轮轮询 status（只在变化时记日志，避免每 2.5s 刷屏）
+    private var lastPollStatus: Int?
 
     struct DeviceIdentity: Codable, Equatable {
         var guid: String   // 32 位小写 hex（UUID 去横线）
@@ -102,6 +104,8 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
     func fetchQR() async throws {
         confirmedData = nil
         confirmedSetCookies = []
+        lastPollStatus = nil
+        AppLog.info("登录-酷狗", "取码开始")
         let (obj, _) = try await loginGateway(path: "/v2/qrcode", params: [
             "appid": "1001",
             "type": "1",
@@ -113,9 +117,11 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         let key = jsonStr(data, "qrcode", "qrkey", "key", "ticket")
         guard !key.isEmpty else {
             let code = jsonInt(obj, "error_code", "errcode")
+            AppLog.error("登录-酷狗", "取码失败 error_code=\(code) data键=\(data.keys.sorted().joined(separator: ","))")
             throw AuthError.invalidResponse(
                 code != 0 ? "取二维码失败（error_code \(code)）" : "取二维码失败：上游未返回 qrcode")
         }
+        AppLog.info("登录-酷狗", "取码成功 error_code=\(jsonInt(obj, "error_code", "errcode")) qrcode长度=\(key.count)")
         qrKey = key
         qrContent = "https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=\(key)"
     }
@@ -139,6 +145,10 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         // 状态在 data.status，不在顶层：0 过期 / 1 等待 / 2·3 已扫 / 4 成功
         let hasStatus = data["status"] != nil || data["code"] != nil
         let status = jsonInt(data, "status", "code")
+        if lastPollStatus != status {
+            lastPollStatus = status
+            AppLog.info("登录-酷狗", "轮询状态变化 status=\(status)（0过期/1等待/2·3已扫/4成功）error_code=\(jsonInt(obj, "error_code", "errcode")) 带token=\(!token.isEmpty) 带userid=\(!userid.isEmpty)")
+        }
         switch status {
         case 0 where hasStatus:
             return .expired
@@ -148,22 +158,32 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             let nickname = jsonStr(data, "nickname", "nick_name", "username")
             return .scanned(nickname: nickname.isEmpty ? nil : nickname)
         case 4:
-            guard !token.isEmpty, !userid.isEmpty else { return .waiting }
+            guard !token.isEmpty, !userid.isEmpty else {
+                AppLog.warn("登录-酷狗", "轮询 status=4 但缺 token/userid，继续等待 token长度=\(token.count) userid长度=\(userid.count)")
+                return .waiting
+            }
+            AppLog.info("登录-酷狗", "扫码确认成功 token长度=\(token.count) vip_type=\(jsonInt(data, "vip_type", "vipType"))")
             confirmedData = data
             confirmedSetCookies = setCookies
             return .confirmed
         default:
             if !token.isEmpty, !userid.isEmpty {
+                AppLog.info("登录-酷狗", "轮询 status=\(status) 但已带 token/userid，按确认成功处理")
                 confirmedData = data
                 confirmedSetCookies = setCookies
                 return .confirmed
             }
             let code = jsonInt(obj, "error_code", "errcode")
             if code != 0 {
+                AppLog.error("登录-酷狗", "轮询失败 error_code=\(code) status=\(status)")
                 throw AuthError.upstream(code: String(code),
                                          message: "酷狗轮询失败（error_code \(code)）")
             }
-            if !hasStatus { return .waiting }
+            if !hasStatus {
+                AppLog.warn("登录-酷狗", "轮询回包无 status/error_code，继续等待 data键=\(data.keys.sorted().joined(separator: ","))")
+                return .waiting
+            }
+            AppLog.error("登录-酷狗", "轮询未知状态 status=\(status)")
             return .failed("酷狗扫码状态异常（\(status)）")
         }
     }
@@ -176,8 +196,10 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         let token = jsonStr(data, "token")
         let userid = jsonStr(data, "userid", "user_id", "uid")
         guard !token.isEmpty, !userid.isEmpty else {
+            AppLog.error("登录-酷狗", "finishLogin 缓存 data 缺 token/userid")
             throw AuthError.invalidResponse("登录成功但未拿到 token，请重新扫码")
         }
+        AppLog.info("登录-酷狗", "开始保存凭证（画像随轮询响应）")
         let nickname = jsonStr(data, "nickname", "nick_name", "username")
         let avatar = jsonStr(data, "pic", "avatar", "user_pic", "sizable_avatar")
         let vipType = jsonInt(data, "vip_type", "vipType")
@@ -207,8 +229,10 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             savedAt: Date().timeIntervalSince1970
         )
         guard ColderKeychain.save(credential, for: .kugou) else {
+            AppLog.error("登录-酷狗", "凭证落盘失败 Keychain OSStatus=\(ColderKeychain.lastSaveStatus)")
             throw AuthError.invalidResponse("登录凭证保存失败，请重新扫码")
         }
+        AppLog.info("登录-酷狗", "登录完成 昵称=\(credential.nickname) vipType=\(vipType) vip=\(Self.vipLabel(for: vipType) ?? "无") webCookies键数=\(webCookies.count)")
         let account = AuthStore.Account(
             platform: .kugou,
             nickname: credential.nickname,
@@ -229,6 +253,7 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
     }
 
     func logout(auth: AuthStore) {
+        AppLog.info("登录-酷狗", "退出登录（只清本地凭证）")
         ColderKeychain.delete(for: .kugou)
         auth.logout(.kugou)
     }
@@ -309,7 +334,12 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         ]
         let jar = Self.storedWebCookies()
         if !jar.isEmpty { headers["Cookie"] = AuthHTTP.cookieHeader(jar) }
-        return try await AuthHTTP.json(url: url, headers: headers)
+        let result = try await AuthHTTP.json(url: url, headers: headers)
+        let gatewayCode = jsonInt(result.obj, "error_code", "errcode")
+        if gatewayCode != 0 {
+            AppLog.warn("登录-酷狗", "登录网关 \(path) error_code=\(gatewayCode) 地址=\(AppLog.safeURL(url))")
+        }
+        return result
     }
 
     private static func vipLabel(for vipType: Int) -> String? {

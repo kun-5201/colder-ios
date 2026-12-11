@@ -4,6 +4,11 @@ import SwiftUI
 struct ColderApp: App {
     @StateObject private var state = ColderState()
 
+    init() {
+        // 日志最先启动：崩溃捕获 + 上次疑似崩溃标记（v1.0.4）。
+        AppLog.start()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

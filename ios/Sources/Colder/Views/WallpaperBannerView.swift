@@ -28,12 +28,17 @@ actor WallpaperService {
     /// 拉视频列表（每平台至少能拿到视频时返回 >= 6 条）。
     /// 失败返回已缓存的（没有缓存就返回空数组，调用方走渐变兜底）。
     func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
-        if !cached.isEmpty && !forceRefresh { return cached }
+        if !cached.isEmpty && !forceRefresh {
+            AppLog.debug("壁纸", "壁纸列表命中缓存 \(cached.count) 条")
+            return cached
+        }
         do {
             let videos = try await requestVideos()
             if !videos.isEmpty { cached = videos }
+            AppLog.info("壁纸", "壁纸列表加载成功 \(videos.count) 条")
             return videos
         } catch {
+            AppLog.error("壁纸", "壁纸列表加载失败：\(AppLog.scrub("\(error)"))，退回缓存 \(cached.count) 条")
             return cached
         }
     }
@@ -60,7 +65,10 @@ actor WallpaperService {
               let cipher = Self.encryptBase64(jsonString),
               let encoded = cipher.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
               let url = URL(string: Self.apiBase + "/pc/wallpaper/wallpaperList?data=" + encoded)
-        else { return [] }
+        else {
+            AppLog.warn("壁纸", "壁纸列表请求参数构造失败，返回空列表走渐变兜底")
+            return []
+        }
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
@@ -99,6 +107,7 @@ actor WallpaperService {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw WallpaperError.invalidResponse }
             if (http.statusCode == 429 || http.statusCode == 400), attempts < 3 {
+                AppLog.warn("壁纸", "壁纸列表接口 HTTP \(http.statusCode)（疑似限流），第 \(attempts) 次后退避重试")
                 try? await Task.sleep(nanoseconds: UInt64(attempts) * 2_000_000_000)
                 continue
             }
@@ -262,12 +271,16 @@ struct LoopingVideoView: UIViewRepresentable {
         view.playerLayer.player = player
         context.coordinator.player = player
         context.coordinator.onFailed = onFailed
+        let videoURL = url
         context.coordinator.statusObservation = item.observe(\.status, options: [.new]) { item, _ in
             DispatchQueue.main.async {
                 switch item.status {
                 case .readyToPlay:
+                    AppLog.info("壁纸", "壁纸视频开始播放 \(AppLog.safeURL(videoURL))")
                     player.play()
                 case .failed:
+                    let reason = item.error.map { AppLog.scrub("\($0)") } ?? "未知错误"
+                    AppLog.error("壁纸", "壁纸视频播放失败 \(AppLog.safeURL(videoURL))：\(reason)，退回封面")
                     context.coordinator.onFailed?()
                 default:
                     break
@@ -350,14 +363,27 @@ struct WallpaperBannerView: View {
         }
         .onChange(of: pageIndex) { newIndex in
             state.selectPlatform(platforms[newIndex])
+            AppLog.info("壁纸", "滑切换平台到 \(platforms[newIndex].displayName)（第 \(newIndex + 1) 页）")
         }
         .onChange(of: state.currentPlatform) { newPlatform in
             let idx = platforms.firstIndex(of: newPlatform) ?? 0
             if idx != pageIndex { pageIndex = idx }
         }
+        .onChange(of: state.wallpaperIndex) { newIndex in
+            // 切歌换视频：记新序号和当前页换上的视频域名（只记域名）。
+            if let current = video(for: pageIndex) {
+                AppLog.info("壁纸", "切歌换壁纸视频（序号 \(newIndex)）\(AppLog.safeURL(current.url))")
+            } else {
+                AppLog.debug("壁纸", "切歌换壁纸视频（序号 \(newIndex)），当前无可用视频走封面/渐变")
+            }
+        }
         .task {
             let videos = await WallpaperService.shared.fetchVideos()
-            if !videos.isEmpty { state.wallpapers = videos }
+            if !videos.isEmpty {
+                state.wallpapers = videos
+            } else {
+                AppLog.warn("壁纸", "壁纸列表为空，横幅走封面/渐变兜底")
+            }
         }
     }
 
@@ -390,6 +416,7 @@ struct WallpaperBannerView: View {
             }
             if let pageVideo, index == pageIndex, !failedVideoURLs.contains(pageVideo.url) {
                 LoopingVideoView(url: pageVideo.url) {
+                    AppLog.warn("壁纸", "壁纸视频失败退回封面 \(AppLog.safeURL(pageVideo.url))")
                     failedVideoURLs.insert(pageVideo.url)
                 }
                 .id(pageVideo.url)

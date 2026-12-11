@@ -73,7 +73,10 @@ enum ColderKeychain {
     /// 返回是否真写进去了：finishLogin 写失败必须报错，不能假装登录成功。
     @discardableResult
     static func save<T: Encodable>(_ value: T, for platform: Platform) -> Bool {
-        guard let data = try? JSONEncoder().encode(value) else { return false }
+        guard let data = try? JSONEncoder().encode(value) else {
+            AppLog.error("Keychain", "凭证 JSON 编码失败 account=\(platform.rawValue)，未保存")
+            return false
+        }
         return save(data: data, account: platform.rawValue)
     }
 
@@ -113,15 +116,25 @@ enum ColderKeychain {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
-        if status == errSecSuccess { lastSaveStatus = status; return true }
+        if status == errSecSuccess {
+            lastSaveStatus = status
+            AppLog.debug("Keychain", "save 更新成功 account=\(account) OSStatus=\(status) 字节数=\(data.count)")
+            return true
+        }
         if status == errSecItemNotFound {
             var add = query
             add.merge(attrs) { _, new in new }
             let addStatus = SecItemAdd(add as CFDictionary, nil)
             lastSaveStatus = addStatus
+            if addStatus == errSecSuccess {
+                AppLog.debug("Keychain", "save 新增成功 account=\(account) OSStatus=\(addStatus) 字节数=\(data.count)")
+            } else {
+                AppLog.error("Keychain", "save 新增失败 account=\(account) OSStatus=\(addStatus)")
+            }
             return addStatus == errSecSuccess
         }
         lastSaveStatus = status
+        AppLog.error("Keychain", "save 更新失败 account=\(account) OSStatus=\(status)")
         return false
     }
 
@@ -134,7 +147,14 @@ enum ColderKeychain {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess else {
+            // 查无此项是常态（未登录），不记；其他状态是真异常
+            if status != errSecItemNotFound {
+                AppLog.warn("Keychain", "load 失败 account=\(account) OSStatus=\(status)")
+            }
+            return nil
+        }
         return result as? Data
     }
 
@@ -144,7 +164,14 @@ enum ColderKeychain {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        if status == errSecSuccess {
+            AppLog.info("Keychain", "delete 成功 account=\(account) OSStatus=\(status)")
+        } else if status == errSecItemNotFound {
+            AppLog.debug("Keychain", "delete 无此项（本来就没有）account=\(account) OSStatus=\(status)")
+        } else {
+            AppLog.error("Keychain", "delete 失败 account=\(account) OSStatus=\(status)")
+        }
     }
 }
 

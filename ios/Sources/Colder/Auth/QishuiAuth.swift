@@ -36,6 +36,8 @@ private var pendingToken: String?
 private var pendingKey: String?
 private var pendingExpires: Date?
 private var confirmedCredential: Credential?
+/// 上一轮轮询 status（只在变化时记日志，避免每 2.2s 刷屏）
+private var lastPollStatus: String?
 
 struct Credential: Codable {
 var deviceId: String
@@ -84,6 +86,8 @@ private static let commonParams: [(String, String)] = [
 // MARK: QRLoginFlow
 
 func fetchQR() async throws {
+lastPollStatus = nil
+AppLog.info("登录-汽水", "取码开始（抖音开放平台 get_qrcode）")
 let urlStr = "https://open.douyin.com/oauth/get_qrcode/?" + AuthHTTP.formEncode(Self.qrParams)
 guard let url = URL(string: urlStr) else { throw AuthError.invalidResponse("二维码地址构造失败")}
 let (obj, _) = try await AuthHTTP.json(url: url, headers: ["user-agent": Self.ua])
@@ -92,8 +96,10 @@ let token = jsonStr(data, "token")
 let qrcode = jsonStr(data, "qrcode")
 guard !token.isEmpty, !qrcode.isEmpty,
 let imageData = Data(base64Encoded: qrcode) ?? Data(base64Encoded: qrcode.replacingOccurrences(of: "data:image/png;base64,", with: "")) else {
+AppLog.error("登录-汽水", "取码失败 error_code=\(jsonInt(obj, "error_code")) token长度=\(token.count) qrcode长度=\(qrcode.count)")
 throw AuthError.invalidResponse("取二维码失败：上游未返回 token/qrcode")
 }
+AppLog.info("登录-汽水", "取码成功 error_code=\(jsonInt(obj, "error_code")) 二维码图字节=\(imageData.count) token长度=\(token.count)")
 pendingToken = token
 pendingKey = RandomString.hexBytes(16)
 pendingExpires = Date().addingTimeInterval(300)
@@ -112,7 +118,12 @@ let urlStr = "https://open.douyin.com/oauth/check_qrcode/?" + AuthHTTP.formEncod
 guard let url = URL(string: urlStr) else { throw AuthError.invalidResponse("轮询地址构造失败")}
 let (obj, _) = try await AuthHTTP.json(url: url, headers: ["user-agent": Self.ua])
 let data = jsonDict(obj["data"])
-switch jsonStr(data, "status") {
+let pollStatus = jsonStr(data, "status")
+if lastPollStatus != pollStatus {
+lastPollStatus = pollStatus
+AppLog.info("登录-汽水", "轮询状态变化 status=\(pollStatus.isEmpty ? "缺失" : pollStatus) error_code=\(jsonInt(obj, "error_code"))")
+}
+switch pollStatus {
 case "new": return.waiting
 case "scanned": return.scanned(nickname: nil)
 case "expired":
@@ -128,10 +139,13 @@ clearPending()
 return.expired
 }
 do {
+AppLog.info("登录-汽水", "扫码已确认，开始换 access_code/ticket")
 confirmedCredential = try await exchangeCode(authCode: code)
+AppLog.info("登录-汽水", "换凭证成功，已缓存待落盘")
 return.confirmed
 } catch {
 // auth_code 一次性：换码失败这张码已死，换新码请重新扫
+AppLog.error("登录-汽水", "换凭证失败：\(AppLog.scrub(error.localizedDescription))")
 clearPending()
 return.failed("换凭证失败（\(error.localizedDescription)），请重新扫码")
 }
@@ -140,6 +154,7 @@ default:
 // 不永远 waiting 转圈到判死上限。
 let errCode = jsonInt(obj, "error_code")
 if errCode != 0 || jsonInt(data, "error_code") != 0 {
+AppLog.warn("登录-汽水", "轮询无 status 且 error_code=\(errCode)/\(jsonInt(data, "error_code"))，判过期")
 clearPending()
 return.expired
 }
@@ -156,13 +171,21 @@ var finalCred = cred
 // 抖动整单丢失、逼用户重扫（Lizi 同口径）。画像失败用占位昵称，
 // 下次启动/续期时再补。
 guard ColderKeychain.save(finalCred, for:.qishui) else {
+    AppLog.error("登录-汽水", "凭证首次落盘失败 Keychain OSStatus=\(ColderKeychain.lastSaveStatus)")
     throw AuthError.invalidResponse("登录凭证保存失败（Keychain \(ColderKeychain.lastSaveStatus)），请重新扫码")
 }
+AppLog.info("登录-汽水", "凭证已落盘，开始取画像")
 var user: UserInfo?
 for attempt in 0..<2 {
-    if let fetched = try? await getUser(credential: cred), !fetched.id.isEmpty {
-        user = fetched
-        break
+    do {
+        let fetched = try await getUser(credential: cred)
+        if !fetched.id.isEmpty {
+            user = fetched
+            break
+        }
+        AppLog.warn("登录-汽水", "画像第\(attempt + 1)次回包 id 为空")
+    } catch {
+        AppLog.warn("登录-汽水", "画像第\(attempt + 1)次失败：\(AppLog.scrub(error.localizedDescription))")
     }
     if attempt == 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
 }
@@ -171,7 +194,12 @@ if let user, !user.id.isEmpty {
     finalCred.nickname = user.nickname
     finalCred.avatarURL = user.avatar
     finalCred.isVip = user.isVip
-    ColderKeychain.save(finalCred, for:.qishui)
+    if !ColderKeychain.save(finalCred, for:.qishui) {
+        AppLog.warn("登录-汽水", "画像回写落盘失败 Keychain OSStatus=\(ColderKeychain.lastSaveStatus)（首次凭证已落盘，不判登录失败）")
+    }
+    AppLog.info("登录-汽水", "登录完成 昵称=\(user.nickname) vip=\(user.isVip)")
+} else {
+    AppLog.warn("登录-汽水", "画像两次均未拿到（凭证已落盘，用占位昵称）")
 }
 let account = AuthStore.Account(
 platform:.qishui,
@@ -191,6 +219,7 @@ qrImageData = nil
 }
 
 func logout(auth: AuthStore) {
+AppLog.info("登录-汽水", "退出登录（只清本地凭证）")
 ColderKeychain.delete(for:.qishui)
 auth.logout(.qishui)
 }
@@ -210,8 +239,10 @@ let cd = jsonDict(obj["data"])
 let accessCode = jsonStr(cd, "access_code")
 let openId = jsonStr(cd, "open_id", "open_uid")
 guard !accessCode.isEmpty, !openId.isEmpty else {
+AppLog.error("登录-汽水", "换 access_code 回包缺字段 access_code长度=\(accessCode.count) open_id长度=\(openId.count) data键=\(cd.keys.sorted().joined(separator: ","))")
 throw AuthError.invalidResponse("取 access_code 返回缺字段")
 }
+AppLog.info("登录-汽水", "已换到 access_code（长度=\(accessCode.count)），开始换 ticket")
 var cred = Credential(
 deviceId: deviceId, accessCode: accessCode, openId: openId,
 ticket: "", guardKey: "", guardCert: "", guardTsSign: "",
@@ -255,10 +286,12 @@ req.httpMethod = "POST"
 for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k)}
 req.httpBody = Data(body.utf8)
 let (data, resp) = try await AuthHTTP.session.data(for: req)
+AppLog.info("登录-汽水", "换 ticket 回包 HTTP=\((resp as? HTTPURLResponse)?.statusCode ?? -1) 复用guard=\(reuseGuard) 响应字节=\(data.count)")
 if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
 try Self.checkResponse(obj)
 }
 guard let http = resp as? HTTPURLResponse else {
+AppLog.error("登录-汽水", "换 ticket 无 HTTP 响应")
 throw AuthError.network("换 ticket 无响应")
 }
 var serverData = ""
@@ -270,6 +303,7 @@ break
 }
 }
 let guardInfo = try Self.readGuard(serverData)
+AppLog.info("登录-汽水", "已换到 ticket（长度=\(guardInfo.ticket.count)）cert长度=\(guardInfo.cert.count)")
 var out = credential
 out.ticket = guardInfo.ticket
 out.guardTsSign = guardInfo.tsSign
@@ -294,8 +328,10 @@ throw AuthError.invalidResponse("没有汽水登录凭证")
 let data = try await platform(path: "/me/info/", credential: cred)
 guard let info = jsonDict(data["my_info"]) as [String: Any]?,
 !jsonStr(info, "id").isEmpty else {
+AppLog.warn("登录-汽水", "画像 /me/info/ 回包缺 my_info.id data键=\(data.keys.sorted().joined(separator: ","))")
 throw AuthError.invalidResponse("汽水用户信息缺 id")
 }
+AppLog.info("登录-汽水", "画像成功 昵称=\(jsonStr(info, "nickname")) vip=\(jsonBool(info, "is_vip") == true)")
 let avatar = jsonStr(info, "medium_avatar_url").isEmpty
 ? jsonStr(info, "avatar_url"): jsonStr(info, "medium_avatar_url")
 return UserInfo(
@@ -324,8 +360,11 @@ let newCode = jsonStr(cd, "access_code")
 guard !newCode.isEmpty else { return false}
 cred.accessCode = newCode
 cred = try await auth.exchangeTicket(credential: cred, expiresTime: cd["expires_time"])
-return ColderKeychain.save(cred, for:.qishui)
+let savedOK = ColderKeychain.save(cred, for:.qishui)
+AppLog.info("登录-汽水", "access_code/ticket 续期完成 落盘=\(savedOK)")
+return savedOK
 } catch {
+AppLog.warn("登录-汽水", "续期失败（不删凭证）：\(AppLog.scrub(error.localizedDescription))")
 return false
 }
 }
@@ -369,6 +408,7 @@ else if let n = jsonDict(obj["data"])["error_code"] as? NSNumber { code = n.intV
 guard code == 0 else {
 let msg = jsonStr(obj, "err_msg").isEmpty
 ? jsonStr(jsonDict(obj["data"]), "err_msg"): jsonStr(obj, "err_msg")
+AppLog.warn("登录-汽水", "接口业务码 err_no=\(code) msg=\(AppLog.scrub(msg))")
 throw AuthError.upstream(code: String(code), message: msg.isEmpty ? "汽水接口失败（\(code)）" : msg)
 }
 }

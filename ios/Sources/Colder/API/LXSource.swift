@@ -413,12 +413,12 @@ enum LXScriptRuntime {
     /// 没有就读 undefined.version 直接崩）。缺字段就传 ""，不缺整个对象。
     static func install(into ctx: JSContext, sink: LXScriptSink, scriptInfo: [String: String] = [:]) {
         ctx.exceptionHandler = { _, exc in
-            if let exc { print("[lx] JS exception: \(exc)") }
+            if let exc { AppLog.error("LX脚本", "JS 异常：\(String(describing: exc).prefix(500))") }
         }
 
         // console：JSC 自带没有；日志截断，免得脚本每次请求都把整个响应打出来。
         let logBlock: @convention(block) (String, String) -> Void = { level, message in
-            print("[lx] [\(level)] \(message.prefix(2000))")
+            AppLog.debug("LX脚本", "console.\(level)：\(message.prefix(500))")
         }
         guard let nativeLog = JSValue(object: logBlock, in: ctx) else { return }
         ctx.setObject(nativeLog, forKeyedSubscript: "__lxNativeLog" as NSString)
@@ -479,9 +479,11 @@ enum LXScriptRuntime {
                     timeout = min(30, max(2, ms / 1000))
                 }
             }
+            AppLog.info("LX桥接", "脚本发请求 \(method) \(AppLog.safeURL(url)) 头=\(headers.count)个 body长度=\(httpBody?.count ?? 0)")
             Task {
                 do {
                     let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers, method: method, body: httpBody, timeout: timeout)
+                    AppLog.info("LX桥接", "请求回包 \(method) \(url.host ?? "?") http=\(resp.statusCode) 字节=\(data.count)，准备回调脚本")
                     let rawText = String(data: data, encoding: .utf8) ?? ""
                     LXScriptInstance.jsQueue.async { [weak ctx] in
                         guard let ctx else { return }
@@ -508,13 +510,16 @@ enum LXScriptRuntime {
                             respObj.setValue(finalURL, forProperty: "url")
                         }
                         if let undef = JSValue(undefinedIn: ctx) {
+                            AppLog.debug("LX桥接", "调用脚本请求回调（成功）")
                             _ = callback.call(withArguments: [undef, respObj, rawText])
+                            AppLog.debug("LX桥接", "脚本请求回调已返回")
                         } else {
                             _ = callback.call(withArguments: ["LX 回调参数创建失败"])
                         }
                     }
                 } catch {
                     let message = error.localizedDescription
+                    AppLog.warn("LX桥接", "脚本请求失败 \(method) \(url.host ?? "?")：\(message)")
                     LXScriptInstance.jsQueue.async { [weak ctx] in
                         guard let ctx else { return }
                         if let undef = JSValue(undefinedIn: ctx) {
@@ -562,9 +567,10 @@ enum LXScriptRuntime {
                     }
                     sink.initedSources = parsed
                     sink.initedQualitys = parsedQualitys
+                    AppLog.info("LX脚本", "脚本 inited，声明平台=\(parsed.keys.sorted().joined(separator: ","))")
                 }
             case "updateAlert":
-                print("[lx] updateAlert（脚本有更新，不自动处理）")
+                AppLog.info("LX脚本", "脚本 updateAlert（有更新，不自动处理）")
             default:
                 break
             }
@@ -587,12 +593,17 @@ enum LXScriptRuntime {
         //（utilsJS 里的纯 JS 实现，AES-CBC/ECB，PKCS7，返回字节 buffer）。
         // 参数用 String?：脚本传 undefined/null 时 JSC 桥接到非可选
         // String 会 trap 崩进程；nil 按空串算，脚本拿到结果自己判错。
-        let md5Block: @convention(block) (String?) -> String = { ColderCrypto.md5Hex($0 ?? "") }
+        let md5Block: @convention(block) (String?) -> String = { s in
+            AppLog.debug("LX桥接", "crypto.md5 输入长度=\(s?.count ?? -1)\(s == nil ? "（nil，按空串）" : "")")
+            return ColderCrypto.md5Hex(s ?? "")
+        }
         let sha1Block: @convention(block) (String?) -> String = { s in
-            Insecure.SHA1.hash(data: Data((s ?? "").utf8)).map { String(format: "%02x", $0) }.joined()
+            AppLog.debug("LX桥接", "crypto.sha1 输入长度=\(s?.count ?? -1)\(s == nil ? "（nil，按空串）" : "")")
+            return Insecure.SHA1.hash(data: Data((s ?? "").utf8)).map { String(format: "%02x", $0) }.joined()
         }
         let sha256Block: @convention(block) (String?) -> String = { s in
-            SHA256.hash(data: Data((s ?? "").utf8)).map { String(format: "%02x", $0) }.joined()
+            AppLog.debug("LX桥接", "crypto.sha256 输入长度=\(s?.count ?? -1)\(s == nil ? "（nil，按空串）" : "")")
+            return SHA256.hash(data: Data((s ?? "").utf8)).map { String(format: "%02x", $0) }.joined()
         }
         guard let cryptoObj = JSValue(newObjectIn: ctx),
               let md5Value = JSValue(object: md5Block, in: ctx),
@@ -602,7 +613,24 @@ enum LXScriptRuntime {
         cryptoObj.setValue(sha1Value, forProperty: "sha1")
         cryptoObj.setValue(sha256Value, forProperty: "sha256")
         if let aesFn = ctx.globalObject?.forProperty("__lxAesEncrypt"), !aesFn.isUndefined {
-            cryptoObj.setValue(aesFn, forProperty: "aesEncrypt")
+            ctx.evaluateScript("""
+            var __lxAesEncryptLogged = function () {
+              try {
+                var lens = [];
+                for (var i = 0; i < arguments.length; i++) {
+                  var a = arguments[i];
+                  lens.push(a == null ? 'null' : (typeof a === 'string' ? a.length : (a.length !== undefined ? a.length : typeof a)));
+                }
+                __lxNativeLog('crypto', 'crypto.aesEncrypt 参数长度=' + lens.join(','));
+              } catch (e) {}
+              return __lxAesEncrypt.apply(null, arguments);
+            };
+            """)
+            if let wrapped = ctx.globalObject?.forProperty("__lxAesEncryptLogged"), !wrapped.isUndefined {
+                cryptoObj.setValue(wrapped, forProperty: "aesEncrypt")
+            } else {
+                cryptoObj.setValue(aesFn, forProperty: "aesEncrypt")
+            }
         }
         if let utils = lx.forProperty("utils") { utils.setValue(cryptoObj, forProperty: "crypto") }
 
@@ -1095,10 +1123,13 @@ final class LXScriptInstance {
                 // 为空）保持旧行为全档试；过滤后为空时同样回落全档试。
                 for tier in Self.effectiveTiers(from: quality, declared: self.declaredQualitys[source]) {
                     do {
+                        AppLog.info("LX取链", "调脚本 musicUrl source=\(source) 档位=\(tier) songId长度=\(songId.count)")
                         let url = try await self.callScriptMusicUrl(source: source, songId: songId, quality: tier, songName: songName)
+                        AppLog.info("LX取链", "脚本返回地址 source=\(source) 档位=\(tier) 地址=\(AppLog.safeURLString(url)) 长度=\(url.count)")
                         return (url, tier)
                     } catch {
                         if error is CancellationError { throw error }
+                        AppLog.warn("LX取链", "档位 \(tier) 失败：\(error.localizedDescription)，降档")
                         lastError = error
                     }
                 }
@@ -1156,12 +1187,15 @@ final class LXScriptInstance {
                 if box.isCancelled { box.cancel(); return }
                 Self.jsQueue.async { [weak self] in
                     guard let self else {
+                        AppLog.error("LX取链", "脚本实例已释放")
                         box.resume(throwing: colderError("引擎已释放"))
                         return
                     }
                     guard !box.isCancelled else { return }
                     do {
+                        AppLog.debug("LX取链", "jsQueue 上加载脚本 source=\(source) 档位=\(quality)")
                         try self.loadAssumingOnQueue()
+                        AppLog.debug("LX取链", "脚本已加载，构造 musicInfo 调 handler")
                         guard let ctx = self.context, let handler = self.sink.requestHandlerOnQueue else {
                             throw colderError("落雪脚本未就绪")
                         }
@@ -1194,14 +1228,18 @@ final class LXScriptInstance {
                         guard let payloadValue = JSValue(object: payload, in: ctx) else {
                             throw colderError("请求构造失败")
                         }
+                        AppLog.info("LX取链", "调用脚本 handler（musicUrl/\(source)/\(quality)），musicInfo 字段=\(musicInfo.keys.sorted().joined(separator: ","))")
                         guard let promise = handler.call(withArguments: [payloadValue]), !promise.isUndefined else {
+                            AppLog.error("LX取链", "handler 返回 undefined，JS 异常：\(ctx.exception?.toString() ?? "未知")")
                             throw colderError("落雪脚本异常：\(ctx.exception?.toString() ?? "未知")")
                         }
+                        AppLog.debug("LX取链", "handler 已返回 Promise，等 settle")
                         guard promise.hasProperty("then") else {
                             throw colderError("落雪脚本未返回 Promise")
                         }
                         let fulfilled: @convention(block) (JSValue?) -> Void = { value in
                             let url = value?.toString() ?? ""
+                            AppLog.info("LX取链", "Promise fulfilled，返回值长度=\(url.count) 地址=\(AppLog.safeURLString(url))")
                             if (url.hasPrefix("http://") || url.hasPrefix("https://")) && url.count <= 2048 {
                                 box.resume(returning: url)
                             } else {
@@ -1209,6 +1247,7 @@ final class LXScriptInstance {
                             }
                         }
                         let rejected: @convention(block) (JSValue?) -> Void = { value in
+                            AppLog.warn("LX取链", "Promise rejected：\(String((value?.toString() ?? "无原因").prefix(300)))")
                             box.resume(throwing: colderError(value?.toString() ?? "落雪脚本取歌失败"))
                         }
                         guard let f = JSValue(object: fulfilled, in: ctx),
@@ -1216,7 +1255,9 @@ final class LXScriptInstance {
                             throw colderError("回调构造失败")
                         }
                         _ = promise.invokeMethod("then", withArguments: [f, r])
+                        AppLog.debug("LX取链", "then 回调已挂上")
                     } catch {
+                        AppLog.error("LX取链", "调脚本抛错：\(error.localizedDescription)")
                         box.resume(throwing: error)
                     }
                 }
@@ -1354,13 +1395,18 @@ final class LXScriptInstance {
             "description": LXSourceStore.headerValue(scriptText, "description") ?? "",
             "homepage": LXSourceStore.headerValue(scriptText, "homepage") ?? "",
         ]
+        AppLog.info("LX脚本", "加载脚本《\(scriptInfo["name"] ?? "")》版本=\(scriptInfo["version"] ?? "") 脚本长度=\(scriptText.count)")
         LXScriptRuntime.install(into: ctx, sink: freshSink, scriptInfo: scriptInfo)
         if let exc = ctx.exception {
+            AppLog.error("LX脚本", "运行时安装失败：\(exc)")
             throw colderError("运行时安装失败：\(exc)")
         }
         let text = scriptText.hasPrefix("\u{FEFF}") ? String(scriptText.dropFirst()) : scriptText
+        AppLog.debug("LX脚本", "evaluateScript 开始")
         ctx.evaluateScript(text)
+        AppLog.debug("LX脚本", "evaluateScript 返回")
         if let exc = ctx.exception {
+            AppLog.error("LX脚本", "脚本加载异常：\(String(describing: exc).prefix(500))")
             throw colderError("落雪脚本加载失败：\(exc)")
         }
         if requireHandler {
@@ -1387,7 +1433,11 @@ final class LXScriptInstance {
 enum LXProbe {
     static func audioURLReachable(_ urlString: String, source: String, timeout: TimeInterval = 10) async -> Bool {
         guard let url = URL(string: urlString),
-              url.scheme == "http" || url.scheme == "https" else { return false }
+              url.scheme == "http" || url.scheme == "https" else {
+            AppLog.warn("LX探活", "地址非法：\(AppLog.safeURLString(urlString))")
+            return false
+        }
+        AppLog.debug("LX探活", "探活 \(AppLog.safeURL(url))")
         return await withTaskGroup(of: Bool.self) { group in
             group.addTask {
                 do {
@@ -1399,8 +1449,10 @@ enum LXProbe {
                     }
                     let (bytes, resp) = try await ColderHTTP.session.bytes(for: req)
                     guard let http = resp as? HTTPURLResponse else { return true }
+                    AppLog.debug("LX探活", "探活回包 http=\(http.statusCode) ct=\(http.value(forHTTPHeaderField: "Content-Type") ?? "?")")
                     guard http.statusCode == 200 || http.statusCode == 206 else {
                         if http.statusCode == 401 || http.statusCode == 403 { return true }
+                        AppLog.warn("LX探活", "探活判死 http=\(http.statusCode)")
                         return false
                     }
                     let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
@@ -1437,27 +1489,37 @@ enum LXProbe {
 enum LXFallback {
     static func resolve(track: Track, quality: String? = nil) async throws -> StreamInfo {
         guard let lxSource = LXResolver.sourceMap[track.platform] else {
+            AppLog.warn("LX取链", "平台 \(track.platform.displayName) 没有 LX 映射")
             throw colderError("该平台没有 LX 兜底映射")
         }
         let metas = LXSourceRegistry.shared.list().filter { $0.enabled && $0.platforms.contains(lxSource) }
+        AppLog.info("LX取链", "LX 兜底开始《\(track.title)》source=\(lxSource) 可用源=\(metas.map(\.name).joined(separator: "、"))")
         guard !metas.isEmpty else {
+            AppLog.error("LX取链", "没有覆盖 \(lxSource) 的已启用自定义源")
             throw colderError("没有覆盖该平台的已启用自定义源")
         }
         let reqQuality = quality ?? track.quality ?? "flac"
         var lastError: Error?
         for meta in metas {
             do {
+                AppLog.info("LX取链", "试源《\(meta.name)》")
                 let instance = try LXSourceRegistry.shared.instance(for: meta)
                 let (url, tier) = try await instance.resolveMusicUrl(
                     source: lxSource, songId: track.sid, quality: reqQuality, songName: track.title)
                 guard let urlObj = URL(string: url),
-                      await LXProbe.audioURLReachable(url, source: lxSource) else { continue }
+                      await LXProbe.audioURLReachable(url, source: lxSource) else {
+                    AppLog.warn("LX取链", "源《\(meta.name)》地址探活不过，换下一个源")
+                    continue
+                }
+                AppLog.info("LX取链", "源《\(meta.name)》取链成功 档位=\(tier)")
                 return StreamInfo(url: urlObj, quality: LXFallback.qualityLabel(tier), fromLX: true)
             } catch {
+                AppLog.warn("LX取链", "源《\(meta.name)》失败：\(error.localizedDescription)，换下一个源")
                 lastError = error
                 continue
             }
         }
+        AppLog.error("LX取链", "全部源试完无可播地址")
         throw lastError ?? colderError("LX 兜底未找到可播地址")
     }
 

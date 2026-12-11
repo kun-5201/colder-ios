@@ -58,26 +58,38 @@ final class ColderCredentialBridge: ColderCredentialProvider {
     /// 有效性由各平台画像/续期流程在使用时校验）。
     @MainActor
     static func restoreAccounts(into auth: AuthStore) {
+        var restored: [String] = []
         if let c: NeteaseAuth.Credential = ColderKeychain.load(NeteaseAuth.Credential.self, for: .netease), !c.cookies.isEmpty {
             auth.setAccount(.init(platform: .netease, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.vipLabel))
+            restored.append(Platform.netease.displayName)
         }
         if let c: QQAuth.Credential = ColderKeychain.load(QQAuth.Credential.self, for: .qq), !c.musickey.isEmpty {
             auth.setAccount(.init(platform: .qq, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.vipLabel))
+            restored.append(Platform.qq.displayName)
         }
         if let c: KugouAuth.Credential = ColderKeychain.load(KugouAuth.Credential.self, for: .kugou), !c.token.isEmpty {
             auth.setAccount(.init(platform: .kugou, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.vipType > 0 ? "VIP" : nil))
+            restored.append(Platform.kugou.displayName)
         }
         if let c: QishuiAuth.Credential = ColderKeychain.load(QishuiAuth.Credential.self, for: .qishui), !c.ticket.isEmpty {
             auth.setAccount(.init(platform: .qishui, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.isVip ? "VIP" : nil))
+            restored.append(Platform.qishui.displayName)
         }
         if let c: BodianAuth.Credential = ColderKeychain.load(BodianAuth.Credential.self, for: .bodian), !c.token.isEmpty {
             auth.setAccount(.init(platform: .bodian, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: nil))
+            restored.append(Platform.bodian.displayName)
+        }
+        if restored.isEmpty {
+            AppLog.info("登录", "启动恢复：Keychain 无已存账号（五平台均未登录或凭证为空）")
+        } else {
+            AppLog.info("登录", "启动恢复已存账号：\(restored.joined(separator: "、"))")
         }
     }
 
     /// 登出：清 Keychain 里本平台凭证 + AuthStore（只清本地，服务端撤销由各平台 logout 自己尽力做）。
     @MainActor
     static func logout(_ platform: Platform, auth: AuthStore) {
+        AppLog.info("登录", "退出登录 平台=\(platform.displayName)")
         switch platform {
         case .netease: NeteaseAuth().logout(auth: auth)
         case .qq: QQAuth().logout(auth: auth)

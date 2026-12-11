@@ -29,6 +29,8 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
     /// pollOnce status=3 时换到的凭证缓存，finishLogin 直接用，不二次换票
     /// （qrCode 一次性，第二次 exchangeLogin 会被上游拒）
     private var confirmedCredential: Credential?
+    /// 上一轮轮询 status（只在变化时记日志，避免每 2.2s 刷屏）
+    private var lastPollStatus: Int?
 
     struct Credential: Codable {
         var uid: String
@@ -42,12 +44,16 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
 
     func fetchQR() async throws {
         confirmedCredential = nil
+        lastPollStatus = nil
+        AppLog.info("登录-波点", "取码开始")
         let obj = try await call(path: "/api/ucenter/login/qrCode", signed: true)
         let data = jsonDict(obj["data"])
         let key = jsonStr(data, "qrCode")
         guard !key.isEmpty else {
+            AppLog.error("登录-波点", "取码失败：回包无 qrCode code=\(jsonInt(obj, "code")) data键=\(data.keys.sorted().joined(separator: ","))")
             throw AuthError.invalidResponse("取二维码失败：上游未返回 qrCode")
         }
+        AppLog.info("登录-波点", "取码成功 code=\(jsonInt(obj, "code")) qrCode长度=\(key.count)")
         qrKey = key
         qrExpires = Date().addingTimeInterval(300)
         qrContent = "https://bodian-oia.kuwo.cn/bodian/download.html?pageName=login_pc&pt=3&id=\(key)"
@@ -59,7 +65,12 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
         let obj = try await call(path: "/api/ucenter/login/qrCodeStatus",
                                  params: [("qrCode", key)], signed: true)
         let data = jsonDict(obj["data"])
-        switch jsonInt(data, "status") {
+        let status = jsonInt(data, "status")
+        if lastPollStatus != status {
+            lastPollStatus = status
+            AppLog.info("登录-波点", "轮询状态变化 status=\(status)（1等待/2过期/3已确认）code=\(jsonInt(obj, "code"))")
+        }
+        switch status {
         case 1:
             return .waiting
         case 2:
@@ -67,15 +78,20 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
         case 3:
             // 已确认：换 token 并缓存（上游 11027 表示已扫未确认，走 scanned）
             do {
+                AppLog.info("登录-波点", "扫码已确认，开始换 token")
                 confirmedCredential = try await exchangeLogin(key: key)
+                AppLog.info("登录-波点", "换 token 成功，已缓存凭证待落盘")
                 return .confirmed
             } catch let e as AuthError {
                 if case .upstream(let code, _) = e, code == "11027" {
+                    AppLog.info("登录-波点", "已扫码等待确认（上游 11027）")
                     return .scanned(nickname: nil)
                 }
+                AppLog.error("登录-波点", "换 token 失败：\(AppLog.scrub(e.localizedDescription))")
                 throw e
             }
         default:
+            AppLog.error("登录-波点", "轮询未知状态 status=\(status) code=\(jsonInt(obj, "code"))")
             throw AuthError.invalidResponse("波点扫码状态异常")
         }
     }
@@ -84,14 +100,18 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
         // 优先用 pollOnce 缓存的凭证；没有缓存才现场换（兜底）
         let credential: Credential
         if let cached = confirmedCredential {
+            AppLog.info("登录-波点", "用轮询缓存凭证落盘")
             credential = cached
         } else {
             guard let key = qrKey else { throw AuthError.invalidResponse("二维码未生成") }
+            AppLog.info("登录-波点", "无缓存凭证，现场换 token 后落盘")
             credential = try await exchangeLogin(key: key)
         }
         guard ColderKeychain.save(credential, for: .bodian) else {
+            AppLog.error("登录-波点", "凭证落盘失败 Keychain OSStatus=\(ColderKeychain.lastSaveStatus)")
             throw AuthError.invalidResponse("登录凭证保存失败，请重新扫码")
         }
+        AppLog.info("登录-波点", "登录完成 昵称=\(credential.nickname)")
         let account = AuthStore.Account(
             platform: .bodian,
             nickname: credential.nickname,
@@ -112,6 +132,7 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
     }
 
     func logout(auth: AuthStore) {
+        AppLog.info("登录-波点", "退出登录（只清本地凭证）")
         ColderKeychain.delete(for: .bodian)
         auth.logout(.bodian)
     }
@@ -142,10 +163,12 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
         let uid = pick(["id", "uid", "userId", "user_id"])
         guard !token.isEmpty, !uid.isEmpty,
               uid.range(of: #"^[1-9]\d{0,19}$"#, options: .regularExpression) != nil else {
+            AppLog.error("登录-波点", "换 token 回包缺 token/uid或uid不合法 code=\(jsonInt(obj, "code")) token长度=\(token.count) uid长度=\(uid.count) data键=\(data.keys.sorted().joined(separator: ","))")
             throw AuthError.invalidResponse("波点登录返回缺 token/uid")
         }
         let nickname = pick(["nickname", "nick_name", "name", "username"])
         let avatar = pick(["avatar", "avatar_url", "headImg", "avatarUrl"])
+        AppLog.info("登录-波点", "换 token 成功 code=\(jsonInt(obj, "code")) token长度=\(token.count) 昵称=\(nickname.isEmpty ? "未拿到" : nickname) 有头像=\(!avatar.isEmpty)")
         return Credential(
             uid: uid,
             token: token,
@@ -215,6 +238,7 @@ final class BodianAuth: ObservableObject, QRLoginFlow {
         let code = jsonInt(obj, "code")
         guard code == 200 else {
             let msg = jsonStr(obj, "msg", "message")
+            AppLog.warn("登录-波点", "接口 \(path) 业务码 code=\(code) msg=\(AppLog.scrub(msg)) 地址=\(AppLog.safeURL(url))")
             throw AuthError.upstream(code: String(code),
                                      message: msg.isEmpty ? "波点接口失败（\(code)）" : msg)
         }

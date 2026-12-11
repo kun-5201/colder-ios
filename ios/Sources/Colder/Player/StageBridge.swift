@@ -95,6 +95,7 @@ final class StageBridge: NSObject, ObservableObject {
         }
         super.init()
         loadSettings()
+        AppLog.info("舞台", "舞台桥初始化，当前舞台：\(currentForm.name)（\(currentForm.formId)）")
     }
 
     // MARK: - 接线
@@ -137,7 +138,11 @@ final class StageBridge: NSObject, ObservableObject {
 
     /// 切形态（选择器走这里；classic = 关闭舞台，由 PlayerView 直接处理，不进桥）。
     func load(form: StageForm) {
-        guard !form.isClassic, StageCatalog.isAvailable(form) else { return }
+        guard !form.isClassic, StageCatalog.isAvailable(form) else {
+            AppLog.warn("舞台", "舞台切换被拒：\(form.name)（\(form.formId)）\(form.isClassic ? "是关闭舞台" : "文件不可用")")
+            return
+        }
+        AppLog.info("舞台", "切换舞台：\(currentForm.name)（\(currentForm.formId)）→ \(form.name)（\(form.formId)），文件 \(form.fileName ?? "无")")
         currentForm = form
         StageCatalog.saveFormId(form.formId)
         isReady = false
@@ -166,7 +171,15 @@ final class StageBridge: NSObject, ObservableObject {
     }
 
     private func loadCurrentFile() {
-        guard let webView, let url = Self.fileURL(for: currentForm) else { return }
+        guard let webView else {
+            AppLog.debug("舞台", "舞台文件待加载：\(currentForm.name)（\(currentForm.formId)），webView 尚未就绪")
+            return
+        }
+        guard let url = Self.fileURL(for: currentForm) else {
+            AppLog.error("舞台", "舞台文件加载失败：\(currentForm.name)（\(currentForm.formId)）文件 \(currentForm.fileName ?? "无") 在 bundle 里找不到")
+            return
+        }
+        AppLog.info("舞台", "加载舞台文件：\(currentForm.name)（\(currentForm.formId)）\(url.lastPathComponent)")
         let readAccess = Self.readAccessURL() ?? url.deletingLastPathComponent()
         webView.loadFileURL(url, allowingReadAccessTo: readAccess)
         armReadyFallback()
@@ -180,6 +193,7 @@ final class StageBridge: NSObject, ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if !self.isReady {
+                    AppLog.warn("舞台", "舞台 2 秒内未发 ready，走兜底 init：\(self.currentForm.name)（\(self.currentForm.formId)）")
                     self.isReady = true
                     self.fetchPanelSpec()
                     self.pushInit(force: true)
@@ -200,8 +214,12 @@ final class StageBridge: NSObject, ObservableObject {
             if let key = payload?["key"] as? String, key == "Space" {
                 onSpaceKey?()
             }
+        case "error":
+            // 舞台 JS 外发的错误：只记日志，不展示、不回环。
+            let detail = payload.map { AppLog.scrub("\($0)") } ?? "无详情"
+            AppLog.error("舞台", "舞台 JS 错误（\(currentForm.name) \(currentForm.formId)）：\(detail)")
         default:
-            // 'activity' / 'error'：本页没有 HUD 闲置逻辑与错误展示，直接忽略，不回环。
+            // 'activity'：本页没有 HUD 闲置逻辑，直接忽略，不回环。
             break
         }
     }
@@ -209,6 +227,7 @@ final class StageBridge: NSObject, ObservableObject {
     private func onReady(payload: [String: Any]?) {
         // 只认第一次 ready（有的形态每次收到 init 都回一次 ready，再 pushInit 会 ping-pong）。
         if isReady { return }
+        AppLog.info("舞台", "舞台 ready：\(currentForm.name)（\(currentForm.formId)），舞台文件加载成功")
         isReady = true
         readyFallback?.cancel()
         fetchPanelSpec()
@@ -224,10 +243,19 @@ final class StageBridge: NSObject, ObservableObject {
         guard let webView else { return }
         let envelope: [String: Any] = ["__c100": 1, "type": type, "payload": payload]
         guard let data = try? JSONSerialization.data(withJSONObject: envelope, options: []),
-              !data.isEmpty else { return }
+              !data.isEmpty else {
+            AppLog.error("舞台", "JS 桥接错误：\(type) 消息序列化失败，未下发")
+            return
+        }
         let b64 = data.base64EncodedString()
         let js = "window.dispatchEvent(new MessageEvent('message',{data:JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('\(b64)'),function(c){return c.charCodeAt(0)})))}));"
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        // tick/live 是高频消息，失败不逐条记日志免得刷爆；其余类型记 JS 执行错误。
+        let logFailure = type != "tick" && type != "live"
+        webView.evaluateJavaScript(js) { _, error in
+            if let error, logFailure {
+                AppLog.error("舞台", "JS 桥接错误：\(type) 下发执行失败：\(AppLog.scrub("\(error)"))")
+            }
+        }
     }
 
     /// 歌词时间轴：colder 的 LyricLine 只有起点（秒），这里补每句时长
@@ -412,6 +440,7 @@ final class StageBridge: NSObject, ObservableObject {
     }
 
     func setSetting(key: String, value: StagePanelValue) {
+        AppLog.debug("舞台", "调节项变更 舞台=\(currentForm.formId) key=\(key)")
         settings[key] = value
         saveSettings()
         post(type: "setting", payload: ["key": key, "value": value.jsonValue])
@@ -435,11 +464,16 @@ final class StageBridge: NSObject, ObservableObject {
     /// 读形态声明的 `window.__stagePanel`（读不到 = 该形态没声明面板）。
     func fetchPanelSpec() {
         guard let webView else { return }
-        webView.evaluateJavaScript("JSON.stringify(window.__stagePanel || null)") { [weak self] result, _ in
+        let formLabel = "\(currentForm.name) \(currentForm.formId)"
+        webView.evaluateJavaScript("JSON.stringify(window.__stagePanel || null)") { [weak self] result, error in
             guard let self else { return }
+            if let error {
+                AppLog.warn("舞台", "JS 桥接错误：读舞台面板声明失败：\(AppLog.scrub("\(error)"))")
+            }
             guard let raw = result as? String,
                   let data = raw.data(using: .utf8),
                   let spec = try? JSONDecoder().decode(StagePanelSpec.self, from: data) else {
+                AppLog.debug("舞台", "舞台未声明设置面板（\(formLabel)）")
                 Task { @MainActor in self.panelSpec = nil }
                 return
             }
@@ -569,8 +603,11 @@ struct StageWebView: UIViewRepresentable {
         webView.backgroundColor = .black
         context.coordinator.attach(webView: webView)
         if let url = StageBridge.fileURL(for: bridge.currentForm) {
+            AppLog.info("舞台", "加载舞台文件：\(bridge.currentForm.name)（\(bridge.currentForm.formId)）\(url.lastPathComponent)")
             let readAccess = StageBridge.readAccessURL() ?? url.deletingLastPathComponent()
             webView.loadFileURL(url, allowingReadAccessTo: readAccess)
+        } else {
+            AppLog.error("舞台", "舞台文件加载失败：\(bridge.currentForm.name)（\(bridge.currentForm.formId)）文件 \(bridge.currentForm.fileName ?? "无") 在 bundle 里找不到")
         }
         return webView
     }
@@ -578,6 +615,7 @@ struct StageWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {
         // 形态切换由桥的 load(form:) 触发；这里只做兜底：webView 空着就按当前形态装一次。
         if uiView.url == nil, let url = StageBridge.fileURL(for: bridge.currentForm) {
+            AppLog.debug("舞台", "兜底加载舞台文件：\(bridge.currentForm.name)（\(bridge.currentForm.formId)）\(url.lastPathComponent)")
             let readAccess = StageBridge.readAccessURL() ?? url.deletingLastPathComponent()
             uiView.loadFileURL(url, allowingReadAccessTo: readAccess)
         }
@@ -650,9 +688,22 @@ final class StageWebViewCoordinator: NSObject, WKNavigationDelegate, UIGestureRe
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
+        AppLog.info("舞台", "舞台文件加载成功：\(webView.url?.lastPathComponent ?? "未知文件")")
         // 文档换了：ready 由形态自己发，桥的 2 秒兜底只在没 ready 时补发 init。
         // 兜底再注入一次隐藏舞台界面元素的 CSS（user script 漏跑时也藏得住）。
-        webView.evaluateJavaScript(StageBridge.chromeHideScript, completionHandler: nil)
+        webView.evaluateJavaScript(StageBridge.chromeHideScript) { _, error in
+            if let error {
+                AppLog.warn("舞台", "JS 桥接错误：隐藏舞台界面元素注入失败：\(AppLog.scrub("\(error)"))")
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
+        AppLog.error("舞台", "舞台文件加载失败：\(webView.url?.lastPathComponent ?? "未知文件")：\(AppLog.scrub("\(error)"))")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
+        AppLog.error("舞台", "舞台文件加载失败（provisional）：\(webView.url?.lastPathComponent ?? "未知文件")：\(AppLog.scrub("\(error)"))")
     }
 }
 

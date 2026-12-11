@@ -6,7 +6,7 @@ import SwiftUI
 /// （进度条 + 两端时间 → 随机/上一曲/播放暂停/下一曲/循环 → 音量）。
 /// 舞台在封面/歌词背后（StageView），可切换、可关闭，默认开第一个舞台；
 /// 歌词跟着舞台走（StageBridge 订阅 engine 的歌词/行变/播放状态）。
-/// 竖屏（Info.plist 只声明竖屏）；各段不遮挡、不截断，歌名单行省略。
+/// 竖屏横屏都支持（横屏左封面右歌词控制）；顶栏舞台名选特效、齿轮调当前舞台参数，两个单独入口。
 struct PlayerView: View {
     @EnvironmentObject private var state: ColderState
 
@@ -23,6 +23,7 @@ private struct PlayerContentView: View {
     @StateObject private var bridge = StageBridge()
     @State private var showQueue = false
     @State private var showStagePicker = false
+    @State private var showStageSettings = false
     @State private var stageEnabled = true
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
@@ -32,7 +33,8 @@ private struct PlayerContentView: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let itemSize = min(228, width * 0.54)
+            let isLandscape = width > geo.size.height
+            let itemSize = isLandscape ? min(200, geo.size.height * 0.42) : min(228, width * 0.54)
             ZStack(alignment: .topLeading) {
                 // 背景：舞台开时是舞台画面，关时是深色渐变。
                 if stageEnabled {
@@ -62,8 +64,11 @@ private struct PlayerContentView: View {
                 VStack(spacing: 0) {
                     topBar
                         .padding(.horizontal, 16)
-                        .padding(.top, 12)
+                        .padding(.top, isLandscape ? 6 : 12)
 
+                    if isLandscape {
+                        landscapeContent(width: width, height: geo.size.height, itemSize: itemSize)
+                    } else {
                     CoverFlowView(engine: engine, itemSize: itemSize)
                         .frame(width: width)
                         .padding(.top, 6)
@@ -109,8 +114,23 @@ private struct PlayerContentView: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 10)
                         .padding(.bottom, 16)
+                    }
                 }
                 .frame(width: width, height: geo.size.height, alignment: .topLeading)
+
+                // 舞台控制器浮层：就地盖在画面上（竖屏横屏同一面板），
+                // 点面板外空白关闭；歌不停、不跳页面。
+                if showStageSettings {
+                    Color.black.opacity(0.25)
+                        .ignoresSafeArea()
+                        .onTapGesture { showStageSettings = false }
+                    StageSettingsPanel(bridge: bridge) { showStageSettings = false }
+                        .frame(width: min(340, width - 32))
+                        .frame(maxHeight: geo.size.height * (isLandscape ? 0.86 : 0.62))
+                        .padding(.top, isLandscape ? 56 : 64)
+                        .padding(.trailing, 16)
+                        .frame(width: width, height: geo.size.height, alignment: .topTrailing)
+                }
             }
             .frame(width: width, height: geo.size.height, alignment: .topLeading)
         }
@@ -129,7 +149,60 @@ private struct PlayerContentView: View {
         }
     }
 
-    // MARK: - 顶栏：关闭 + 舞台 + 队列
+    // MARK: - 横屏布局（左封面歌名，右歌词+控制；顶栏与竖屏同一套）
+
+    private func landscapeContent(width: CGFloat, height: CGFloat, itemSize: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(spacing: 0) {
+                CoverFlowView(engine: engine, itemSize: itemSize)
+                    .frame(width: width * 0.44)
+                titleBlock
+                    .padding(.top, 4)
+                artistBlock
+                Spacer(minLength: 0)
+            }
+            .frame(width: width * 0.44)
+
+            VStack(spacing: 0) {
+                if let error = engine.errorMessage {
+                    Button { engine.retry() } label: {
+                        Text(error)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
+                    }
+                    .padding(.top, 4)
+                    .accessibilityHint("点按重试播放")
+                }
+                ZStack {
+                    LyricsPanelView(engine: engine)
+                    if showQueue {
+                        QueuePanelView(engine: engine) { showQueue = false }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                bottomDock(width: width * 0.52 - 56)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.35),
+                                in: RoundedRectangle(cornerRadius: 24))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24)
+                            .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 10)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    // MARK: - 顶栏：关闭 + 舞台特效 + 舞台控制器齿轮 + 队列
 
     private var topBar: some View {
         HStack(spacing: 12) {
@@ -153,7 +226,16 @@ private struct PlayerContentView: View {
                 .frame(height: 36)
                 .colderGlass(cornerRadius: 18, dark: true)
             }
-            .accessibilityLabel("选择舞台")
+            .accessibilityLabel("选择舞台特效")
+            // 舞台控制器齿轮：和选舞台特效是两个单独入口，不合并。
+            Button { showStageSettings.toggle() } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .colderGlassCircle(dark: true)
+            }
+            .accessibilityLabel("舞台控制器")
             Button { showQueue.toggle() } label: {
                 Image(systemName: "list.bullet")
                     .font(.system(size: 16, weight: .medium))
@@ -323,6 +405,7 @@ private struct PlayerContentView: View {
         NavigationStack {
             List(StageCatalog.all) { form in
                 Button {
+                    AppLog.info("舞台", "用户选择舞台：\(form.name)（\(form.formId)）")
                     if form.isClassic {
                         stageEnabled = false
                     } else {

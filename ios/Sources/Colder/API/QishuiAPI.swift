@@ -330,6 +330,7 @@ final class QishuiAPIService: PlatformService {
             "media_list": [["id": id, "type": "track"]], "card_context": [:] as [String: Any],
         ])
         guard let list = data["media_list"] as? [[String: Any]] else {
+            AppLog.warn("取链-汽水", "mget 回包缺 media_list")
             throw colderError("汽水歌曲详情缺 media_list")
         }
         for item in list {
@@ -341,18 +342,23 @@ final class QishuiAPIService: PlatformService {
             }
             // mget 拿到 player_info 时刷新缓存（登录态回落取链后，
             // 下次先走新缓存；游客态 mget 没有，不动旧缓存）。
+            let hasPlayer = (track["player_info"] as? [String: Any])?.isEmpty == false
+            AppLog.debug("取链-汽水", "mget 命中歌曲 media_list条数=\(list.count) 带player_info=\(hasPlayer) 已登录=\(isLoggedIn)")
             if let player = track["player_info"] as? [String: Any], !player.isEmpty {
                 playerInfoCache[id] = player
             }
             return track
         }
+        AppLog.warn("取链-汽水", "mget media_list 无匹配歌曲 条数=\(list.count)")
         throw colderError("汽水未找到该歌曲")
     }
 
     private func resolveAudio(track: [String: Any], requested req: String) async throws -> StreamInfo {
         guard let player = track["player_info"] as? [String: Any] else {
+            AppLog.warn("取链-汽水", "resolveAudio 无 player_info")
             throw colderError("汽水无播放信息")
         }
+        AppLog.debug("取链-汽水", "resolveAudio 请求档位=\(req) player_info键=\(player.keys.sorted().joined(separator: ","))")
         let levels: [String: String] = ["medium": "standard", "higher": "high", "highest": "high",
                                          "lossless": "lossless", "hi_res": "hires"]
         func rank(_ q: String) -> Int { ["standard", "high", "lossless", "hires"].firstIndex(of: q) ?? -1 }
@@ -393,8 +399,12 @@ final class QishuiAPIService: PlatformService {
                     add(cdStr(item, "MainPlayUrl"), quality: cdStr(item, "Quality"), bitrate: cdInt(item, "Bitrate"))
                 }
             } else if candidates.isEmpty, info["url_player_info"] != nil { skipped = true }
+            AppLog.debug("取链-汽水", "variant=\(variant) 候选数=\(candidates.count) 有地址被白名单/校验跳过=\(skipped)")
             if candidates.isEmpty {
-                if skipped { throw colderError("汽水媒体地址不在白名单内") }
+                if skipped {
+                    AppLog.warn("取链-汽水", "variant=\(variant) 候选全被跳过（地址不在白名单内）")
+                    throw colderError("汽水媒体地址不在白名单内")
+                }
                 continue
             }
             let allowed = candidates.filter { rank($0.quality) <= rank(req) }
@@ -403,14 +413,18 @@ final class QishuiAPIService: PlatformService {
             }[0]
             if variant == "preview" {
                 // 仅试听可用时抛错，不把试听当正片交出去。
+                AppLog.warn("取链-汽水", "仅 preview 试听可用（候选数=\(candidates.count)），抛错不交试听")
                 throw colderError("汽水仅提供试听")
             }
+            AppLog.info("取链-汽水", "取链成功 variant=\(variant) 档位=\(chosen.quality) bitrate=\(chosen.bitrate) 地址=\(AppLog.safeURLString(chosen.url)) 长度=\(chosen.url.count)")
             return StreamInfo(url: URL(string: chosen.url)!, quality: chosen.quality, fromLX: false)
         }
+        AppLog.warn("取链-汽水", "full/preview 均无可用未加密候选")
         throw colderError("汽水只返回了加密音频，无法播放")
     }
 
     func streamURL(for track: Track) async throws -> StreamInfo {
+        AppLog.info("取链-汽水", "开始取链 《\(track.title)》-\(track.artist) sid长度=\(track.sid.count) 请求档位=\(track.quality ?? "未指定") 已登录=\(isLoggedIn) player_info缓存命中=\(playerInfoCache[track.sid] != nil)")
         let req: String
         switch track.quality?.lowercased() {
         case "flac", "lossless", "hires": req = "lossless"
@@ -423,12 +437,18 @@ final class QishuiAPIService: PlatformService {
         // 删了重试就再没机会；登录态回落成功时 songDetail 已覆盖。
         if let cached = playerInfoCache[track.sid] {
             do {
-                return try await resolveAudio(track: ["player_info": cached], requested: req)
+                let info = try await resolveAudio(track: ["player_info": cached], requested: req)
+                AppLog.info("取链-汽水", "缓存 player_info 取链成功 档位=\(info.quality)")
+                return info
             } catch let cacheError {
+                AppLog.warn("取链-汽水", "缓存 player_info 取链失败：\(AppLog.scrub(cacheError.localizedDescription))，回落 mget")
                 do {
                     let detail = try await songDetail(id: track.sid)
-                    return try await resolveAudio(track: detail, requested: req)
+                    let info = try await resolveAudio(track: detail, requested: req)
+                    AppLog.info("取链-汽水", "mget 回落取链成功 档位=\(info.quality)")
+                    return info
                 } catch {
+                    AppLog.error("取链-汽水", "缓存与 mget 两路均失败 缓存错=\(AppLog.scrub(cacheError.localizedDescription)) mget错=\(AppLog.scrub(error.localizedDescription))")
                     // 两路都失败：缓存是确定性结论（仅试听/全加密/地址
                     // 不在白名单）时报缓存的错，保住「仅试听」语义；
                     // 其余（签名 URL 失效等）报 mget 的错。
@@ -441,8 +461,16 @@ final class QishuiAPIService: PlatformService {
                 }
             }
         }
-        let detail = try await songDetail(id: track.sid)
-        return try await resolveAudio(track: detail, requested: req)
+        AppLog.debug("取链-汽水", "无 player_info 缓存，直接 mget 取链")
+        do {
+            let detail = try await songDetail(id: track.sid)
+            let info = try await resolveAudio(track: detail, requested: req)
+            AppLog.info("取链-汽水", "mget 取链成功 档位=\(info.quality)")
+            return info
+        } catch {
+            AppLog.error("取链-汽水", "mget 取链失败 《\(track.title)》-\(track.artist)：\(AppLog.scrub(error.localizedDescription))")
+            throw error
+        }
     }
 
     // MARK: 歌词

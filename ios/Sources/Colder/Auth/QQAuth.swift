@@ -31,6 +31,8 @@ final class QQAuth: ObservableObject, QRLoginFlow {
     private var pollErrors = 0
     private var pendingCheckURL: URL?
     private var scannedNickname: String?
+    /// 上一轮轮询 code（只在变化时记日志，避免每 2.5s 刷屏）
+    private var lastPollCode: String?
 
     private static let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"
 
@@ -63,6 +65,8 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         qrsig = nil
         ptLoginSig = nil
         pollErrors = 0
+        lastPollCode = nil
+        AppLog.info("登录-QQ", "取码开始（xlogin → ptqrshow）")
         // 1. xlogin 拿 pt_login_sig（拿不到也不致命）
         if let xlogin = URL(string: "https://xui.ptlogin2.qq.com/cgi-bin/xlogin?appid=716027609&daid=383&style=33&login_text=%E7%99%BB%E5%BD%95&hide_title_bar=1&hide_border=1&target=self&s_url=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump&pt_3rd_aid=100497308&theme=2&verify_theme=") {
             var req = URLRequest(url: xlogin, timeoutInterval: 5)
@@ -70,6 +74,9 @@ final class QQAuth: ObservableObject, QRLoginFlow {
             if let (_, resp) = try? await Self.noRedirectSession().data(for: req) {
                 collectCookies(from: resp)
                 ptLoginSig = jar["pt_login_sig"]
+                AppLog.debug("登录-QQ", "xlogin 完成 HTTP=\((resp as? HTTPURLResponse)?.statusCode ?? -1) pt_login_sig=\(ptLoginSig == nil ? "未拿到(不致命)" : "已拿到")")
+            } else {
+                AppLog.warn("登录-QQ", "xlogin 请求失败（不致命，继续 ptqrshow）")
             }
         }
         // 2. ptqrshow 取图 + qrsig
@@ -91,13 +98,17 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         req.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
         let (data, resp) = try await Self.noRedirectSession().data(for: req)
         collectCookies(from: resp)
-        guard (resp as? HTTPURLResponse)?.statusCode == 200,
+        let showStatus = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard showStatus == 200,
               let sig = jar["qrsig"], !sig.isEmpty else {
+            AppLog.error("登录-QQ", "ptqrshow 取码失败 HTTP=\(showStatus) qrsig=\((jar["qrsig"] ?? "").isEmpty ? "缺失" : "有") 响应字节=\(data.count)")
             throw AuthError.invalidResponse("QQ 当前拒绝了二维码请求，请稍后重试")
         }
         guard looksLikeImage(data) else {
+            AppLog.error("登录-QQ", "ptqrshow 回包不是图片 HTTP=\(showStatus) 响应字节=\(data.count)")
             throw AuthError.invalidResponse("QQ 当前拒绝了二维码请求，请稍后重试")
         }
+        AppLog.info("登录-QQ", "取码成功 HTTP=\(showStatus) 二维码图字节=\(data.count) qrsig长度=\(sig.count)")
         qrsig = sig
         qrImageData = data
     }
@@ -137,6 +148,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
             (data, resp) = try await Self.noRedirectSession().data(for: req)
         } catch {
             pollErrors += 1
+            AppLog.warn("登录-QQ", "轮询请求失败 连续=\(pollErrors)/8：\(AppLog.scrub(error.localizedDescription))")
             if pollErrors >= 8 { throw AuthError.network("QQ 轮询多次失败") }
             return .waiting
         }
@@ -144,10 +156,15 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         guard let body = String(data: data, encoding: .utf8),
               let parsed = Self.parseCallback(body) else {
             pollErrors += 1
+            AppLog.warn("登录-QQ", "轮询回包无法解析 ptuiCB HTTP=\((resp as? HTTPURLResponse)?.statusCode ?? -1) 字节=\(data.count) 连续=\(pollErrors)/8")
             if pollErrors >= 8 { throw AuthError.invalidResponse("QQ 轮询返回无法识别") }
             return .waiting
         }
         pollErrors = 0
+        if lastPollCode != parsed.code {
+            lastPollCode = parsed.code
+            AppLog.info("登录-QQ", "轮询状态码变化 code=\(parsed.code)（0成功/65·68过期/67已扫/66等待）带昵称=\(!(parsed.nickname ?? "").isEmpty) 带check地址=\(parsed.url != nil)")
+        }
         switch parsed.code {
         case "0":
             pendingCheckURL = parsed.url
@@ -168,10 +185,13 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         guard let checkURL = pendingCheckURL else {
             throw AuthError.invalidResponse("扫码未完成")
         }
+        AppLog.info("登录-QQ", "扫码确认，开始 OAuth 换 musickey check地址=\(AppLog.safeURL(checkURL))")
         let credential = try await completeOAuth(checkURL: checkURL)
         guard ColderKeychain.save(credential, for: .qq) else {
+            AppLog.error("登录-QQ", "凭证落盘失败 Keychain OSStatus=\(ColderKeychain.lastSaveStatus)")
             throw AuthError.invalidResponse("登录凭证保存失败，请重新扫码")
         }
+        AppLog.info("登录-QQ", "登录完成 昵称=\(credential.nickname) vip=\(credential.vipLabel ?? "无/未知") 可续期=\(credential.canRenew)")
         let account = AuthStore.Account(
             platform: .qq,
             nickname: credential.nickname,
@@ -190,6 +210,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
 
     func logout(auth: AuthStore) {
         jar = [:]
+        AppLog.info("登录-QQ", "退出登录（只清本地凭证）")
         ColderKeychain.delete(for: .qq)
         auth.logout(.qq)
     }
@@ -202,12 +223,14 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         var currentURL = checkURL
         var graphPSKey: String?
         var yqqPSKey: String?
-        for _ in 0..<6 {
+        for hop in 0..<6 {
+            AppLog.debug("登录-QQ", "check_sig 第\(hop + 1)跳 地址=\(AppLog.safeURL(currentURL))")
             var req = URLRequest(url: currentURL, timeoutInterval: 10)
             req.setValue(Self.ua, forHTTPHeaderField: "User-Agent")
             req.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
             req.setValue(AuthHTTP.cookieHeader(jar), forHTTPHeaderField: "Cookie")
             let (_, resp) = try await session.data(for: req)
+            AppLog.debug("登录-QQ", "check_sig 第\(hop + 1)跳 HTTP=\((resp as? HTTPURLResponse)?.statusCode ?? -1) cookie键数=\(jar.count)")
             collectCookies(from: resp)
             if let host = currentURL.host, host.contains("graph.qq.com") {
                 graphPSKey = jar["p_skey"]
@@ -225,7 +248,9 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         }
         // g_tk 必须用 p_skey 算（graph 的优先；有的 check_sig 变体回 qqmusic_key，用它算会错）
         let gtkSource = graphPSKey ?? yqqPSKey ?? jar["p_skey"] ?? jar["skey"] ?? ""
+        AppLog.info("登录-QQ", "check_sig 跳转链结束 graph_p_skey=\(graphPSKey == nil ? "无" : "有") yqq_p_skey=\(yqqPSKey == nil ? "无" : "有") cookie键=\(jar.keys.sorted().joined(separator: ","))")
         guard !gtkSource.isEmpty else {
+            AppLog.error("登录-QQ", "check_sig 后无 p_skey/skey，算不了 g_tk")
             throw AuthError.invalidResponse("QQ 扫码成功，但未拿到登录票据，请重新扫码")
         }
         let gtk = Self.hash5381(gtkSource)
@@ -237,7 +262,8 @@ final class QQAuth: ObservableObject, QRLoginFlow {
             ("all", "80901010_1030"),
         ]
         var foundCode: String?
-        for variant in variants {
+        for (variantIndex, variant) in variants.enumerated() {
+            AppLog.debug("登录-QQ", "graph authorize 尝试第\(variantIndex + 1)/\(variants.count)档 scope=\(variant.scope) openapi=\(variant.openapi)")
             let fields: [String: String] = [
                 "response_type": "code",
                 "client_id": "100497308",
@@ -265,11 +291,14 @@ final class QQAuth: ObservableObject, QRLoginFlow {
             let (authData, authResp) = try await Self.noRedirectSession().data(for: authReq)
             collectCookies(from: authResp)
             if let code = Self.extractCode(from: authData, response: authResp), !code.isEmpty {
+                AppLog.info("登录-QQ", "graph authorize 第\(variantIndex + 1)档拿到 code（长度=\(code.count)）HTTP=\((authResp as? HTTPURLResponse)?.statusCode ?? -1)")
                 foundCode = code
                 break
             }
+            AppLog.warn("登录-QQ", "graph authorize 第\(variantIndex + 1)档未拿到 code HTTP=\((authResp as? HTTPURLResponse)?.statusCode ?? -1) 响应字节=\(authData.count)")
         }
         guard let code = foundCode else {
+            AppLog.error("登录-QQ", "graph authorize 三档均未拿到 code")
             throw AuthError.invalidResponse("QQ 扫码成功，但音乐登录凭证获取失败，请重新扫码")
         }
 
@@ -294,7 +323,9 @@ final class QQAuth: ObservableObject, QRLoginFlow {
             throw AuthError.invalidResponse("QQ 凭证返回无法解析")
         }
         let retCode = firstInt(in: root, containers: ["req", "req_0"], keys: ["code", "ret"])
+        AppLog.info("登录-QQ", "musicu QQLogin 回包 retCode=\(retCode.map(String.init) ?? "缺失")")
         if let retCode, retCode != 0 {
+            AppLog.error("登录-QQ", "musicu QQLogin 换凭证失败 retCode=\(retCode)")
             throw AuthError.invalidResponse("QQ 凭证换取失败（\(retCode)）")
         }
         var dataDict: [String: Any] = [:]
@@ -308,8 +339,10 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         let musickey = jsonStr(dataDict, "musickey")
         let musicid = jsonStr(dataDict, "musicid", "str_musicid")
         guard !musickey.isEmpty, !musicid.isEmpty, musicid != "0" else {
+            AppLog.error("登录-QQ", "musicu 回包缺 musickey/musicid musickey长度=\(musickey.count) musicid长度=\(musicid.count) data键=\(dataDict.keys.sorted().joined(separator: ","))")
             throw AuthError.invalidResponse("QQ 扫码成功，但未换到 musickey，请重新扫码")
         }
+        AppLog.info("登录-QQ", "已换到 musickey（长度=\(musickey.count)）refresh_token=\(jsonStr(dataDict, "refresh_token").isEmpty ? "无" : "有") refresh_key=\(jsonStr(dataDict, "refresh_key").isEmpty ? "无" : "有")")
         jar["musickey"] = musickey
         jar["qm_keyst"] = musickey
         jar["qqmusic_key"] = musickey
@@ -335,7 +368,14 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         )
 
         // 4. 画像（四级兜底：个人主页 → ptnick 解码 → q.qlogo.cn 头像）
-        if let profile = try? await fetchProfile(credential: credential) {
+        let fetchedProfile: Profile?
+        do {
+            fetchedProfile = try await fetchProfile(credential: credential)
+        } catch {
+            AppLog.warn("登录-QQ", "画像获取失败（不阻塞登录）：\(AppLog.scrub(error.localizedDescription))")
+            fetchedProfile = nil
+        }
+        if let profile = fetchedProfile {
             if !profile.nickname.isEmpty { credential.nickname = profile.nickname }
             if let avatar = profile.avatarURL, !avatar.absoluteString.isEmpty {
                 credential.avatarURL = avatar.absoluteString
@@ -405,6 +445,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         }
         // 会员：vip_login_base，到期日参与判定；查不到记未知（nil），不当非会员
         let vipLabel = await fetchVipLabel(credential: cred)
+        AppLog.info("登录-QQ", "画像完成 昵称=\(nickname.isEmpty ? "未拿到" : nickname) 有头像=\(avatarURL != nil) vip=\(vipLabel ?? "无/未知")")
         return Profile(nickname: nickname, avatarURL: avatarURL, vipLabel: vipLabel)
     }
 
@@ -447,6 +488,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
               cred.canRenew else { return false }
         let now = Date().timeIntervalSince1970
         guard now > cred.expiryDate - 6 * 3600, now >= cred.renewalRetryAt else { return false }
+        AppLog.info("登录-QQ", "musickey 到期前续期开始")
         do {
             let refreshed = try await renew(credential: cred)
             cred.cookies.merge(refreshed.cookies) { _, new in new }
@@ -459,9 +501,12 @@ final class QQAuth: ObservableObject, QRLoginFlow {
             cred.musickeyCreateTime = refreshed.musickeyCreateTime
             cred.keyExpiresIn = refreshed.keyExpiresIn > 0 ? refreshed.keyExpiresIn : cred.keyExpiresIn
             cred.renewalRetryAt = 0
-            return ColderKeychain.save(cred, for: .qq)
+            let savedOK = ColderKeychain.save(cred, for: .qq)
+            AppLog.info("登录-QQ", "musickey 续期成功 落盘=\(savedOK)")
+            return savedOK
         } catch {
             // 失败 5 分钟内不再试（不删凭证、不踢登录态）
+            AppLog.warn("登录-QQ", "musickey 续期失败（5 分钟内不再试）：\(AppLog.scrub(error.localizedDescription))")
             cred.renewalRetryAt = now + 300
             ColderKeychain.save(cred, for: .qq)
             return false

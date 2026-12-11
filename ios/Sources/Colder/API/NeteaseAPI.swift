@@ -357,7 +357,11 @@ final class NeteaseAPIService: PlatformService {
     ///（lossless/hires 配 mp3 时上游只给 exhigh）。
     /// 未登录时上游降级到 exhigh 320k，level/br 原样透传。
     func streamURL(for track: Track) async throws -> StreamInfo {
-        guard let id = Int(track.sid) else { throw colderError("网易歌曲 id 无效") }
+        AppLog.info("取链-网易", "开始取链 《\(track.title)》-\(track.artist) sid长度=\(track.sid.count) 请求档位=\(track.quality ?? "未指定") 已登录=\(!(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty)")
+        guard let id = Int(track.sid) else {
+            AppLog.error("取链-网易", "歌曲 id 无效（非数字） sid长度=\(track.sid.count)")
+            throw colderError("网易歌曲 id 无效")
+        }
         let ladder = ["lossless", "exhigh", "higher", "standard"]
         let startIdx: Int
         switch track.quality?.lowercased() {
@@ -370,21 +374,29 @@ final class NeteaseAPIService: PlatformService {
         var lastError: Error?
         for i in startIdx..<ladder.count {
             let level = ladder[i]
+            AppLog.debug("取链-网易", "尝试档位 \(level)（ladder \(i)/\(ladder.count - 1)）")
             do {
                 let data = try await eapiRequest("/song/enhance/player/url/v1",
                                                  ["ids": "[\(id)]", "level": level, "encodeType": "flac"])
-                guard let item = cdArr(data, "data").first else { continue }
+                guard let item = cdArr(data, "data").first else {
+                    AppLog.warn("取链-网易", "档位 \(level) 回包无 data 条目 code=\(cdInt(data, "code"))，降档继续")
+                    continue
+                }
                 if let urlStr = item["url"] as? String, !urlStr.isEmpty,
                    let url = URL(string: urlStr) {
                     // 上游实际档位：level 字段优先，缺了按 br 估（320000→320k）。
                     let served = cdStr(item, "level")
                     let quality = served.isEmpty ? qualityFromBR(cdInt(item, "br")) : qualityFromLevel(served)
+                    AppLog.info("取链-网易", "取链成功 请求档位=\(level) 实际level=\(served.isEmpty ? "缺失" : served) br=\(cdInt(item, "br")) 归一档位=\(quality) 地址=\(AppLog.safeURLString(urlStr)) 长度=\(urlStr.count)")
                     return StreamInfo(url: url, quality: quality, fromLX: false)
                 }
+                AppLog.warn("取链-网易", "档位 \(level) 未给地址 code=\(cdInt(data, "code")) itemLevel=\(cdStr(item, "level")) br=\(cdInt(item, "br")) url为空=\((item["url"] as? String ?? "").isEmpty)，降档继续")
             } catch {
+                AppLog.warn("取链-网易", "档位 \(level) 请求失败：\(AppLog.scrub(error.localizedDescription))，降档继续")
                 lastError = error
             }
         }
+        AppLog.error("取链-网易", "全部档位取链失败 《\(track.title)》-\(track.artist)：\(AppLog.scrub(lastError?.localizedDescription ?? "上游未给地址"))")
         throw lastError ?? colderError("网易取链失败")
     }
 

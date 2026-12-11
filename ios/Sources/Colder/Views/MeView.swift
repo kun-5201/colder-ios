@@ -64,6 +64,20 @@ struct MeView: View {
 
                 Section {
                     NavigationLink {
+                        LogView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("日志")
+                                Text("查看、复制、导出运行日志")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    NavigationLink {
                         AboutView()
                     } label: {
                         HStack(spacing: 12) {

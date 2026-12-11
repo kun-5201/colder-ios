@@ -16,5 +16,11 @@ struct StageView: View {
             }
         }
         .ignoresSafeArea()
+        .onAppear {
+            AppLog.info("舞台", "舞台层显示：\(bridge.currentForm.name)（\(bridge.currentForm.formId)）")
+        }
+        .onChange(of: bridge.currentForm) { form in
+            AppLog.info("舞台", "舞台切换为：\(form.name)（\(form.formId)）")
+        }
     }
 }

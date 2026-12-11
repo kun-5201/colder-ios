@@ -31,6 +31,8 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
     private var antiCheatToken: String?
     /// 连续 8821 次数：先刷新 token 重试几轮，不一回就判死。
     private var consecutive8821 = 0
+    /// 上一轮轮询 code（只在变化时记日志，避免每 2s 刷屏）
+    private var lastPollCode: Int?
     private var csrf: String { cookieJar["__csrf"] ?? "" }
     private var cancelled = false
 
@@ -52,15 +54,19 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         cookieJar = [:]
         unikey = nil
         consecutive8821 = 0
+        lastPollCode = nil
         antiCheatToken = await Self.fetchAntiCheatToken()
+        AppLog.info("登录-网易", "取码开始 反作弊token=\(antiCheatToken == nil ? "未取到(不带头继续)" : "已取到")")
         let (obj, setCookies) = try await eapiRequest(path: "/login/qrcode/unikey", payload: ["type": 3], checkToken: true)
         // 取码下发的 NMTID 等匿名 cookie 必须收进罐、轮询带上，
         // 丢了它上游认不出匿名会话（旧写法直接丢弃）。
         AuthHTTP.mergeSetCookies(setCookies, into: &cookieJar)
         guard let key = jsonStr(jsonDict(obj["data"]), "unikey").nilIfEmpty
                 ?? jsonStr(obj, "unikey").nilIfEmpty else {
+            AppLog.error("登录-网易", "取码失败：回包无 unikey code=\(jsonInt(obj, "code"))")
             throw AuthError.invalidResponse("取二维码失败：上游未返回 unikey")
         }
+        AppLog.info("登录-网易", "取码成功 code=\(jsonInt(obj, "code")) unikey长度=\(key.count) 匿名cookie数=\(cookieJar.count)")
         unikey = key
         qrContent = "https://music.163.com/login?codekey=\(key)"
     }
@@ -74,15 +80,21 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         )
         AuthHTTP.mergeSetCookies(setCookies, into: &cookieJar)
         if jsonInt(obj, "code") != 8821 { consecutive8821 = 0 }
+        if lastPollCode != jsonInt(obj, "code") {
+            lastPollCode = jsonInt(obj, "code")
+            AppLog.info("登录-网易", "轮询状态码变化 code=\(jsonInt(obj, "code"))（800过期/801等待/802已扫/803成功/8821风控）")
+        }
         switch jsonInt(obj, "code") {
         case 8821:
             // 风控拦截：刷新反作弊 token 后继续轮询几轮再判死，
             // 不一回 8821 就报登录失败。
             consecutive8821 += 1
+            AppLog.warn("登录-网易", "轮询被风控 8821 连续=\(consecutive8821)/5，刷新反作弊token重试")
             if consecutive8821 <= 5 {
                 antiCheatToken = await Self.fetchAntiCheatToken()
                 return .waiting
             }
+            AppLog.error("登录-网易", "轮询连续 8821 超过 5 次判死")
             return .failed("扫码状态异常（code 8821），请重新获取二维码")
         case 800: return .expired
         case 801: return .waiting
@@ -104,10 +116,13 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
                 }
             }
             guard cookieJar["MUSIC_U"] != nil else {
+                AppLog.error("登录-网易", "轮询 803 但罐里无 MUSIC_U（cookie键=\(cookieJar.keys.sorted().joined(separator: ","))）")
                 return .failed("扫码成功但未拿到登录 Cookie，请重新扫码")
             }
+            AppLog.info("登录-网易", "扫码确认成功，已拿到 MUSIC_U（长度=\(cookieJar["MUSIC_U"]?.count ?? 0)）cookie键数=\(cookieJar.count)")
             return .confirmed
         default:
+            AppLog.error("登录-网易", "轮询未知状态码 code=\(jsonInt(obj, "code"))")
             return .failed("扫码状态异常（code \(jsonInt(obj, "code"))）")
         }
     }
@@ -126,17 +141,27 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
             savedAt: Date().timeIntervalSince1970
         )
         guard ColderKeychain.save(credential, for: .netease) else {
+            AppLog.error("登录-网易", "凭证首次落盘失败 Keychain OSStatus=\(ColderKeychain.lastSaveStatus)")
             throw AuthError.invalidResponse("登录凭证保存失败（Keychain \(ColderKeychain.lastSaveStatus)），请重新扫码")
         }
+        AppLog.info("登录-网易", "凭证已落盘，开始取画像")
         // 强制用本次扫码的 cookieJar 快照，绝不让 Keychain 旧凭证覆盖
-        let profile = (try? await fetchProfile(useCurrentJar: true))
-            ?? Profile(userId: "", nickname: "网易云用户", avatarURL: nil, vipLabel: nil)
+        let profile: Profile
+        do {
+            profile = try await fetchProfile(useCurrentJar: true)
+        } catch {
+            AppLog.warn("登录-网易", "画像获取失败（凭证已落盘，用占位昵称）：\(AppLog.scrub(error.localizedDescription))")
+            profile = Profile(userId: "", nickname: "网易云用户", avatarURL: nil, vipLabel: nil)
+        }
         credential.userId = profile.userId
         credential.nickname = profile.nickname
         credential.avatarURL = profile.avatarURL?.absoluteString ?? ""
         credential.vipLabel = profile.vipLabel
         credential.cookies = cookieJar
-        ColderKeychain.save(credential, for: .netease)
+        if !ColderKeychain.save(credential, for: .netease) {
+            AppLog.warn("登录-网易", "画像回写落盘失败 Keychain OSStatus=\(ColderKeychain.lastSaveStatus)（首次凭证已落盘，不判登录失败）")
+        }
+        AppLog.info("登录-网易", "登录完成 昵称=\(profile.nickname) vip=\(profile.vipLabel ?? "无/未知")")
         let account = AuthStore.Account(
             platform: .netease,
             nickname: profile.nickname,
@@ -165,6 +190,7 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
             }
         }
         cookieJar = [:]
+        AppLog.info("登录-网易", "退出登录（服务端撤销尽力而为，本地清凭证）")
         ColderKeychain.delete(for: .netease)
         auth.logout(.netease)
     }
@@ -203,6 +229,7 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         if profile.isEmpty { profile = jsonDict(data["profile"]) }
         let nickname = jsonStr(profile, "nickname")
         guard !nickname.isEmpty else {
+            AppLog.warn("登录-网易", "画像回包缺昵称 code=\(jsonInt(obj, "code"))（登录可能已失效）")
             throw AuthError.invalidResponse("网易画像返回缺昵称（登录可能已失效）")
         }
         let userId = jsonStr(profile, "userId")
@@ -219,6 +246,7 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
             if vipType > 0 { return "VIP" }
             return nil
         }()
+        AppLog.info("登录-网易", "画像成功 昵称=\(nickname) vipType=\(vipType) vip=\(vipLabel ?? "无") 有头像=\(!avatar.isEmpty)")
         return Profile(
             userId: userId,
             nickname: nickname,
@@ -241,7 +269,9 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
         saved.cookies = cookieJar
         saved.lastTokenRefreshDay = today
         // 写失败不算刷新成功（下次启动还会再试）
-        return ColderKeychain.save(saved, for: .netease)
+        let savedOK = ColderKeychain.save(saved, for: .netease)
+        AppLog.info("登录-网易", "token 每日续期完成 落盘=\(savedOK)")
+        return savedOK
     }
 
     /// 续期循环：启动即查一次，之后每 30 分钟查一次（同 QQ 节奏）；

@@ -172,8 +172,15 @@ struct LoginSheet: View {
     }
 
     private func startFlow() {
-        guard platform != .lx else { return }
-        guard flow == nil else { return }
+        AppLog.info("登录", "打开登录页 平台=\(platform.displayName)")
+        guard platform != .lx else {
+            AppLog.info("登录", "落雪自定义源无需登录，不取码")
+            return
+        }
+        guard flow == nil else {
+            AppLog.debug("登录", "登录页 flow 已存在（平台=\(platform.displayName)），不重复取码")
+            return
+        }
         flow = makeFlow()
         refreshQR()
     }
@@ -182,16 +189,22 @@ struct LoginSheet: View {
         stopPolling()
         phase = .loading
         errorMessage = nil
-        guard let flow else { return }
+        guard let flow else {
+            AppLog.warn("登录", "刷新二维码但 flow 为空 平台=\(platform.displayName)")
+            return
+        }
+        AppLog.info("登录", "开始取二维码 平台=\(platform.displayName)")
         pollTask = Task { @MainActor in
             do {
                 try await flow.fetchQR()
                 guard !Task.isCancelled else { return }
+                AppLog.info("登录", "取二维码成功 平台=\(platform.displayName) 内容码=\(flow.qrContent != nil) 图片码=\(flow.qrImageData != nil) 轮询间隔=\(flow.pollInterval)s")
                 phase = .waiting
                 await pollLoop(flow: flow)
             } catch {
                 guard !Task.isCancelled else { return }
                 if error is CancellationError { return }
+                AppLog.error("登录", "取二维码失败 平台=\(platform.displayName)：\(AppLog.scrub(error.localizedDescription))")
                 phase = .failed(error.localizedDescription)
             }
         }
@@ -202,8 +215,11 @@ struct LoginSheet: View {
         // 不能抛错一律继续轮、永不判死（二维码早过期了还在转圈）。
         let startedAt = Date()
         var consecutiveFailures = 0
+        var lastLoggedState = ""
+        AppLog.debug("登录", "开始轮询扫码状态 平台=\(platform.displayName) 间隔=\(flow.pollInterval)s")
         while !Task.isCancelled {
             if Date().timeIntervalSince(startedAt) > 180 {
+                AppLog.error("登录", "扫码轮询超时（>180s）平台=\(platform.displayName)，停轮")
                 phase = .failed("扫码超时，请重新获取二维码")
                 return
             }
@@ -216,6 +232,19 @@ struct LoginSheet: View {
             do {
                 let state = try await flow.pollOnce()
                 consecutiveFailures = 0
+                // 只在状态变化时记，避免每轮刷屏
+                let stateName: String
+                switch state {
+                case .waiting: stateName = "waiting"
+                case .scanned(let nickname): stateName = "scanned(带昵称=\(!(nickname ?? "").isEmpty))"
+                case .expired: stateName = "expired"
+                case .confirmed: stateName = "confirmed"
+                case .failed(let message): stateName = "failed:\(message)"
+                }
+                if stateName != lastLoggedState {
+                    lastLoggedState = stateName
+                    AppLog.info("登录", "扫码状态变化 平台=\(platform.displayName) 状态=\(AppLog.scrub(stateName))")
+                }
                 switch state {
                 case .waiting:
                     phase = .waiting
@@ -236,7 +265,9 @@ struct LoginSheet: View {
                 if error is CancellationError { return }
                 // 单轮网络抖动不判死：继续下一轮；连续 8 次失败判死停轮
                 consecutiveFailures += 1
+                AppLog.warn("登录", "扫码轮询单轮失败 平台=\(platform.displayName) 连续失败=\(consecutiveFailures)/8：\(AppLog.scrub(error.localizedDescription))")
                 if consecutiveFailures >= 8 {
+                    AppLog.error("登录", "扫码轮询连续失败 8 次判死 平台=\(platform.displayName)，停轮")
                     phase = .failed("轮询多次失败：\(error.localizedDescription)，请重新获取二维码")
                     return
                 }
@@ -251,10 +282,13 @@ struct LoginSheet: View {
 
     private func finish(flow: any QRLoginFlow) async {
         phase = .saving
+        AppLog.info("登录", "扫码已确认，开始换凭证/保存 平台=\(platform.displayName)")
         do {
-            _ = try await flow.finishLogin(auth: state.auth)
+            let account = try await flow.finishLogin(auth: state.auth)
+            AppLog.info("登录", "登录保存成功 平台=\(platform.displayName) 昵称=\(account.nickname) vip=\(account.vipLabel ?? "无/未知")")
             dismiss()
         } catch {
+            AppLog.error("登录", "换凭证/保存失败 平台=\(platform.displayName)：\(AppLog.scrub(error.localizedDescription))")
             phase = .failed(error.localizedDescription)
         }
     }
