@@ -11,8 +11,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    MARKETING_VERSION: "1.0.1"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "1.0.2"
+    CURRENT_PROJECT_VERSION: "3"
 
 targets:
   Colder:
@@ -22,9 +22,10 @@ targets:
       - path: Sources/Colder
         excludes:
           - Resources
-      # 舞台 HTML 按目录打进包（stages/ + stages/assets/ 结构保留，
+      # 舞台 HTML 按目录打进包根目录 stages/（照 limi 的资源放法，
+      # .app 里不留顶层 Resources/ 目录；stages/assets/ 结构保留，
       # 504 依赖相对路径 assets/custom-bg.js）
-      - path: Sources/Colder/Resources
+      - path: Sources/Colder/Resources/stages
         type: folder
     settings:
       base:

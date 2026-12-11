@@ -4,11 +4,14 @@ name: Build Unsigned IPA
 # 界面里不写构建日期、版本号以外的构建信息。
 #
 # 打包方式照 limi（animerep-ios，已验证能装）：xcodebuild archive。
-# v1.0.0 曾因 archive 报 "Archive Missing Bundle Identifier" 改走
-# build + zip Payload，产物在用户手机上被 iOS 拒绝安装（“无法安装”）；
-# v1.0.1 把 project.yml 全面对齐 limi 后恢复 archive。archive 若仍失败，
-# 退回 build 路线但产物对齐 archive：strip 符号后再打 Payload，
-# 并在日志里标明走了哪条路（不许静默降级）。
+# v1.0.0/v1.0.1 在用户手机上都被 iOS 拒绝安装（“无法安装”），且
+# archive 一直报 "Archive Missing Bundle Identifier"（构建全过、写
+# .xcarchive 时失败；project.yml 已全面对齐 limi 仍复现）。v1.0.2：
+# ① 舞台从 .app/Resources/stages/ 移到 .app/stages/（照 limi 资源放法，
+#    .app 里不留顶层 Resources/ 目录）；② 一次 CI 里依次试三种 archive
+#    变体（project 未签名 / workspace 未签名 / project ad-hoc 签名），
+#    哪种成了用哪种，全失败才退 build + strip；日志标明走了哪条路，
+#    不许静默降级。
 on:
   push:
     branches: [main]
@@ -32,27 +35,71 @@ jobs:
           cd ios
           xcodegen generate
 
-      - name: Archive the iOS app (unsigned)
-        id: archive
+      # archive 根因诊断：dump 生成的 scheme 与 pbxproj 关键段，
+      # 和 limi 的逐项对照用。
+      - name: Dump generated project diagnostics
+        run: |
+          echo "--- scheme files ---"
+          find ios/Colder.xcodeproj -name "*.xcscheme" -print -exec cat {} \;
+          echo "--- pbxproj key settings ---"
+          grep -n "PRODUCT_BUNDLE_IDENTIFIER\|PRODUCT_NAME\|INFOPLIST_FILE\|SKIP_INSTALL\|ASSETCATALOG\|TARGETED_DEVICE_FAMILY\|GENERATE_INFOPLIST\|lastKnownFileType = folder" ios/Colder.xcodeproj/project.pbxproj || true
+          echo "--- resolved build settings (Release) ---"
+          xcodebuild -showBuildSettings -project ios/Colder.xcodeproj -scheme Colder -configuration Release -destination 'generic/platform=iOS' 2>/dev/null | grep -E "SKIP_INSTALL|INSTALL_PATH|DEPLOYMENT_LOCATION|PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST_FILE|GENERATE_INFOPLIST_FILE|CODE_SIGNING_ALLOWED|AD_HOC_CODE_SIGNING_ALLOWED|WRAPPER_NAME|EXECUTABLE_NAME" || true
+
+      - name: Archive attempt A (project, unsigned)
+        id: archive_a
         continue-on-error: true
         run: |
           mkdir -p .build
           xcodebuild archive \
-            -workspace ios/Colder.xcworkspace \
+            -project ios/Colder.xcodeproj \
             -scheme Colder \
             -configuration Release \
             -destination 'generic/platform=iOS' \
-            -archivePath .build/Colder.xcarchive \
+            -archivePath .build/ColderA.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS=""
 
-      # archive 失败时的兜底：build + strip，产物尽量对齐 archive 产物。
-      - name: Fallback build + strip (only if archive failed)
-        if: steps.archive.outcome == 'failure'
+      - name: Archive attempt B (workspace, unsigned)
+        id: archive_b
+        if: steps.archive_a.outcome == 'failure'
+        continue-on-error: true
         run: |
-          echo "::warning::archive failed, falling back to build + strip"
+          xcodebuild archive \
+            -workspace ios/Colder.xcworkspace \
+            -scheme Colder \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath .build/ColderB.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS=""
+
+      - name: Archive attempt C (project, ad-hoc signing)
+        id: archive_c
+        if: steps.archive_a.outcome == 'failure' && steps.archive_b.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          xcodebuild archive \
+            -project ios/Colder.xcodeproj \
+            -scheme Colder \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath .build/ColderC.xcarchive \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGN_ENTITLEMENTS=""
+
+      # 三种 archive 全失败时的兜底：build + strip，产物尽量对齐 archive。
+      - name: Fallback build + strip (only if all archives failed)
+        id: fallback
+        if: steps.archive_a.outcome == 'failure' && steps.archive_b.outcome == 'failure' && steps.archive_c.outcome == 'failure'
+        run: |
+          echo "::warning::all archive attempts failed, falling back to build + strip"
           xcodebuild build \
             -project ios/Colder.xcodeproj \
             -scheme Colder \
@@ -72,9 +119,15 @@ jobs:
 
       - name: Verify the app bundle
         run: |
-          if [ "${{ steps.archive.outcome }}" = "success" ]; then
-            echo "packaging path: archive"
-            APP_PATH="$(find .build/Colder.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
+          if [ "${{ steps.archive_a.outcome }}" = "success" ]; then
+            echo "packaging path: archive A (project, unsigned)"
+            APP_PATH="$(find .build/ColderA.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
+          elif [ "${{ steps.archive_b.outcome }}" = "success" ]; then
+            echo "packaging path: archive B (workspace, unsigned)"
+            APP_PATH="$(find .build/ColderB.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
+          elif [ "${{ steps.archive_c.outcome }}" = "success" ]; then
+            echo "packaging path: archive C (project, ad-hoc signing)"
+            APP_PATH="$(find .build/ColderC.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
           else
             echo "packaging path: fallback build + strip"
             APP_PATH=".build/fallback/Colder.app"
@@ -91,11 +144,12 @@ jobs:
           lipo -archs "$APP_PATH/Colder"
           echo "--- encryption export declaration must be false ---"
           test "$(/usr/libexec/PlistBuddy -c "Print ITSAppUsesNonExemptEncryption" "$APP_PATH/Info.plist")" = "false" || { echo "::error::ITSAppUsesNonExemptEncryption is not false"; exit 1; }
-          echo "--- stage resources present (10) ---"
-          ls "$APP_PATH/Resources/stages" | grep -c '\.html$'
-          test "$(ls "$APP_PATH/Resources/stages" | grep -c '\.html$')" = "10" || { echo "::error::stage html count is not 10"; exit 1; }
-          test -f "$APP_PATH/Resources/stages/assets/custom-bg.js" || { echo "::error::stage assets missing"; exit 1; }
-          test -f "$APP_PATH/Resources/stages/504-imessage-lyric.html" || { echo "::error::504 stage missing"; exit 1; }
+          echo "--- stage resources at bundle root stages/ (10), no top-level Resources/ ---"
+          test ! -d "$APP_PATH/Resources" || { echo "::error::top-level Resources/ still present"; exit 1; }
+          ls "$APP_PATH/stages" | grep -c '\.html$'
+          test "$(ls "$APP_PATH/stages" | grep -c '\.html$')" = "10" || { echo "::error::stage html count is not 10"; exit 1; }
+          test -f "$APP_PATH/stages/assets/custom-bg.js" || { echo "::error::stage assets missing"; exit 1; }
+          test -f "$APP_PATH/stages/504-imessage-lyric.html" || { echo "::error::504 stage missing"; exit 1; }
           echo "--- platform + login markers present ---"
           for m in netease qq kugou qishui bodian lx musickey Passport; do
             if ! strings "$APP_PATH/Colder" 2>/dev/null | grep -qi "$m"; then echo "::warning::marker missing: $m"; fi
@@ -109,10 +163,12 @@ jobs:
             echo "::error::No .app found to package" >&2
             exit 1
           fi
+          rm -rf Payload/*
           cp -R "$APP_PATH" Payload/
           rm -f dist/colder.ipa
           zip -qr dist/colder.ipa Payload
           ls -l dist/colder.ipa
+          unzip -l dist/colder.ipa
 
       - name: Upload the IPA artifact
         uses: actions/upload-artifact@v4

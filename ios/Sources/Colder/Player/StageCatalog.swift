@@ -6,12 +6,12 @@ struct StageForm: Identifiable, Hashable {
     let formId: String
     let name: String
     let desc: String
-    /// 形态 HTML 文件名（`Resources/stages/` 下）；classic 为 nil（无文件 = 关闭舞台）。
+    /// 形态 HTML 文件名（`stages/` 下）；classic 为 nil（无文件 = 关闭舞台）。
     let fileName: String?
     var isClassic: Bool { formId == "classic" }
 }
 
-/// 舞台形态目录：从 Lizi 移植的子集（只含已复制进 colder `Resources/stages/` 的 10 个文件，
+/// 舞台形态目录：从 Lizi 移植的子集（只含已复制进 colder `stages/` 的 10 个文件，
 /// 含 504「已发送」）。classic 在首位 = 关闭舞台（播放器页只显示深色底 + 封面/歌词）。
 enum StageCatalog {
     /// 上次用的形态（`colder.stage.formId`，与 Lizi 的键分开）。

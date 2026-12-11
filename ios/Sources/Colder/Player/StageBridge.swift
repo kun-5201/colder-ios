@@ -15,7 +15,7 @@ import WebKit
 ///   形态文档本身就是顶层 frame，注入的 user script（文档开始时运行）只把
 ///   形态真正外发的四种类型（`ready` / `activity` / `key` / `error`）
 ///   经 `webkit.messageHandlers.colderStage` 转给原生，宿主合成事件不回环。
-/// - 加载：`loadFileURL` + 读权限给到 `Resources/` 根目录。
+/// - 加载：`loadFileURL` + 读权限给到 bundle 根目录。
 ///
 /// 播放状态一律读 `PlayerEngine`（不另建状态机）：切歌 / 行变 / 播放切换
 /// 订阅 engine 的发布值；锁屏走 PlayerEngine 的 MPNowPlayingInfoCenter，
@@ -143,7 +143,7 @@ final class StageBridge: NSObject, ObservableObject {
         return Bundle.main.url(forResource: fileName, withExtension: nil)
     }
 
-    /// `loadFileURL` 的读权限根目录（`Resources/`，含 `stages/` 与 `stages/assets/`）。
+    /// `loadFileURL` 的读权限根目录（bundle 根目录，含 `stages/` 与 `stages/assets/`）。
     static func readAccessURL() -> URL? {
         guard let stagesURL = fileURL(for: StageForm(formId: "001", name: "", desc: "", fileName: "001-particle-lyrics.html")) else { return nil }
         return stagesURL.deletingLastPathComponent().deletingLastPathComponent()
