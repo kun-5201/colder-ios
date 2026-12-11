@@ -60,6 +60,9 @@ struct MiniPlayerBar: View {
             // （深色模式自动变黑底），圆角仍 14，布局/尺寸/按钮不动。
             .background(Color(.systemBackground),
                         in: RoundedRectangle(cornerRadius: 14))
+            // 液态玻璃（iOS 26+）：实底在下防透字，玻璃在上做质感；
+            // 低版本 colderGlass 回退材质/实底。封面不加玻璃。
+            .colderGlass(cornerRadius: 14)
             .overlay(RoundedRectangle(cornerRadius: 14)
                 .stroke(Color(.separator), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.12), radius: 8, x: 0, y: 2)

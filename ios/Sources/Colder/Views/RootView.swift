@@ -56,6 +56,7 @@ struct RootView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(Color(.systemBackground))
+                .colderGlass(cornerRadius: 18)
             } else {
                 HStack(spacing: 0) {
                     tabButton(0, "首页", "house.fill")
@@ -66,7 +67,9 @@ struct RootView: View {
                 }
                 .padding(.top, 6)
                 .padding(.bottom, 2)
+                // 液态玻璃控件层：实底垫在下面防透字，玻璃只做质感
                 .background(Color(.systemBackground))
+                .colderGlass(cornerRadius: 18)
             }
         }
         .background(Color(.systemBackground))
@@ -100,6 +103,13 @@ struct RootView: View {
                 }
             }
             .foregroundStyle(tab == index ? Color.accentColor : Color.secondary)
+            .padding(.vertical, 4)
+            .background {
+                if tab == index {
+                    Capsule().fill(Color.accentColor.opacity(0.14))
+                        .colderGlass(cornerRadius: 16)
+                }
+            }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }

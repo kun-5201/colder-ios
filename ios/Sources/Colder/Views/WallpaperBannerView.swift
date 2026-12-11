@@ -85,14 +85,16 @@ actor WallpaperService {
                 html = raw.replacingOccurrences(of: "\\/", with: "/")
                     .replacingOccurrences(of: "\\\"", with: "\"")
             }
+            var seenSlugs = Set<String>()
             for card in html.components(separatedBy: "class=\"card\"") {
                 guard card.contains("data-preview"),
                       let w = Self.intAttr(card, "data-w"), let h = Self.intAttr(card, "data-h"),
                       max(w, h) >= 2560,
                       let slug = Self.firstMatch(card, #"/wallpaper/([a-z0-9-]+)"#)
                 else { continue }
+                guard seenSlugs.insert(slug).inserted else { continue }
                 slugs.append((slug, w, h, Self.firstMatch(card, #"src="(/media/w/[^"]+\.webp)""#)))
-                if slugs.count >= 8 { break }
+                if slugs.count >= 24 { break }
             }
         } else {
             guard let html = await Self.fetchText("https://www.looksets.com/phone-wallpapers")
@@ -101,28 +103,37 @@ actor WallpaperService {
             for slug in Self.allMatches(html, #"/wallpaper/([a-z0-9-]*live[a-z0-9-]*)"#)
             where seen.insert(slug).inserted {
                 slugs.append((slug, 2160, 3840, nil))
-                if slugs.count >= 8 { break }
+                if slugs.count >= 24 { break }
             }
             if slugs.isEmpty {
                 // 竖屏 live 池空：宽屏 aspectFill 裁切铺满。
                 return await looksetsVideos(landscape: true)
             }
         }
-        var videos: [WallpaperVideo] = []
+        // 详情页 6 并发拉直链，池扩到 24 条在线+种子合并去重，
+        // 平台页/切歌轮换不重复同一条。
         let platforms = Platform.allCases
-        for (i, item) in slugs.enumerated() {
-            guard let detail = await Self.fetchText("https://www.looksets.com/wallpaper/\(item.slug)"),
-                  let path = Self.firstMatch(detail, #"(/media/dh/files/[^"]+\.mp4)"#),
-                  let url = URL(string: "https://www.looksets.com" + path)
-            else { continue }
-            let native = detail.contains("native \(item.w)")
-            AppLog.info("壁纸", "\(item.slug) \(item.w)x\(item.h) \(native ? "native" : "档位见页面")")
-            videos.append(WallpaperVideo(
-                url: url, posterURL: item.poster.flatMap { URL(string: "https://www.looksets.com" + $0) }, title: item.slug,
-                platform: platforms[i % platforms.count],
-                width: item.w, height: item.h,
-                rlevel: max(item.w, item.h) >= 7680 ? 8 : (max(item.w, item.h) >= 3840 ? 4 : 3)))
+        let fetched = await withTaskGroup(of: (Int, WallpaperVideo?).self) { group in
+            for (i, item) in slugs.enumerated() {
+                group.addTask {
+                    guard let detail = await Self.fetchText("https://www.looksets.com/wallpaper/\(item.slug)"),
+                          let path = Self.firstMatch(detail, #"(/media/dh/files/[^"]+\.mp4)"#),
+                          let url = URL(string: "https://www.looksets.com" + path)
+                    else { return (i, nil) }
+                    return (i, WallpaperVideo(
+                        url: url, posterURL: item.poster.flatMap { URL(string: "https://www.looksets.com" + $0) }, title: item.slug,
+                        platform: platforms[i % platforms.count],
+                        width: item.w, height: item.h,
+                        rlevel: max(item.w, item.h) >= 7680 ? 8 : (max(item.w, item.h) >= 3840 ? 4 : 3)))
+                }
+            }
+            var out: [(Int, WallpaperVideo?)] = []
+            for await r in group { out.append(r) }
+            return out.sorted { $0.0 < $1.0 }.compactMap { $0.1 }
         }
+        var seenURLs = Set<URL>()
+        let videos = fetched.filter { seenURLs.insert($0.url).inserted }
+        AppLog.info("壁纸", "在线池拉取 slug\(slugs.count)条 直链命中\(videos.count)条（去重后）")
         return videos
     }
 
@@ -349,7 +360,7 @@ struct WallpaperBannerView: View {
         }
         .onChange(of: pageIndex) { newIndex in
             state.selectPlatform(platforms[newIndex])
-            AppLog.info("壁纸", "滑切换平台到 \(platforms[newIndex].displayName)（第 \(newIndex + 1) 页）")
+            AppLog.info("壁纸", "滑切换平台到 \(platforms[newIndex].displayName)（第 \(newIndex + 1) 页）池\(state.wallpapers.count)条 选中序号\(state.wallpapers.isEmpty ? -1 : (newIndex + state.wallpaperIndex) % state.wallpapers.count)")
         }
         .onChange(of: state.currentPlatform) { newPlatform in
             let idx = platforms.firstIndex(of: newPlatform) ?? 0
