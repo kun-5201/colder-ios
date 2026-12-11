@@ -6,8 +6,11 @@ import WebKit
 // 原生 Passport 流本地复现不了（a_bogus 是 bdms 闭源签名；2026-12-12
 // 实测 api.qishui.com/passport/web/get_qrcode/ aid 386088 不带签名回
 // error_code=3「缺少参数」，douyin.com 同路径回 4031「当前版本过低」），
-// 所以应用内 WKWebView 打开官方 www.qishui.com，页面内 JS 自己完成
-// Passport 取码/轮询/a_bogus 签名/2046 二次验证。App 只做三件事：
+// 所以应用内 WKWebView 直达抖音官方扫码登录页 sso.douyin.com
+// （2026-12-12 真机：www.qishui.com 打开是宣传页，无登录按钮无二维码，
+// 绝不能再开它；sso.douyin.com 本地实测标题「登录抖音短视频」、
+// 页面含二维码，桌面 UA）。页面内 JS 自己完成 Passport 取码/轮询/
+// a_bogus 签名/2046 二次验证。App 只做三件事：
 // 1. 每 3 秒从 WKHTTPCookieStore（含 HttpOnly）收集 qishui/douyin 域 cookie；
 // 2. 出现 sessionid 且 cookie 串变化时，调 QishuiAuth.finishWebLogin
 //    先 /luna/pc/me 验资料、通过才存钥匙串（未登录的匿名 sessionid 会被
@@ -45,7 +48,7 @@ struct QishuiWebLoginView: View {
     var onSuccess: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var statusText = "正在打开汽水官方页面…"
+    @State private var statusText = "正在打开抖音扫码登录页…"
     @State private var errorText: String?
     @State private var checking = false
     @State private var finished = false
@@ -57,7 +60,7 @@ struct QishuiWebLoginView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
-                Text("点页面里的「登录」，截图二维码，到汽水音乐或抖音的扫一扫里选相册识别，确认后这里会自动完成登录。")
+                Text("页面里就是登录二维码：截图后到抖音或汽水音乐的扫一扫里选相册识别，确认后这里会自动完成登录。")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -65,7 +68,7 @@ struct QishuiWebLoginView: View {
                 QishuiWebView(reloadToken: reloadToken) { host in
                     AppLog.info("登录-汽水", "网页登录页面加载完成 host=\(host)")
                     if !finished && !checking {
-                        statusText = "等待扫码确认…（确认后自动完成）"
+                        statusText = "请扫页面里的二维码确认（确认后自动完成）"
                     }
                 }
                 .cornerRadius(12)
@@ -91,7 +94,7 @@ struct QishuiWebLoginView: View {
                 }
             }
             .padding(.vertical, 12)
-            .navigationTitle("汽水网页登录")
+            .navigationTitle("汽水登录（抖音扫码）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -111,7 +114,7 @@ struct QishuiWebLoginView: View {
     // MARK: cookie 轮询与校验
 
     private func pollCookies() async {
-        AppLog.info("登录-汽水", "打开网页登录（官方 www.qishui.com）")
+        AppLog.info("登录-汽水", "打开网页登录（直达 sso.douyin.com 扫码登录页）")
         while !Task.isCancelled && !finished {
             await checkCookiesOnce()
             try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -192,7 +195,7 @@ private struct QishuiWebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         context.coordinator.lastReloadToken = reloadToken
-        if let url = URL(string: "https://www.qishui.com/") {
+        if let url = URL(string: "https://sso.douyin.com/") {
             webView.load(URLRequest(url: url))
         }
         return webView
@@ -202,7 +205,7 @@ private struct QishuiWebView: UIViewRepresentable {
         context.coordinator.onPageLoaded = onPageLoaded
         if context.coordinator.lastReloadToken != reloadToken {
             context.coordinator.lastReloadToken = reloadToken
-            if let url = URL(string: "https://www.qishui.com/") {
+            if let url = URL(string: "https://sso.douyin.com/") {
                 webView.load(URLRequest(url: url))
             }
         }

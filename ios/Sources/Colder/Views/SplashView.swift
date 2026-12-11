@@ -20,6 +20,10 @@ struct SplashView: View {
 
     private static let cacheKey = "colder.splash.videoURL"
     private static let posterKey = "colder.splash.posterURL"
+    /// 缓存视频池（多条 URL JSON）+ 上次选用：每次启动换一条不同的
+    /// （用户 2026-12-12 定），网络慢先用池里另一条，不卡启动。
+    private static let poolKey = "colder.splash.videoPool"
+    private static let lastKey = "colder.splash.lastVideoURL"
 
     var body: some View {
         GeometryReader { geo in
@@ -77,15 +81,26 @@ struct SplashView: View {
                 await run(isLandscape: isLandscape)
             }
         }
+        // GeometryReader 默认避开安全区，geo 高度少一截，视频层底部
+        // 露出渐变紫块（2026-12-12 真机截图）；整页忽略安全区，
+        // 视频/poster/渐变都按全屏尺寸铺满。
+        .ignoresSafeArea()
         .opacity(opacity)
         .statusBar(hidden: true)
     }
 
     private func run(isLandscape: Bool) async {
-        // 先用上次缓存的视频立即出画面。
-        if let cached = cachedVideo() {
+        // 每次启动从缓存池里换一条与上次不同的立即出画面；
+        // 池为空才退单条缓存。后台拉新池只更新缓存，不中途换画面。
+        if let picked = pickFromPool() {
+            video = picked
+            videoReady = true
+            UserDefaults.standard.set(picked.url.absoluteString, forKey: Self.lastKey)
+            AppLog.info("开幕", "开幕换视频（缓存池轮换）\(AppLog.safeURL(picked.url))")
+        } else if let cached = cachedVideo() {
             video = cached
             videoReady = true
+            UserDefaults.standard.set(cached.url.absoluteString, forKey: Self.lastKey)
             AppLog.info("开幕", "开幕用缓存视频 \(AppLog.safeURL(cached.url))")
         }
         // 后台拉最新列表（按比例+清晰度选，见 WallpaperService），
@@ -103,13 +118,20 @@ struct SplashView: View {
             return first
         }
         if !videos.isEmpty {
-            let picked = WallpaperService.pickSplashVideo(from: videos, landscape: isLandscape)
+            // 新池整池缓存供下次启动轮换；本次没画面时从池里挑一条
+            // 与上次不同的（比例优先），有画面不中途换。
+            savePool(videos)
+            let last = UserDefaults.standard.string(forKey: Self.lastKey)
+            let fresh = videos.filter { $0.url.absoluteString != last }
+            let picked = WallpaperService.pickSplashVideo(
+                from: fresh.isEmpty ? videos : fresh, landscape: isLandscape)
             if let picked {
                 saveCache(picked)
                 if !videoReady {
                     video = picked
                     videoReady = true
-                    AppLog.info("开幕", "开幕视频选用 \(AppLog.safeURL(picked.url)) 分辨率=\(picked.width)x\(picked.height)")
+                    UserDefaults.standard.set(picked.url.absoluteString, forKey: Self.lastKey)
+                    AppLog.info("开幕", "开幕视频选用 \(AppLog.safeURL(picked.url)) 原图=\(picked.width)x\(picked.height)（匿名播放文件以日志实际分辨率为准）")
                 }
             }
         } else if !videoReady {
@@ -138,6 +160,30 @@ struct SplashView: View {
             .flatMap { URL(string: $0) }
         return WallpaperVideo(url: url, posterURL: poster, title: "哲风壁纸",
                               platform: .netease)
+    }
+
+    /// 从缓存池随机挑一条与上次不同的；池里只剩上次那条时回 nil
+    /// 走单条缓存/新拉池。
+    private func pickFromPool() -> WallpaperVideo? {
+        guard let raw = UserDefaults.standard.string(forKey: Self.poolKey),
+              let data = raw.data(using: .utf8),
+              let urls = try? JSONDecoder().decode([String].self, from: data),
+              urls.count > 1 else { return nil }
+        let last = UserDefaults.standard.string(forKey: Self.lastKey)
+        let candidates = urls.filter { $0 != last }
+        guard let pick = candidates.randomElement(),
+              let url = URL(string: pick) else { return nil }
+        return WallpaperVideo(url: url, posterURL: nil, title: "哲风壁纸",
+                              platform: .netease)
+    }
+
+    private func savePool(_ videos: [WallpaperVideo]) {
+        let urls = videos.map { $0.url.absoluteString }
+        if let data = try? JSONEncoder().encode(urls),
+           let raw = String(data: data, encoding: .utf8) {
+            UserDefaults.standard.set(raw, forKey: Self.poolKey)
+            AppLog.info("开幕", "开幕视频池已缓存 \(urls.count) 条，下次启动轮换")
+        }
     }
 
     private func saveCache(_ video: WallpaperVideo) {

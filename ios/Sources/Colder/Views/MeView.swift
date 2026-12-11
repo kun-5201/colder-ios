@@ -53,25 +53,13 @@ struct MeView: View {
                 }
 
                 Section {
-                    // 网盘：只有网易/酷狗有可用接口；QQ/汽水/波点如实标注没有，
-                    // 不给假入口。登录状态看账号区，点进去未登录会提示先登录。
-                    ForEach(loginPlatforms) { platform in
-                        if CloudDiskResolver.supports(platform) {
-                            NavigationLink {
-                                CloudDiskView(platform: platform)
-                            } label: {
-                                cloudRow(platform)
-                            }
-                        } else {
-                            HStack(spacing: 12) {
-                                Image(systemName: "icloud.slash")
-                                    .foregroundStyle(.secondary)
-                                Text("\(platform.displayName)网盘")
-                                Spacer()
-                                Text("没有可用网盘接口")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
+                    // 网盘只保留有接口的网易/酷狗（用户 2026-12-12 定：
+                    // 没有网盘接口的就删除）；QQ/汽水/波点不显示入口/占位。
+                    ForEach(loginPlatforms.filter { CloudDiskResolver.supports($0) }) { platform in
+                        NavigationLink {
+                            CloudDiskView(platform: platform)
+                        } label: {
+                            cloudRow(platform)
                         }
                     }
                 } header: {

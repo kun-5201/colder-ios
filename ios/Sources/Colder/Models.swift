@@ -70,6 +70,8 @@ struct Playlist: Identifiable, Hashable {
     var platform: Platform
     var name: String
     var coverURL: URL?
+    /// 主封面加载失败时的备用封面（如酷狗 pic 字段）；无则 nil。
+    var coverFallbackURL: URL? = nil
     var trackCount: Int
     var creator: String
     /// 汽水歌单详情要 owner_id，其余平台不用。

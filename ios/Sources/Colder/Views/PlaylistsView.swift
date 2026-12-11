@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 歌单页：顶部标题“歌单”+ 平台 chips（5 平台，不含落雪自定义源）；
 /// 两个区：“我的歌单”（登录后显示 state.myPlaylists，未登录提示去“我”
@@ -277,11 +278,14 @@ private struct PlaylistRowView: View {
     }
 }
 
-/// 歌单封面（CoverImageView 只吃 Track，歌单封面自己用 AsyncImage；
-/// 加载前/失败显示渐变底 + 歌单图标）。
+/// 歌单封面：自带加载器（内存缓存 + 失败重试 3 次 + 备用封面），
+/// 不用 AsyncImage——它失败不重试、列表滑动取消后常驻占位，
+/// 真机推荐歌单大片蓝占位就是这么来的（封面 URL 本地实测全 200）。
+/// 加载前/全失败显示渐变底 + 歌单图标。
 private struct PlaylistCoverView: View {
     let playlist: Playlist
     var cornerRadius: CGFloat = 10
+    @State private var image: UIImage?
 
     var body: some View {
         ZStack {
@@ -291,24 +295,55 @@ private struct PlaylistCoverView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            if let url = playlist.coverURL {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    case .failure, .empty:
-                        Image(systemName: "music.note.list")
-                            .foregroundStyle(.white.opacity(0.85))
-                    @unknown default:
-                        EmptyView()
-                    }
-                }
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Image(systemName: "music.note.list")
                     .foregroundStyle(.white.opacity(0.85))
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+        .task(id: playlist.id) { await load() }
+    }
+
+    private func load() async {
+        for url in [playlist.coverURL, playlist.coverFallbackURL].compactMap({ $0 }) {
+            if let img = await PlaylistCoverLoader.shared.image(for: url) {
+                image = img
+                return
+            }
+        }
+    }
+}
+
+/// 歌单封面加载器：NSCache 内存缓存；单 URL 最多试 3 次（间隔递增），
+/// 校验回包是图片数据才算成功。只记失败域名，不记完整 URL 参数。
+private actor PlaylistCoverLoader {
+    static let shared = PlaylistCoverLoader()
+    private let cache = NSCache<NSURL, UIImage>()
+
+    func image(for url: URL) async -> UIImage? {
+        if let hit = cache.object(forKey: url as NSURL) { return hit }
+        for attempt in 0..<3 {
+            if attempt > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000)
+            }
+            do {
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 15
+                let (data, response) = try await URLSession.shared.data(for: req)
+                let http = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if http == 200, let img = UIImage(data: data) {
+                    cache.setObject(img, forKey: url as NSURL)
+                    return img
+                }
+                AppLog.warn("封面", "歌单封面加载失败 host=\(url.host ?? "?") http=\(http) 第\(attempt + 1)次")
+            } catch {
+                if error is CancellationError { return nil }
+                AppLog.warn("封面", "歌单封面请求失败 host=\(url.host ?? "?") 第\(attempt + 1)次：\(error.localizedDescription)")
+            }
+        }
+        return nil
     }
 }
 

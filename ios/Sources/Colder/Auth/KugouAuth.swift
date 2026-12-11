@@ -428,7 +428,11 @@ enum KugouDevice {
         if out.guid.isEmpty {
             out.guid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         }
-        out.mid = hexToDecimal(MD5.hex(out.guid))
+        // mid 口径照 Coda/KuGouMusicApi calculateMid：MD5(guid) 前 15 位
+        // hex 转十进制（约 18 位）。旧写法完整 MD5 转十进制有 39 位，
+        // 超出上游 mid 长度预期，登录态接口（如 /v7/get_all_list）会
+        // 把已登录请求拒成 20017 误报失效（2026-12-12 真机实测）。
+        out.mid = hexToDecimal(String(MD5.hex(out.guid).prefix(15)))
         if out.mac.isEmpty { out.mac = RandomString.hexBytes(6) }
         if out.dev.isEmpty { out.dev = RandomString.alphanumerics(16) }
         if out.dfid.isEmpty { out.dfid = "-" }

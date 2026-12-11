@@ -852,11 +852,21 @@ final class KugouAPIService: PlatformService {
         // 精选歌单行曲数在 percount（2026-12-12 本地实测 special_list 行），
         // 我的歌单行在 count；都收。
         let trackCount = cdFirstInt(raw, "song_count", "count", "percount", "per_count", "m_count", "total", "music_num")
-        let cover = Self.coverOf(raw)
+        // 歌单行封面只要小图：{size} 档从 640 降到 240（本地实测
+        // 240 档 200、约 108KB，640 档约 547KB；大图在列表里加载慢、
+        // AsyncImage 失败又不重试，真机大片蓝占位就是这么来的）。
+        let cover = Self.coverOf(raw).replacingOccurrences(of: "/640/", with: "/240/")
+        // 备用封面：pic 字段（精选行里是酷狗图标、我的歌单行里可能是
+        // 真封面），主封面加载失败时界面退它，不直接蓝占位。
+        var fallback = cdFirstStr(raw, "pic", "picUrl")
+            .replacingOccurrences(of: "{size}", with: "240")
+        if fallback.hasPrefix("//") { fallback = "https:" + fallback }
+        if fallback.hasPrefix("http://") { fallback = "https://" + fallback.dropFirst("http://".count) }
         return Playlist(
             sid: sid, platform: .kugou,
             name: name.isEmpty ? "未命名歌单" : name,
             coverURL: cover.isEmpty ? nil : URL(string: cover),
+            coverFallbackURL: (fallback.isEmpty || fallback == cover) ? nil : URL(string: fallback),
             trackCount: trackCount,
             creator: creator
         )
@@ -974,25 +984,39 @@ final class KugouAPIService: PlatformService {
             ColderLoadErrors.record(text, platform: .kugou, kind: .myPlaylists)
             throw colderError(text)
         }
-        let body: JVal = .o([
-            ("userid", .s(login.userid)),
-            ("token", .s(login.token)),
-            ("total_ver", .i(979)),
-            ("type", .i(2)),
-            ("page", .i(1)),
-            ("pagesize", .i(50)),
-        ])
-        let res: KGResponse
-        do {
-            res = try await gateway(path: interface, method: "POST",
-                                    params: ["plat": "1", "userid": login.userid,
-                                             "token": login.token],
-                                    body: body, xRouter: "cloudlist.service.kugou.com")
-        } catch {
-            throw playlistNetworkFailure(interface, kind: .myPlaylists, error: error)
+        // 凭证与“我的”页同一份（Keychain 经 CredentialBridge 读出）；
+        // 只记有无和长度，不记值。dfid 为 "-" 时先注册设备再请求
+        // （Coda 歌单操作前 preparePlaylistDevice 同款）。
+        let dev0 = device
+        AppLog.info("酷狗歌单", "我的歌单请求前 token长度=\(login.token.count) userid长度=\(login.userid.count) dfid=\(dev0.dfid == "-" ? "未注册" : "已注册") mid长度=\(dev0.mid.count)")
+        if dev0.dfid == "-" {
+            let ok = await registerDevice()
+            AppLog.info("酷狗歌单", "dfid 未注册，先注册设备 结果=\(ok ? "成功" : "失败")")
+        }
+        var res = try await myPlaylistsRequest(interface)
+        if Self.upstreamStatus(res.json) != 1 {
+            // 上游拒先别误报失效：注册设备（刷新 dfid）后原样重试一次。
+            let code = Self.upstreamErrorCode(res.json)
+            AppLog.warn("酷狗歌单", "我的歌单首试被拒 业务码=\(code)，注册设备后重试一次")
+            _ = await registerDevice()
+            res = try await myPlaylistsRequest(interface)
         }
         guard Self.upstreamStatus(res.json) == 1 else {
-            throw playlistFailure(interface, kind: .myPlaylists, res: res, loginHint: true)
+            // 重试仍拒：调 user_verify 分清真失效还是接口拒绝。
+            // 登录本身有效时不许显示“登录已失效”。
+            let code = Self.upstreamErrorCode(res.json)
+            let valid = await verifyLoginValid()
+            AppLog.error("酷狗歌单", "我的歌单重试仍被拒 业务码=\(code) user_verify=\(valid.map { $0 ? "有效" : "失效" } ?? "未知")")
+            let text: String
+            if valid == false {
+                text = "酷狗登录已失效，请重新登录（接口 \(interface)，http=\(res.httpStatus)，业务码=\(code)）"
+            } else if valid == true {
+                text = "酷狗歌单接口拒绝请求（业务码=\(code)），登录本身有效，请点重试或导出日志（接口 \(interface)）"
+            } else {
+                text = "酷狗我的歌单获取失败（接口 \(interface)，http=\(res.httpStatus)，业务码=\(code)），请点重试"
+            }
+            ColderLoadErrors.record(text, platform: .kugou, kind: .myPlaylists)
+            throw colderError(text, code: code == 0 ? 2 : code)
         }
         let items = Self.firstListArray(res.json, keys: ["info", "list", "lists"])
         var filteredAlbums = 0
@@ -1013,6 +1037,58 @@ final class KugouAPIService: PlatformService {
             throw colderError(text)
         }
         return playlists
+    }
+
+    /// get_all_list 单次请求，构造逐项照 Coda userPlaylists：
+    /// body userid 为 Int、pagesize 200；query 参数带
+    /// total_ver/type/page/pagesize/userid/token（旧写法 plat=1 +
+    /// body userid 字符串与 Coda 不一致，已登录也被拒 20017）。
+    /// 网关默认参数（dfid/mid/uuid/appid 3116/clientver 11440/
+    /// clienttime/token/userid）+ android 签名 + Cookie 整罐同 gateway()。
+    private func myPlaylistsRequest(_ interface: String) async throws -> KGResponse {
+        let body: JVal = .o([
+            ("total_ver", .i(979)),
+            ("type", .i(2)),
+            ("page", .i(1)),
+            ("pagesize", .i(200)),
+            ("userid", .i(Int(login.userid) ?? 0)),
+            ("token", .s(login.token)),
+        ])
+        do {
+            return try await gateway(path: interface, method: "POST",
+                params: ["total_ver": "979", "type": "2", "page": "1",
+                         "pagesize": "200", "userid": login.userid,
+                         "token": login.token],
+                body: body, xRouter: "cloudlist.service.kugou.com")
+        } catch {
+            throw playlistNetworkFailure(interface, kind: .myPlaylists, error: error)
+        }
+    }
+
+    /// 登录有效性校验（Coda loginValidity 同款）：GET 网关
+    /// /v1/user_verify，module_id=51，x-router trackercdngz；
+    /// data.valid 1=有效 0=失效，查不到回 nil=未知（不当失效）。
+    private func verifyLoginValid() async -> Bool? {
+        do {
+            let res = try await gateway(path: "/v1/user_verify", method: "GET",
+                params: ["module_id": "51"],
+                xRouter: "trackercdngz.kugou.com")
+            // 本地实测假 token：status=0、error_code=35005「token invalid」，
+            // 这是明确失效，不是未知。
+            if Self.upstreamErrorCode(res.json) == 35005 { return false }
+            guard Self.upstreamStatus(res.json) == 1,
+                  let data = res.json?["data"] as? [String: Any],
+                  let valid = data["valid"] else { return nil }
+            let flag = (valid as? NSNumber)?.intValue ?? (valid as? String).flatMap(Int.init)
+            switch flag {
+            case 1: return true
+            case 0: return false
+            default: return nil
+            }
+        } catch {
+            AppLog.warn("酷狗歌单", "user_verify 请求失败：\(error.localizedDescription)")
+            return nil
+        }
     }
 
     /// 歌单歌曲：GET 网关 /pubsongs/v2/get_other_list_file_nofilt，

@@ -77,7 +77,7 @@ struct LoginSheet: View {
                         .padding(.horizontal)
                     if platform == .qishui {
                         // 汽水兜底：扫码链任何一步失败都能改走官方网页登录
-                        Button("网页登录（官方页面）") {
+                        Button("网页登录（抖音扫码页）") {
                             AppLog.info("登录", "汽水改走网页登录兜底 当前阶段=\(AppLog.scrub(String(describing: phase)))")
                             stopPolling()
                             showWebLogin = true
