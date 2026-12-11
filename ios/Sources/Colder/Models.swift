@@ -127,5 +127,5 @@ struct WallpaperVideo: Identifiable, Hashable {
     /// K 档（列表 rlevel：4=4K 原图、3=2K 级、2=1080、1=720 级）。
     var rlevel: Int = 0
     /// 条目 id。
-    var wtId: String = 
+    var wtId: String = ""
 }
