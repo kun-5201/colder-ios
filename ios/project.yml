@@ -11,8 +11,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    MARKETING_VERSION: "1.0.5"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "1.0.6"
+    CURRENT_PROJECT_VERSION: "7"
 
 targets:
   Colder:
@@ -31,6 +31,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.colder
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # CarPlay 音频权限（com.apple.developer.carplay-audio）。
+        CODE_SIGN_ENTITLEMENTS: Colder.entitlements
     info:
       # info.path 是 XcodeGen 必填项（缺了整个 spec 解码失败）——它不是
       # 「读磁盘上已有的 plist」，而是 XcodeGen 生成工程时把下面 properties
@@ -55,3 +57,13 @@ targets:
         # .statusBar(hidden: true)，首页/播放器/各 tab 都不显示。
         UIStatusBarHidden: true
         UIViewControllerBasedStatusBarAppearance: false
+        # CarPlay 音频界面（v1.0.6）：声明支持 CarPlay + 模板场景。
+        # 代理类在 CarPlay/CarPlaySceneDelegate.swift，模块名 Colder。
+        UISupportsCarPlay: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneConfigurationName: CarPlay
+                UISceneClassName: CPTemplateApplicationScene
+                UISceneDelegateClassName: Colder.CarPlaySceneDelegate

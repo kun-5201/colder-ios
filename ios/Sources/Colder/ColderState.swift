@@ -6,6 +6,10 @@ import Foundation
 /// 歌播完一张、或手动上一首/下一首切歌，壁纸换一个新视频（player.onTrackChanged 接这里）。
 @MainActor
 final class ColderState: ObservableObject {
+    /// 全局单例：手机界面与 CarPlay 模板共用同一份状态/播放系统，
+    /// 车机点歌与手机播放器互相同步，不另起一套。
+    static let shared = ColderState()
+
     @Published var currentPlatform: Platform = .netease
     @Published var recommendations: [Platform: [Track]] = [:]
     @Published var searchText = ""

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- CarPlay 音频（v1.0.6）：受限权限，Apple 按 App ID 单独授权。
+	     未签名 IPA 在 CI 里 ad-hoc 签名把本文件嵌进包，重签工具
+	     能否保留、系统是否放行，真机连车机实测才知。 -->
+	<key>com.apple.developer.carplay-audio</key>
+	<true/>
+</dict>
+</plist>

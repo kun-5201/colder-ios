@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct ColderApp: App {
-    @StateObject private var state = ColderState()
+    @StateObject private var state = ColderState.shared
 
     init() {
         // 日志最先启动：崩溃捕获 + 上次疑似崩溃标记（v1.0.4）。

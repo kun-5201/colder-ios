@@ -118,6 +118,11 @@ final class NowPlayingCoordinator: ObservableObject {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPNowPlayingInfoPropertyPlaybackRate: store.isPlaying ? 1.0 : 0.0,
+            // CarPlay 正在播放页/锁屏按音频媒体识别（v1.0.6 补齐，
+            // 不用任何权限）：媒体类型音频、非直播、默认速率 1。
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyIsLiveStream: false,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
         if !track.artist.isEmpty { info[MPMediaItemPropertyArtist] = track.artist }
         if !track.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = track.album }

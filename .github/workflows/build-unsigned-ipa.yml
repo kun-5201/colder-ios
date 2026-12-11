@@ -59,8 +59,7 @@ jobs:
             -archivePath .build/ColderA.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGN_ENTITLEMENTS=""
+            CODE_SIGN_IDENTITY=""
 
       - name: Archive attempt B (workspace, unsigned)
         id: archive_b
@@ -75,8 +74,7 @@ jobs:
             -archivePath .build/ColderB.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGN_ENTITLEMENTS=""
+            CODE_SIGN_IDENTITY=""
 
       - name: Archive attempt C (project, ad-hoc signing)
         id: archive_c
@@ -91,8 +89,7 @@ jobs:
             -archivePath .build/ColderC.xcarchive \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="-" \
-            CODE_SIGN_ENTITLEMENTS=""
+            CODE_SIGN_IDENTITY="-"
 
       # 三种 archive 全失败时的兜底：build + strip，产物尽量对齐 archive。
       - name: Fallback build + strip (only if all archives failed)
@@ -107,8 +104,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGN_ENTITLEMENTS=""
+            CODE_SIGN_IDENTITY=""
           APP="$(find $HOME/Library/Developer/Xcode/DerivedData/Colder-*/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)"
           echo "app: $APP"
           mkdir -p .build/fallback
@@ -150,6 +146,15 @@ jobs:
           test "$(ls "$APP_PATH/stages" | grep -c '\.html$')" = "10" || { echo "::error::stage html count is not 10"; exit 1; }
           test -f "$APP_PATH/stages/assets/custom-bg.js" || { echo "::error::stage assets missing"; exit 1; }
           test -f "$APP_PATH/stages/504-imessage-lyric.html" || { echo "::error::504 stage missing"; exit 1; }
+          echo "--- CarPlay scene + entitlement declaration (v1.0.6) ---"
+          test "$(/usr/libexec/PlistBuddy -c "Print UISupportsCarPlay" "$APP_PATH/Info.plist")" = "true" || { echo "::error::UISupportsCarPlay missing"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName" "$APP_PATH/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c "Print UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName" "$APP_PATH/Info.plist")" = "Colder.CarPlaySceneDelegate" || { echo "::error::CarPlay scene delegate mismatch"; exit 1; }
+          grep -q "com.apple.developer.carplay-audio" ios/Colder.entitlements || { echo "::error::carplay-audio entitlement missing"; exit 1; }
+          for m in CPTemplateApplicationScene CPListTemplate CPNowPlayingTemplate CarPlaySceneDelegate; do
+            strings "$APP_PATH/Colder" | grep -q "$m" || { echo "::error::CarPlay marker missing: $m"; exit 1; }
+          done
+          echo "CarPlay markers ok"
           echo "--- platform + login markers present ---"
           for m in netease qq kugou qishui bodian lx musickey Passport; do
             if ! strings "$APP_PATH/Colder" 2>/dev/null | grep -qi "$m"; then echo "::warning::marker missing: $m"; fi
@@ -165,6 +170,11 @@ jobs:
           fi
           rm -rf Payload/*
           cp -R "$APP_PATH" Payload/
+          # v1.0.6 CarPlay：ad-hoc 签名把 carplay-audio 权限嵌进包，
+          # 给全能签等重签工具保留权限的机会（能否过系统校验真机实测）。
+          codesign --force --sign - --entitlements ios/Colder.entitlements Payload/Colder.app
+          echo "--- embedded entitlements ---"
+          codesign -d --entitlements :- Payload/Colder.app 2>/dev/null | grep -A1 "carplay-audio" || { echo "::error::carplay-audio not embedded"; exit 1; }
           rm -f dist/colder.ipa
           zip -qr dist/colder.ipa Payload
           ls -l dist/colder.ipa
