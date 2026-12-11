@@ -25,7 +25,7 @@ import CryptoKit
 
 @MainActor
 final class QishuiAuth: ObservableObject, QRLoginFlow {
-let platform: Platform =.qishui
+let platform: Platform = .qishui
 var scanHint: String { "请用已登录的汽水音乐 App 扫码登录"}
 var pollInterval: TimeInterval { 2.2}
 
@@ -90,8 +90,8 @@ let (obj, _) = try await AuthHTTP.json(url: url, headers: ["user-agent": Self.ua
 let data = jsonDict(obj["data"])
 let token = jsonStr(data, "token")
 let qrcode = jsonStr(data, "qrcode")
-guard!token.isEmpty,!qrcode.isEmpty,
-let imageData = Data(base64Encoded: qrcode)?? Data(base64Encoded: qrcode.replacingOccurrences(of: "data:image/png;base64,", with: "")) else {
+guard !token.isEmpty, !qrcode.isEmpty,
+let imageData = Data(base64Encoded: qrcode) ?? Data(base64Encoded: qrcode.replacingOccurrences(of: "data:image/png;base64,", with: "")) else {
 throw AuthError.invalidResponse("取二维码失败：上游未返回 token/qrcode")
 }
 pendingToken = token
@@ -123,7 +123,7 @@ clearPending()
 return.failed("用户拒绝了登录")
 case "confirmed":
 let code = jsonStr(data, "code", "auth_code")
-guard!code.isEmpty else {
+guard !code.isEmpty else {
 clearPending()
 return.expired
 }
@@ -155,9 +155,9 @@ finalCred.isVip = user.isVip
 ColderKeychain.save(finalCred, for:.qishui)
 let account = AuthStore.Account(
 platform:.qishui,
-nickname: finalCred.nickname.isEmpty? "汽水用户": finalCred.nickname,
+nickname: finalCred.nickname.isEmpty ? "汽水用户" : finalCred.nickname,
 avatarURL: URL(string: finalCred.avatarURL),
-vipLabel: finalCred.isVip? "VIP": nil
+vipLabel: finalCred.isVip ? "VIP" : nil
 )
 auth.setAccount(account)
 clearPending()
@@ -189,7 +189,7 @@ try Self.checkResponse(obj)
 let cd = jsonDict(obj["data"])
 let accessCode = jsonStr(cd, "access_code")
 let openId = jsonStr(cd, "open_id", "open_uid")
-guard!accessCode.isEmpty,!openId.isEmpty else {
+guard !accessCode.isEmpty, !openId.isEmpty else {
 throw AuthError.invalidResponse("取 access_code 返回缺字段")
 }
 var cred = Credential(
@@ -211,7 +211,7 @@ var headers: [String: String] = [
 "bd-ticket-guard-version": "1",
 "content-type": "application/x-www-form-urlencoded",
 ]
-if!credential.guardCert.isEmpty {
+if !credential.guardCert.isEmpty {
 headers["bd-ticket-guard-client-cert"] = credential.guardCert
 } else {
 headers["bd-ticket-guard-client-csr"] = csr
@@ -260,8 +260,8 @@ var isVip: Bool
 }
 
 func getUser(credential: Credential? = nil) async throws -> UserInfo {
-let cred = credential?? ColderKeychain.load(Credential.self, for:.qishui)
-guard let cred,!cred.ticket.isEmpty else {
+let cred = credential ?? ColderKeychain.load(Credential.self, for:.qishui)
+guard let cred, !cred.ticket.isEmpty else {
 throw AuthError.invalidResponse("没有汽水登录凭证")
 }
 let data = try await platform(path: "/me/info/", credential: cred)
@@ -294,7 +294,7 @@ guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] 
 try checkResponse(obj)
 let cd = jsonDict(obj["data"])
 let newCode = jsonStr(cd, "access_code")
-guard!newCode.isEmpty else { return false}
+guard !newCode.isEmpty else { return false}
 cred.accessCode = newCode
 cred = try await auth.exchangeTicket(credential: cred, expiresTime: cd["expires_time"])
 ColderKeychain.save(cred, for:.qishui)
@@ -343,7 +343,7 @@ else if let n = jsonDict(obj["data"])["error_code"] as? NSNumber { code = n.intV
 guard code == 0 else {
 let msg = jsonStr(obj, "err_msg").isEmpty
 ? jsonStr(jsonDict(obj["data"]), "err_msg"): jsonStr(obj, "err_msg")
-throw AuthError.upstream(code: String(code), message: msg.isEmpty? "汽水接口失败（\(code)）": msg)
+throw AuthError.upstream(code: String(code), message: msg.isEmpty ? "汽水接口失败（\(code)）" : msg)
 }
 }
 
@@ -362,7 +362,7 @@ return nowMs + 6 * 3600 * 1000
 /// deviceId：19 位纯数字，首次生成后存 Keychain 不变
 private static func deviceId() -> String {
 if let saved = ColderKeychain.loadDevice(key: "qishui"),
-saved.range(of: #"^\d{19}$"#, options:.regularExpression)!= nil {
+saved.range(of: #"^\d{19}$"#, options:.regularExpression) != nil {
 return saved
 }
 var bytes = [UInt8](repeating: 0, count: 8)
@@ -387,7 +387,7 @@ private static func createGuard() throws -> (guardKey: String, csr: String) {
 let key = P256.Signing.PrivateKey()
 func rdn(id: UInt8, value: String) -> Data {
 let oid = der(0x06, Data([0x55, 0x04, id]))
-let str = der(0x0c, value.data(using:.utf8)?? Data())
+let str = der(0x0c, value.data(using:.utf8) ?? Data())
 return der(0x31, der(0x30, oid, str))
 }
 let subject = der(0x30, rdn(id: 3, value: "bd-ticket-guard"), rdn(id: 11, value: ""), rdn(id: 10, value: ""))
@@ -399,7 +399,7 @@ let b64 = request.base64EncodedString()
 var pem = "-----BEGIN CERTIFICATE REQUEST-----\n"
 var i = b64.startIndex
 while i < b64.endIndex {
-let j = b64.index(i, offsetBy: 64, limitedBy: b64.endIndex)?? b64.endIndex
+let j = b64.index(i, offsetBy: 64, limitedBy: b64.endIndex) ?? b64.endIndex
 pem += b64[i..<j] + "\n"
 i = j
 }
@@ -408,7 +408,7 @@ let keyB64 = key.derRepresentation.base64EncodedString()
 var keyPem = "-----BEGIN PRIVATE KEY-----\n"
 var k = keyB64.startIndex
 while k < keyB64.endIndex {
-let j = keyB64.index(k, offsetBy: 64, limitedBy: keyB64.endIndex)?? keyB64.endIndex
+let j = keyB64.index(k, offsetBy: 64, limitedBy: keyB64.endIndex) ?? keyB64.endIndex
 keyPem += keyB64[k..<j] + "\n"
 k = j
 }
@@ -419,8 +419,8 @@ return (keyPem, Data(pem.utf8).base64EncodedString())
 /// guard 请求头：content = ticket=&path=/api/luna/v1/platform{path}&timestamp=（秒）；
 /// req_sign 为 ECDSA P-256 + SHA-256（DER 编码 (r,s)，base64）
 private static func guardHeaders(credential: Credential, path: String) throws -> [String: String] {
-guard!credential.ticket.isEmpty,!credential.guardKey.isEmpty,
-!credential.guardCert.isEmpty,!credential.guardTsSign.isEmpty else {
+guard !credential.ticket.isEmpty, !credential.guardKey.isEmpty,
+!credential.guardCert.isEmpty, !credential.guardTsSign.isEmpty else {
 throw AuthError.invalidResponse("汽水 guard 凭证不完整")
 }
 let key: P256.Signing.PrivateKey
@@ -451,15 +451,15 @@ return [
 
 /// 响应头 bd-ticket-guard-server-data：base64 JSON {ticket, ts_sign, client_cert}
 private static func readGuard(_ raw: String) throws -> (ticket: String, tsSign: String, cert: String) {
-guard!raw.isEmpty,
+guard !raw.isEmpty,
 let data = Data(base64Encoded: raw),
 let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-let ticket = obj["ticket"] as? String,!ticket.isEmpty,
-let tsSign = obj["ts_sign"] as? String,!tsSign.isEmpty,
-let cert = obj["client_cert"] as? String,!cert.isEmpty else {
+let ticket = obj["ticket"] as? String, !ticket.isEmpty,
+let tsSign = obj["ts_sign"] as? String, !tsSign.isEmpty,
+let cert = obj["client_cert"] as? String, !cert.isEmpty else {
 throw AuthError.invalidResponse("换 ticket 返回缺字段")
 }
-let guardCert = cert.contains("-----BEGIN")? Data(cert.utf8).base64EncodedString(): cert
+let guardCert = cert.contains("-----BEGIN") ? Data(cert.utf8).base64EncodedString() : cert
 return (ticket, tsSign, guardCert)
 }
 
