@@ -1,0 +1,84 @@
+import Foundation
+
+// MARK: - 平台
+enum Platform: String, CaseIterable, Identifiable, Codable {
+    case netease, qq, kugou, qishui, bodian, lx
+
+    var id: String { rawValue }
+
+    /// 首页壁纸横幅上显示的平台名
+    var displayName: String {
+        switch self {
+        case .netease: return "网易云音乐"
+        case .qq: return "QQ音乐"
+        case .kugou: return "酷狗音乐"
+        case .qishui: return "汽水音乐"
+        case .bodian: return "波点音乐"
+        case .lx: return "落雪自定义源"
+        }
+    }
+
+    /// 未登录游客也能拉推荐/搜歌的平台
+    var guestAllowed: Bool { true }
+}
+
+// MARK: - 歌曲
+struct Track: Identifiable, Hashable, Codable {
+    var id: String { "\(platform.rawValue):\(sid)" }
+    var sid: String
+    var platform: Platform
+    var title: String
+    var artist: String
+    var album: String
+    var coverURL: URL?
+    var duration: TimeInterval
+    /// 取链时源声明的最高质量，如 "flac" / "320k" / "128k"
+    var quality: String?
+
+    init(sid: String, platform: Platform, title: String, artist: String, album: String = "", coverURL: URL? = nil, duration: TimeInterval = 0, quality: String? = nil) {
+        self.sid = sid
+        self.platform = platform
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.coverURL = coverURL
+        self.duration = duration
+        self.quality = quality
+    }
+}
+
+// MARK: - 歌词
+struct LyricLine: Identifiable, Hashable {
+    var id: Double { time }
+    var time: Double
+    var text: String
+}
+
+// MARK: - 播放地址（带质量说明）
+struct StreamInfo {
+    var url: URL
+    /// 如 "flac" / "320k" / "128k"，按源声明质量播
+    var quality: String
+    /// 来自 LX 自定义源时为 true
+    var fromLX: Bool
+}
+
+// MARK: - 平台服务协议（各平台实现，见 API/）
+protocol PlatformService {
+    var platform: Platform { get }
+    /// 首页推荐（未登录游客也可）
+    func recommend() async throws -> [Track]
+    func search(_ query: String) async throws -> [Track]
+    /// 取播放地址：按源声明质量播；取不到时抛错，由调用方走 LX 兜底
+    func streamURL(for track: Track) async throws -> StreamInfo
+    func lyrics(for track: Track) async throws -> [LyricLine]
+}
+
+// MARK: - 壁纸视频（哲风壁纸）
+struct WallpaperVideo: Identifiable, Hashable {
+    var id: String { url.absoluteString }
+    var url: URL
+    var title: String
+    /// 该视频属于哪个平台的壁纸页（手动滑一张换一个平台时跟着切）
+    var platform: Platform
+}

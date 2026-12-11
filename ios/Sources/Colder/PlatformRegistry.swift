@@ -1,0 +1,40 @@
+import Foundation
+
+/// 平台服务注册表：各平台实现在 API/ 里注册进来；
+/// 未注册的平台走占位服务（返回空推荐，取链抛错后由播放器走 LX 兜底）。
+@MainActor
+final class PlatformRegistry {
+    private var services: [Platform: PlatformService] = [:]
+
+    func register(_ service: PlatformService) {
+        services[service.platform] = service
+    }
+
+    func service(for platform: Platform) -> PlatformService {
+        services[platform] ?? PlaceholderService(platform: platform)
+    }
+
+    /// 首页推荐：先读缓存，失败返回空（界面先显示文字，封面后渲染）
+    func recommend(for platform: Platform) async -> [Track] {
+        (try? await service(for: platform).recommend()) ?? []
+    }
+
+    func search(_ query: String, platform: Platform) async -> [Track] {
+        (try? await service(for: platform).search(query)) ?? []
+    }
+
+    /// 取链：本平台取不到时抛错，播放器再走 LX 自定义源兜底
+    func streamURL(for track: Track) async throws -> StreamInfo {
+        try await service(for: track.platform).streamURL(for: track)
+    }
+}
+
+private struct PlaceholderService: PlatformService {
+    var platform: Platform
+    func recommend() async throws -> [Track] { [] }
+    func search(_ query: String) async throws -> [Track] { [] }
+    func streamURL(for track: Track) async throws -> StreamInfo {
+        throw NSError(domain: "colder", code: 404, userInfo: [NSLocalizedDescriptionKey: "该平台服务未接入"])
+    }
+    func lyrics(for track: Track) async throws -> [LyricLine] { [] }
+}
