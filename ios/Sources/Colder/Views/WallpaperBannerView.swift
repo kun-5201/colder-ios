@@ -402,7 +402,27 @@ struct WallpaperBannerView: View {
                 .colderGlassCircle()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // 壁纸上不显示任何文字（标签/标题/平台名全删，用户定），只留画面和小圆点。
+        // 壁纸画面还是哲风视频，只叠加正在播放的歌名+歌手（切歌跟着换）；
+        // 标签/壁纸标题/平台名都不显示，没在播的歌时不显示任何字。
+        .overlay(alignment: .bottomLeading) {
+            if let track = state.player.currentTrack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1)
+                    Text(track.artist)
+                        .font(.system(size: 13))
+                        .opacity(0.85)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.45), radius: 4, x: 0, y: 1)
+                .padding(.leading, 16)
+                .padding(.bottom, 14)
+                .padding(.trailing, 90)
+                .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             HStack(spacing: 5) {
                 ForEach(platforms.indices, id: \.self) { idx in
