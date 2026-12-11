@@ -45,6 +45,9 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print CFBundleExecutable" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print CFBundlePackageType" "$APP/Info.plist"
+          echo "--- built app top-level contents ---"
+          ls -la "$APP" | head -30
+          find "$APP" -maxdepth 2 -name "*.app" -o -maxdepth 2 -name "*.framework" -o -maxdepth 2 -name "*.appex" | head || true
           echo "--- archive-relevant build settings ---"
           xcodebuild -showBuildSettings -project ios/Colder.xcodeproj -scheme Colder -configuration Release -destination 'generic/platform=iOS' | grep -E "SKIP_INSTALL|INSTALL_PATH|DEPLOYMENT_LOCATION|PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST_FILE|GENERATE_INFOPLIST_FILE|CODE_SIGNING_ALLOWED" || true
 
@@ -56,6 +59,8 @@ jobs:
           grep -n "PBXNativeTarget\|productReference\|productName\|productType" ios/Colder.xcodeproj/project.pbxproj | head -20 || true
           echo "--- build phases ---"
           grep -n "PBXSourcesBuildPhase\|PBXResourcesBuildPhase\|PBXFrameworksBuildPhase\|PBXCopyFilesBuildPhase" ios/Colder.xcodeproj/project.pbxproj | head -20 || true
+          echo "--- full XCBuildConfiguration section ---"
+          awk '/Begin XCBuildConfiguration section/{f=1} /End XCBuildConfiguration section/{print; f=0} f' ios/Colder.xcodeproj/project.pbxproj | grep -v "^\s*$" | cut -c1-200 | head -120
 
       - name: Archive the iOS app (unsigned)
         run: |
@@ -79,8 +84,10 @@ jobs:
             XC="$(ls -dt /var/folders/*/*/T/ResultBundle_*.xcresult 2>/dev/null | head -1)"
             echo "xcresult: $XC"
             XCTOOL="/Applications/Xcode_26.6.app/Contents/Developer/usr/bin/xcresulttool"
-            "$XCTOOL" get --path "$XC" --format json > /tmp/xcresult.json 2>/tmp/xcresult.err || { echo "xcresulttool FAILED:"; cat /tmp/xcresult.err; }
+            "$XCTOOL" get object --legacy --path "$XC" --format json > /tmp/xcresult.json 2>/tmp/xcresult.err || { echo "xcresulttool FAILED:"; cat /tmp/xcresult.err; }
             grep -a -o -E '.{0,200}Missing Bundle Identifier.{0,200}' /tmp/xcresult.json | head -5 || echo "no match in xcresult json"
+            echo "=== xcresult issues ==="
+            grep -a -o -E '.{0,150}(error|Error|issue|Issue).{0,150}' /tmp/xcresult.json | head -10 || true
             exit 1
           }
 
