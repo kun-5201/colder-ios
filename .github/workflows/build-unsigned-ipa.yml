@@ -74,10 +74,10 @@ jobs:
             echo "app: $APP"
             if [ -n "$APP" ]; then /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist"; fi
             echo "=== ARCHIVE FAILED: xcresult detail ==="
-            XC="$(ls -dt /var/folders/*/T/ResultBundle_*.xcresult 2>/dev/null | head -1)"
+            XC="$(ls -dt /var/folders/*/*/T/ResultBundle_*.xcresult 2>/dev/null | head -1)"
             echo "xcresult: $XC"
             xcrun xcresulttool get --path "$XC" --format json > /tmp/xcresult.json 2>/dev/null || echo "xcresulttool FAILED"
-            grep -o '.\{0,500\}Missing Bundle Identifier.\{0,500\}' /tmp/xcresult.json | head -5 || echo "no match in xcresult json"
+            grep -a -o -E '.{0,200}Missing Bundle Identifier.{0,200}' /tmp/xcresult.json | head -5 || echo "no match in xcresult json"
             exit 1
           }
 
