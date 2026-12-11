@@ -15,6 +15,27 @@ targets:
       # 504 依赖相对路径 assets/custom-bg.js）
       - path: Sources/Colder/Resources
         type: folder
+    # Info.plist 改由 XcodeGen 生成（照 limi 的做法）：手写 Info.plist +
+    # INFOPLIST_FILE 在 Xcode 26.6 下归档报 "Archive Missing Bundle Identifier"
+    #（构建全过，只在写 .xcarchive 时取不到 bundle id）。
+    # 生成的 plist 自动带 CFBundleIdentifier=$(PRODUCT_BUNDLE_IDENTIFIER) 等标准键；
+    # 下面 properties 只放业务键，原手写 plist 的内容（已备份 /tmp/colder-Info.plist.bak）全搬过来了。
+    info:
+      path: Sources/Colder/Info.plist
+      properties:
+        CFBundleDisplayName: colder
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIBackgroundModes:
+          - audio
+        UILaunchStoryboardName: ""
+        UIRequiredDeviceCapabilities:
+          - armv7
+        ITSAppUsesNonExemptEncryption: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.colder
@@ -23,8 +44,4 @@ targets:
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
-        INFOPLIST_FILE: Sources/Colder/Info.plist
-        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
-        INFOPLIST_KEY_UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
         CODE_SIGNING_ALLOWED: NO
