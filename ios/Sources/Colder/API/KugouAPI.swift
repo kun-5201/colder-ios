@@ -544,6 +544,11 @@ final class KugouAPIService: PlatformService {
         return Self.firstSongArray(json).compactMap { kugouTrack($0) }
     }
 
+    /// 榜单补封面专用：匿名搜索小页（5 条），不走登录网关，避免 500 首逐首打登录态。
+    func searchForChartCover(_ query: String) async -> [Track] {
+        (try? await anonymousSearch(keyword: query, pagesize: 5)) ?? []
+    }
+
     func search(_ query: String) async throws -> [Track] {
         let s = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return [] }

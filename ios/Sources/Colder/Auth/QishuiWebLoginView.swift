@@ -57,7 +57,12 @@ struct QishuiWebLoginView: View {
     @State private var lastCheckedHash: Int?
     @State private var reloadToken = 0
     @State private var targetURL = "https://sso.douyin.com/"
-    @State private var navigatedToQishui = false
+    /// 隐藏建会话计数：抖音 session 变化时在 1x1 隐藏 WebView 里
+    /// 加载 qishui.com 建立汽水域 cookie，主页面始终停在扫码页，
+    /// 绝不把宣传页显示给用户（v1.0.8 真机：匿名 session 提前触发
+    /// 跳 www.qishui.com，用户只看到宣传页无二维码）。
+    @State private var bootstrapToken = 0
+    @State private var lastDouyinSessionHash: Int?
     @State private var lastFailureAt: Date?
     @State private var failureCount = 0
 
@@ -77,6 +82,18 @@ struct QishuiWebLoginView: View {
                 }
                 .cornerRadius(12)
                 .padding(.horizontal, 8)
+                .overlay(alignment: .topLeading) {
+                    if bootstrapToken > 0 {
+                        QishuiWebView(reloadToken: bootstrapToken,
+                                      targetURL: "https://www.qishui.com/",
+                                      allowQishui: true) { host in
+                            AppLog.info("登录-汽水", "隐藏建汽水会话页面加载完成 host=\(host)")
+                        }
+                        .frame(width: 1, height: 1)
+                        .opacity(0.01)
+                        .allowsHitTesting(false)
+                    }
+                }
                 HStack(spacing: 8) {
                     if checking { ProgressView() }
                     Text(statusText)
@@ -132,20 +149,18 @@ struct QishuiWebLoginView: View {
         let qishuiCookies = relevant.filter { $0.domain.lowercased().contains("qishui.com") }
         let qishuiSession = qishuiCookies.first { $0.name == "sessionid" }
             ?? qishuiCookies.first { $0.name == "sessionid_ss" }
-        guard let session = qishuiSession else {
-            // 只有抖音域 session 时 /luna/pc/me 回 1000006 ERR_REQUEST_FORBIDDEN
-            // （真机实证）：必须先让页面跳到 qishui.com 建立汽水域会话，
-            // 只收集 qishui.com cookie 验资料（Coda 同口径）。
-            let douyinSession = relevant.first { ($0.name == "sessionid" || $0.name == "sessionid_ss") && $0.domain.lowercased().contains("douyin.com") }
-            if douyinSession != nil && !navigatedToQishui {
-                navigatedToQishui = true
-                targetURL = "https://www.qishui.com/"
-                reloadToken += 1
-                statusText = "已登录抖音，正在建立汽水会话…"
-                AppLog.info("登录-汽水", "只有抖音域 session，跳 qishui.com 建立汽水域会话（不拿抖音 cookie 验 /luna/pc/me）")
+        // 抖音 session 变化（匿名→登录确认）就隐藏重建汽水会话，
+        // 不管汽水匿名 session 是否已存在；主页面始终停在扫码页。
+        if let ds = relevant.first(where: { ($0.name == "sessionid" || $0.name == "sessionid_ss") && $0.domain.lowercased().contains("douyin.com") }) {
+            let h = ds.value.hashValue
+            if h != lastDouyinSessionHash {
+                lastDouyinSessionHash = h
+                bootstrapToken += 1
+                lastCheckedHash = nil
+                AppLog.info("登录-汽水", "抖音 session 变化，隐藏加载 qishui.com 建立汽水域会话（主页面停在扫码页，不显示宣传页）")
             }
-            return
         }
+        guard let session = qishuiSession else { return }
         let header = qishuiCookies
             .sorted { $0.name < $1.name }
             .map { "\($0.name)=\($0.value)" }
@@ -202,10 +217,11 @@ struct QishuiWebLoginView: View {
 private struct QishuiWebView: UIViewRepresentable {
     var reloadToken: Int
     var targetURL: String
+    var allowQishui: Bool = false
     var onPageLoaded: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onPageLoaded: onPageLoaded)
+        Coordinator(onPageLoaded: onPageLoaded, allowQishui: allowQishui)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -236,10 +252,12 @@ private struct QishuiWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var onPageLoaded: (String) -> Void
+        var allowQishui: Bool
         var lastReloadToken = 0
 
-        init(onPageLoaded: @escaping (String) -> Void) {
+        init(onPageLoaded: @escaping (String) -> Void, allowQishui: Bool = false) {
             self.onPageLoaded = onPageLoaded
+            self.allowQishui = allowQishui
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -255,7 +273,13 @@ private struct QishuiWebView: UIViewRepresentable {
             // 只放行 http/https；唤起 App 的自定义 scheme 一律拦下，
             // 登录全程留在官方页面里完成。
             let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
-            if scheme == "http" || scheme == "https" {
+            let host = navigationAction.request.url?.host?.lowercased() ?? ""
+            // 主扫码页拦截宣传域：www.qishui.com 是宣传页无二维码，
+            // 只允许隐藏建会话的 WebView 加载它。
+            if !allowQishui && (host == "www.qishui.com" || host == "qishui.com") {
+                AppLog.info("登录-汽水", "拦截主页面跳宣传页 host=\(host)，停在扫码登录页")
+                decisionHandler(.cancel)
+            } else if scheme == "http" || scheme == "https" {
                 decisionHandler(.allow)
             } else {
                 AppLog.info("登录-汽水", "网页登录拦截非网页跳转 scheme=\(scheme)")

@@ -206,12 +206,71 @@ struct ChartDetailView: View {
         loadError = nil
         do {
             tracks = try await Charts.tracks(board: board)
+            isLoading = false
+            if board.platform == .kugou { await enrichKugouCovers() }
+            return
         } catch {
             tracks = []
             loadError = (error as NSError).localizedDescription
             AppLog.warn("排行榜", "\(board.platform.displayName) 榜单 \(board.name) 歌曲失败：\(loadError ?? "")")
         }
         isLoading = false
+    }
+
+    /// 酷狗榜内逐首补真实封面：文字先显示（tracks 已上屏），
+    /// 后台 6 并发匿名搜索同名同歌手，命中换 240 档专辑封面+hash，
+    /// 补不到才用 480 高清榜单封面兜底（不再放大 16x16 图标）。
+    private func enrichKugouCovers() async {
+        let total = tracks.count
+        guard total > 0 else { return }
+        var hits = 0, misses = 0, done = 0
+        let svc = KugouAPIService()
+        var idx = 0
+        while idx < total && !Task.isCancelled {
+            let batch = Array(idx..<min(idx + 6, total))
+            let results = await withTaskGroup(of: (Int, Track?).self) { group in
+                for i in batch {
+                    let t = tracks[i]
+                    group.addTask {
+                        let found = await svc.searchForChartCover("\(t.title) \(t.artist)")
+                        return (i, Self.bestMatch(found, for: t))
+                    }
+                }
+                var out: [(Int, Track?)] = []
+                for await r in group { out.append(r) }
+                return out
+            }
+            if Task.isCancelled { break }
+            for (i, hit) in results where i < tracks.count {
+                done += 1
+                if let hit, let cover = Charts.kugouCover240(hit.coverURL) {
+                    tracks[i].coverURL = cover
+                    if tracks[i].sid.isEmpty { tracks[i].sid = hit.sid }
+                    if tracks[i].album.isEmpty { tracks[i].album = hit.album }
+                    if tracks[i].duration == 0 { tracks[i].duration = hit.duration }
+                    hits += 1
+                } else {
+                    tracks[i].coverURL = board.coverURL
+                    misses += 1
+                }
+            }
+            if done % 60 < 6 || done == total {
+                AppLog.info("排行榜", "酷狗榜单 \(board.name) 补封面进度 \(done)/\(total) 命中\(hits) 未中\(misses)")
+            }
+            idx += 6
+        }
+        AppLog.info("排行榜", "酷狗榜单 \(board.name) 补封面完成 命中\(hits)/\(total) 未中\(misses)（未中用480榜单图兜底）")
+    }
+
+    private static func norm(_ s: String) -> String {
+        s.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private static func bestMatch(_ found: [Track], for t: Track) -> Track? {
+        let title = norm(t.title), artist = norm(t.artist)
+        return found.first { norm($0.title) == title && norm($0.artist).contains(artist) }
+            ?? found.first { norm($0.title) == title }
+            ?? found.first { norm($0.title).contains(title) && norm($0.artist).contains(artist) }
     }
 
     private func play(_ track: Track) {

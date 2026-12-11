@@ -86,7 +86,7 @@ enum Charts {
         var seen = Set<String>()
         for m in matches(pattern, in: html) where m.count == 4 {
             guard seen.insert(m[2]).inserted else { continue }
-            boards.append(ChartBoard(sid: m[2], platform: .kugou, name: m[1], coverURL: URL(string: m[3])))
+            boards.append(ChartBoard(sid: m[2], platform: .kugou, name: m[1], coverURL: Self.kugouHiResCover(m[3])))
         }
         if boards.isEmpty {
             let fallback = #"title="([^"]+)"[^>]*href="https://www\.kugou\.com/yy/rank/home/1-(\d+)\.html\?from=rank""#
@@ -95,7 +95,7 @@ enum Charts {
                 boards.append(ChartBoard(sid: m[2], platform: .kugou, name: m[1], coverURL: nil))
             }
         }
-        AppLog.info("排行榜", "酷狗榜单目录 \(boards.count) 个")
+        AppLog.info("排行榜", "酷狗榜单目录 \(boards.count) 个，封面已升 480 高清档 v1.0.9")
         if boards.isEmpty { throw colderError("酷狗排行榜目录拉取失败") }
         return boards
     }
@@ -103,7 +103,7 @@ enum Charts {
     private static func kugouTracks(rankId: String, cover: URL?) async throws -> [Track] {
         // 网页榜单每页 22 首、总数可达 500（TOP500 真机只出 22 首根因）：
         // 逐页拉 rank/home/{page}-{rankId}.html 直到空页/达到总数，
-        // 日志记每页条数与总数。封面用榜单封面兜底。
+        // 日志记每页条数与总数。单曲封面详情页逐首补（见 ChartDetailView）。
         var tracks: [Track] = []
         var total = Int.max
         for page in 1...23 {
@@ -119,8 +119,11 @@ enum Charts {
                 let artist = parts.first ?? ""
                 let title = parts.dropFirst().joined(separator: " - ")
                 guard !title.isEmpty else { continue }
+                // 榜内卡不用榜单图标当封面（16x16 放大糊，真机实证）：
+                // 先无封面出文字，详情页逐首搜索补真实专辑封面，
+                // 补不到才用 480 高清榜单封面兜底。
                 tracks.append(Track(sid: "", platform: .kugou, title: title,
-                                    artist: artist, coverURL: cover))
+                                    artist: artist, coverURL: nil))
                 pageCount += 1
             }
             AppLog.info("排行榜", "酷狗榜单 \(rankId) 第\(page)页 \(pageCount)首 累计\(tracks.count)/总数\(total == Int.max ? -1 : total)")
@@ -128,6 +131,38 @@ enum Charts {
         }
         if tracks.isEmpty { throw colderError("酷狗榜单歌曲拉取失败") }
         return tracks
+    }
+
+    /// 酷狗目录封面原图是 16x16 小图标（本地实测 1578B），直接放大必糊；
+    /// imge.kugou.com/stdmusic|temppic/{date}/... 插入尺寸段即高清档
+    /// （实测 /480/ 回 480x480、/240/ 回 240x240）。
+    static func kugouHiResCover(_ raw: String, size: Int = 480) -> URL? {
+        var u = raw.trimmingCharacters(in: .whitespaces)
+        if u.hasPrefix("//") { u = "https:" + u }
+        if u.hasPrefix("http://") { u = "https://" + u.dropFirst("http://".count) }
+        for seg in ["stdmusic/", "temppic/"] {
+            if let r = u.range(of: "imge.kugou.com/\(seg)") {
+                let rest = u[r.upperBound...]
+                let first = rest.split(separator: "/").first.map(String.init) ?? ""
+                if Int(first) == nil { // 下一段是日期不是尺寸档才插入
+                    u = String(u[..<r.upperBound]) + "\(size)/" + String(rest)
+                } else {
+                    u = u.replacingOccurrences(of: "imge.kugou.com/\(seg)\(first)/",
+                                               with: "imge.kugou.com/\(seg)\(size)/")
+                }
+                break
+            }
+        }
+        return URL(string: u)
+    }
+
+    /// 搜索补到的专辑封面降到 240 档（卡片够用、加载快）。
+    static func kugouCover240(_ url: URL?) -> URL? {
+        guard let url else { return nil }
+        let s = url.absoluteString
+            .replacingOccurrences(of: "/640/", with: "/240/")
+            .replacingOccurrences(of: "/480/", with: "/240/")
+        return URL(string: s) ?? url
     }
 
     private static func matches(_ pattern: String, in text: String) -> [[String]] {
