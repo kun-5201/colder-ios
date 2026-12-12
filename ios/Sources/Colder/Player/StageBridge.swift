@@ -60,7 +60,9 @@ final class StageBridge: NSObject, ObservableObject {
     /// 只留对话气泡歌词。舞台文件本身不改，宿主注入 CSS 隐藏。
     static let chromeHideScript = """
         (function () {
-          var css = '#hint,#meta,.meta,#boot,#panel{display:none!important}'
+          var css = '@font-face{font-family:Kun2017;src:url(../Kun2017.ttf)}'
+            + '.bub,.bub.r,.bub.l{font-family:Kun2017,sans-serif!important}'
+            + '#hint,#meta,.meta,#boot,#panel{display:none!important}'
             + '.screen>.sbar,.screen>.nav,.screen>.hd,.screen>.rec,.screen>.bar,.screen>.home{display:none!important}'
             // 504 已发送适配（用户 2026-12-12：不适配）：顶部留 HUD 高度
             // 气泡不钻返回/胶囊/齿轮下；screen 铺满无圆角边；chat 填满
