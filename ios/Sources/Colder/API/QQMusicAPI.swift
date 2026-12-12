@@ -868,22 +868,30 @@ final class QQMusicAPIService: PlatformService {
             "start": (page - 1) * pageSize, "count": pageSize,
         ]
         if let enc = credential["encryptUin"], !enc.isEmpty { param["encryptUin"] = enc }
+        param["uin"] = credentialMusicId()
+        param["musicid"] = credentialMusicId()
         AppLog.info("云盘", "QQ 云盘请求 musickey长度=\((credential["musickey"] ?? "").count) musicid长度=\(credentialMusicId().count) encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有") loginType=\(credential["loginType"] ?? "?")")
         // 网页版云盘 XHR 同款构造：GET musicu.fcg?format=json&data=
         // {comm:{ct:24,cv:0},req_1:{module,method,param}} + 整罐 Cookie。
         // 旧写法 android comm + req_0 POST 被拒（真机报 musicu 返回缺
         // 数据，即 req_0 code 非 0）。本地实测未登录 req_1 code=500003
         // subcode=860100001（需登录），构造本身通。
+        // 对照成功请求：我的歌单等走 musicuAuth（android comm ct=11 +
+        // authst=musickey + qq=musicid + tmeLoginType + 整罐 Cookie）能通；
+        // 网页构造 comm ct=24 真机回 500003/860100001 不认登录态。
+        // 故先 android 构造，失败再退网页构造；两路业务码都记日志。
+        AppLog.info("云盘", "QQ 云盘先走 android comm（同我的歌单成功构造）comm键=\(androidComm().keys.sorted().joined(separator: ",")) param键=\(param.keys.sorted().joined(separator: ","))")
         let data: [String: Any]
         do {
-            data = try await qqCloudWeb(param: param)
+            data = try await musicuAuth(module: "music.cloud.CloudSvr",
+                                        method: "GetCloudSongList", param: param)
+            AppLog.info("云盘", "QQ 云盘 android 构造成功 data键=\(data.keys.sorted().joined(separator: ","))")
         } catch {
-            AppLog.warn("云盘", "QQ 云盘网页构造失败 page=\(page)：\(error.localizedDescription)，退 android 构造")
+            AppLog.warn("云盘", "QQ 云盘 android 构造失败 page=\(page)：\(error.localizedDescription)，退网页构造")
             do {
-                data = try await musicuAuth(module: "music.cloud.CloudSvr",
-                                            method: "GetCloudSongList", param: param)
+                data = try await qqCloudWeb(param: param)
             } catch {
-                AppLog.error("云盘", "QQ 云盘 GetCloudSongList 失败 page=\(page)：\(error.localizedDescription)")
+                AppLog.error("云盘", "QQ 云盘 GetCloudSongList 两构造都失败 page=\(page)：\(error.localizedDescription) encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有")")
                 throw colderError("QQ 云盘加载失败：\(error.localizedDescription)")
             }
         }

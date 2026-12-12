@@ -19,6 +19,9 @@ struct MeView: View {
     /// 默认音质（存 UserDefaults colder.audioQuality，默认高品质；
     /// 进页时和播放器里切过的档同步，见 onAppear）。
     @State private var audioQuality = AudioQuality.current
+    @State private var cacheEnabled = ColderDiskCache.isEnabled
+    @State private var cacheLimitMB = ColderDiskCache.limitMB()
+    @State private var cacheBytes: Int64 = 0
 
     /// 账号登录只算五平台（落雪不用登录，不算进平台数）。
     private var loginPlatforms: [Platform] {
@@ -109,6 +112,34 @@ struct MeView: View {
                 }
 
                 Section {
+                    Toggle("缓存", isOn: $cacheEnabled)
+                        .onChange(of: cacheEnabled) { ColderDiskCache.setEnabled($0) }
+                    Picker("缓存上限", selection: $cacheLimitMB) {
+                        ForEach(ColderDiskCache.limitOptionsMB, id: \.self) { mb in
+                            Text(ColderDiskCache.limitText(mb)).tag(mb)
+                        }
+                    }
+                    .onChange(of: cacheLimitMB) { mb in
+                        ColderDiskCache.setLimitMB(mb)
+                        cacheBytes = ColderDiskCache.totalBytes()
+                    }
+                    HStack {
+                        Text("当前占用")
+                        Spacer()
+                        Text(ColderDiskCache.formatBytes(cacheBytes))
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("清理缓存", role: .destructive) {
+                        ColderDiskCache.clearAll()
+                        cacheBytes = ColderDiskCache.totalBytes()
+                    }
+                } header: {
+                    Text("缓存")
+                } footer: {
+                    Text("播过的歌曲和封面自动缓存；上限档位照 lizikun，超限按最久未用自动清理。壁纸全量目录单独持久化。")
+                }
+
+                Section {
                     NavigationLink {
                         LogView()
                     } label: {
@@ -146,6 +177,9 @@ struct MeView: View {
         .onAppear {
             // 音质可能刚在播放器里切过，进页同步当前档。
             audioQuality = AudioQuality.current
+            cacheEnabled = ColderDiskCache.isEnabled
+            cacheLimitMB = ColderDiskCache.limitMB()
+            cacheBytes = ColderDiskCache.totalBytes()
             // 进“我的”页刷新会员等级（已登录平台各查一次）。
             lastAccounts = state.auth.accounts
             membership.refresh(auth: state.auth)

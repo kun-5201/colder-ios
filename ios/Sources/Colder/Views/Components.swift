@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 共用小组件（首页 / 搜索页 / 历史页 / “我”页共用）
 // 规则：文字先显示、封面后渲染——歌名/歌手是普通 Text 立即出，
@@ -55,17 +56,7 @@ struct CoverImageView: View {
         )
         .overlay {
             if let url = track.coverURL {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    case .failure, .empty:
-                        Image(systemName: "music.note")
-                            .foregroundStyle(.white.opacity(0.85))
-                    @unknown default:
-                        EmptyView()
-                    }
-                }
+                CachedCoverImage(url: url)
             } else {
                 Image(systemName: "music.note")
                     .foregroundStyle(.white.opacity(0.85))
@@ -129,5 +120,53 @@ struct TrackRowView: View {
             }
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// 封面缓存图：内存 NSCache + 磁盘缓存（ColderDiskCache cover 池），
+/// 命中直接显示不联网；miss 联网取图成功后落盘。日志记命中。
+struct CachedCoverImage: View {
+    let url: URL
+    @State private var image: UIImage?
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: "music.note")
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .task(id: url) { image = await CoverCacheLoader.shared.image(for: url) }
+    }
+}
+
+actor CoverCacheLoader {
+    static let shared = CoverCacheLoader()
+    private let memory = NSCache<NSURL, UIImage>()
+    func image(for url: URL) async -> UIImage? {
+        if let hit = memory.object(forKey: url as NSURL) { return hit }
+        let key = ColderDiskCache.coverKey(for: url)
+        if ColderDiskCache.isEnabled,
+           let data = ColderDiskCache.data(kind: .cover, key: key),
+           let img = UIImage(data: data) {
+            memory.setObject(img, forKey: url as NSURL)
+            AppLog.debug("缓存", "封面缓存命中 \(AppLog.safeURL(url))")
+            return img
+        }
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000) }
+            do {
+                var req = URLRequest(url: url); req.timeoutInterval = 15
+                let (data, response) = try await URLSession.shared.data(for: req)
+                if (response as? HTTPURLResponse)?.statusCode == 200,
+                   let img = UIImage(data: data) {
+                    memory.setObject(img, forKey: url as NSURL)
+                    ColderDiskCache.store(data, kind: .cover, key: key)
+                    return img
+                }
+            } catch { continue }
+        }
+        return nil
     }
 }

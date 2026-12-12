@@ -327,6 +327,14 @@ private actor PlaylistCoverLoader {
 
     func image(for url: URL) async -> UIImage? {
         if let hit = cache.object(forKey: url as NSURL) { return hit }
+        let key = ColderDiskCache.coverKey(for: url)
+        if ColderDiskCache.isEnabled,
+           let data = ColderDiskCache.data(kind: .cover, key: key),
+           let img = UIImage(data: data) {
+            cache.setObject(img, forKey: url as NSURL)
+            AppLog.debug("缓存", "歌单封面缓存命中 \(AppLog.safeURL(url))")
+            return img
+        }
         for attempt in 0..<3 {
             if attempt > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000)
@@ -338,6 +346,7 @@ private actor PlaylistCoverLoader {
                 let http = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if http == 200, let img = UIImage(data: data) {
                     cache.setObject(img, forKey: url as NSURL)
+                    ColderDiskCache.store(data, kind: .cover, key: ColderDiskCache.coverKey(for: url))
                     return img
                 }
                 AppLog.warn("封面", "歌单封面加载失败 host=\(url.host ?? "?") http=\(http) 第\(attempt + 1)次")

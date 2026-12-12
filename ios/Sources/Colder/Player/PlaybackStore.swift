@@ -521,6 +521,19 @@ final class PlaybackStore: ObservableObject {
             var info: StreamInfo?
             var viaCloud = false
             var lastError: Error?
+            // 歌曲音频缓存：播过的歌落盘，命中直接播本地文件不取链。
+            let cacheKey = ColderDiskCache.audioKey(
+                platform: track.platform.rawValue, id: track.sid,
+                quality: AudioQuality.current.rawValue)
+            if ColderDiskCache.isEnabled,
+               let file = ColderDiskCache.cachedFile(kind: .audio, key: cacheKey) {
+                AppLog.info("缓存", "歌曲音频缓存命中 《\(track.title)》 直接播本地")
+                self.streamQuality = "缓存"
+                self.isFromLX = false
+                self.isFromCloud = false
+                self.startPlayback(url: file, track: track, gen: gen, resumeAt: resumeAt)
+                return
+            }
             if let resolver = self.streamResolver {
                 do {
                     AppLog.info("取链", "调 \(track.platform.displayName) 官方取链")
@@ -573,6 +586,22 @@ final class PlaybackStore: ObservableObject {
             self.isFromCloud = viaCloud
             AppLog.info("音质", "实际档=\(info.quality.isEmpty ? "未知" : info.quality) 选档=\(AudioQuality.current.displayName) 来源=\(info.fromLX ? "落雪" : (viaCloud ? "云盘" : "官方"))")
             self.startPlayback(url: info.url, track: track, gen: gen, resumeAt: resumeAt)
+            // 播过的自动缓存：后台下载整首落盘（开关开才下），
+            // 下次同歌同档直接命中；超限按 lizikun LRU 清理。
+            if ColderDiskCache.isEnabled,
+               info.url.scheme == "http" || info.url.scheme == "https" {
+                let src = info.url
+                Task.detached(priority: .background) {
+                    do {
+                        let (tmp, resp) = try await URLSession.shared.download(from: src)
+                        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return }
+                        ColderDiskCache.storeFile(at: tmp, kind: .audio, key: cacheKey)
+                        AppLog.info("缓存", "歌曲音频已缓存 《\(track.title)》 现占用=\(ColderDiskCache.formatBytes(ColderDiskCache.totalBytes()))")
+                    } catch {
+                        AppLog.debug("缓存", "歌曲音频缓存下载失败 《\(track.title)》")
+                    }
+                }
+            }
         }
     }
 
@@ -580,7 +609,7 @@ final class PlaybackStore: ObservableObject {
     /// 拒掉并报错（进 AVPlayer 也只会把失败推迟到 item failed）。
     private func startPlayback(url: URL, track: Track, gen: Int, resumeAt: Double = 0) {
         guard gen == generation, currentTrack?.id == track.id else { return }
-        guard url.scheme == "http" || url.scheme == "https"
+        guard url.scheme == "http" || url.scheme == "https" || url.isFileURL
                 || url.scheme == AudioProxyLoader.scheme else {
             AppLog.error("播放", "播放地址 scheme 不支持 scheme=\(url.scheme ?? "-")，停住")
             errorMessage = "播放地址无效（scheme=\(url.scheme ?? "-")），点按重试"
