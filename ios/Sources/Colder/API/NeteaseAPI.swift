@@ -388,11 +388,10 @@ final class NeteaseAPIService: PlatformService {
                 // 付费歌未购（fee=8 payed=0）：全档直链必 403（真机实测
                 // 7 档逐档探活全 403，耗时数秒），首档见此标记直接抛错
                 // 转云盘/LX，不逐档探活浪费时间。
+                // fee=8 payed=0 不等于不能播：会员账号 payed 也常为 0，
+                // 只要给了直链就探活实测，能播就播；无直链才降档。
                 if cdInt(item, "fee") == 8 && cdInt(item, "payed") == 0 {
-                    AppLog.warn("取链-网易", "付费歌未购 fee=8 payed=0，跳过官方全档探活，直接转云盘/LX")
-                    lastError = colderError("网易付费歌未购，官方无可用直链")
-                    abortLadder = true
-                    break
+                    AppLog.info("取链-网易", "fee=8 payed=0 档位=\(level) 有直链=\(!((item["url"] as? String) ?? "").isEmpty)，不误判未购，继续探活/降档")
                 }
                 if let rawURL = item["url"] as? String, !rawURL.isEmpty {
                     // 直链升 https（http 直链真机 -1102）。
@@ -410,11 +409,8 @@ final class NeteaseAPIService: PlatformService {
                     }
                     AppLog.warn("取链-网易", "档位 \(level) 直链探活失败 http=\(probe)，降档重取")
                     lastError = colderError("网易直链不可用（http \(probe)）")
-                    if probe == 403 && cdInt(item, "fee") > 0 && cdInt(item, "payed") == 0 {
-                        AppLog.warn("取链-网易", "付费未购且直链 403，停止降档探活，转云盘/LX")
-                        abortLadder = true
-                        break
-                    }
+                    // 403 不停梯：会员高档被拒时低档可能能播，逐档降到底
+                    // 再转云盘/LX（日志已记每档 fee/payed/探活结果）。
                     continue
                 }
                 AppLog.warn("取链-网易", "档位 \(level) 未给地址 code=\(cdInt(data, "code")) itemLevel=\(cdStr(item, "level")) br=\(cdInt(item, "br")) url为空=\((item["url"] as? String ?? "").isEmpty)，降档继续")

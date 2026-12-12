@@ -35,6 +35,11 @@ private struct PlayerContentView: View {
     /// 所选音质档（与“我的-默认音质”同一 UserDefaults，默认高品质；
     /// 实际播出的档看 engine.streamQuality，歌手行下小字显示）。
     @State private var audioQuality = AudioQuality.current
+    /// 播放器样式：traditional=传统播放器（封面流+舞台背景），
+    /// new=新播放页（全屏封面）。两者独立保留、入口切换、音乐不中断；
+    /// 舞台独立（舞台页单独全屏，传统页舞台作背景，新页不叠舞台）。
+    @AppStorage("colder.playerStyle") private var playerStyle = "new"
+    private var isNewStyle: Bool { playerStyle == "new" } // traditional=截图全屏封面款, new=封面流款
 
     private var track: Track? { engine.currentTrack }
 
@@ -45,11 +50,9 @@ private struct PlayerContentView: View {
             let itemSize = isLandscape ? min(200, geo.size.height * 0.42) : min(228, width * 0.54)
             ZStack(alignment: .topLeading) {
                 // 背景：舞台开时是舞台画面，关时是深色渐变。
-                if !isLandscape {
-                    // 竖屏按截图：全屏封面铺满（舞台入口保留在图标行/顶栏，
-                    // 舞台页全屏看特效；横屏舞台背景照旧）。
+                if !isLandscape && !isNewStyle {
                     portraitCoverBackground
-                } else if stageEnabled {
+                } else if isLandscape && stageEnabled {
                     StageView(bridge: bridge).id(stageMountID)
                 } else if isLandscape {
                     // 无舞台/经典时横屏用当前封面高斯模糊铺满+暗化。
@@ -85,6 +88,9 @@ private struct PlayerContentView: View {
                     topBar
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
+                    if isNewStyle {
+                        traditionalPortrait(width: width, itemSize: itemSize)
+                    } else {
                     Spacer()
                     // 中间当前歌词两行（当前行大、下一行小）
                     VStack(spacing: 8) {
@@ -186,6 +192,7 @@ private struct PlayerContentView: View {
                         }.accessibilityLabel("播放队列")
                     }
                     .padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 26)
+                    }
                     }
                 }
                 .frame(width: width, height: geo.size.height, alignment: .topLeading)
@@ -623,7 +630,15 @@ private struct PlayerContentView: View {
             }
             .accessibilityLabel("关闭播放器")
             Spacer()
-            Button { showStagePicker = true } label: {
+            Button {
+                playerStyle = isNewStyle ? "traditional" : "new"
+                AppLog.info("播放器", "切换播放器样式=\(playerStyle)")
+            } label: {
+                Text(isNewStyle ? "传统" : "新版").font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white).padding(.horizontal, 12).frame(height: 36)
+                    .colderGlass(cornerRadius: 18, dark: true)
+            }.accessibilityLabel("切换传统/新版播放器")
+            Button { showStagePage = true } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "square.grid.2x2")
                     Text(stageEnabled ? bridge.currentForm.name : "舞台：关")
@@ -634,7 +649,7 @@ private struct PlayerContentView: View {
                 .frame(height: 36)
                 .colderGlass(cornerRadius: 18, dark: true)
             }
-            .accessibilityLabel("选择舞台特效")
+            .accessibilityLabel("打开独立舞台页")
             // 单独舞台页入口（照 lizikun 舞台页：齿轮控制器+九宫格选特效
             // 都在舞台页顶行；这里静雪按钮选特效、这个按钮进舞台页，
             // 两个单独入口）。竖屏横屏顶栏同一套，都有入口。
@@ -840,6 +855,33 @@ private struct PlayerContentView: View {
     }
 
 
+
+    private func traditionalPortrait(width: CGFloat, itemSize: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            CoverFlowView(engine: engine, itemSize: itemSize)
+                .frame(width: width).padding(.top, 6)
+            titleBlock.padding(.top, 8)
+            if let error = engine.errorMessage {
+                Button { engine.retry() } label: {
+                    Text(error).font(.system(size: 13)).foregroundStyle(.red)
+                        .lineLimit(2).multilineTextAlignment(.center).padding(.horizontal, 24)
+                }.padding(.top, 4)
+            }
+            ZStack {
+                LyricsPanelView(engine: engine)
+                if showQueue {
+                    QueuePanelView(engine: engine) { showQueue = false }
+                        .padding(.horizontal, 12).padding(.vertical, 4)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(.top, 4)
+            artistBlock
+            bottomDock(width: width - 56)
+                .padding(.horizontal, 12).padding(.vertical, 12)
+                .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 24))
+                .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 16)
+        }
+    }
     private var portraitCoverBackground: some View {
         ZStack {
             Color.black
