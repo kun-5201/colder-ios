@@ -102,6 +102,18 @@ enum ColderKeychain {
         return String(data: data, encoding: .utf8)
     }
 
+    /// 通用字符串凭证（如哲风 cookies）：account 自定，只存本机 Keychain。
+    @discardableResult
+    static func saveString(_ value: String, account: String) -> Bool {
+        guard let data = value.data(using: .utf8) else { return false }
+        return save(data: data, account: account)
+    }
+    static func loadString(account: String) -> String? {
+        guard let data = loadData(account: account) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+    static func deleteString(account: String) { delete(account: account) }
+
     // MARK: 底层
 
     @discardableResult

@@ -291,8 +291,19 @@ actor WallpaperService {
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("https://haowallpaper.com/homeView?isSel=false&page=1", forHTTPHeaderField: "Referer")
-        let millis = Int(Date().timeIntervalSince1970 * 1000)
-        req.setValue("ack_\(millis)\(Int.random(in: 0...999_999_999))", forHTTPHeaderField: "token")
+        if let cookie = HaoCookieStore.cookie {
+            // 用户 App 内自填、只存本机 Keychain；不内置不上传不记日志。
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            if let token = HaoCookieStore.token(from: cookie) {
+                req.setValue(token, forHTTPHeaderField: "token")
+            } else {
+                let millis = Int(Date().timeIntervalSince1970 * 1000)
+                req.setValue("ack_\(millis)\(Int.random(in: 0...999_999_999))", forHTTPHeaderField: "token")
+            }
+        } else {
+            let millis = Int(Date().timeIntervalSince1970 * 1000)
+            req.setValue("ack_\(millis)\(Int.random(in: 0...999_999_999))", forHTTPHeaderField: "token")
+        }
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let env = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
