@@ -533,7 +533,7 @@ final class PlaybackStore: ObservableObject {
                 platform: track.platform.rawValue, id: track.sid,
                 quality: AudioQuality.current.rawValue)
             if ColderDiskCache.isEnabled,
-               let file = ColderDiskCache.cachedFile(kind: .audio, key: cacheKey) {
+               let file = ColderDiskCache.cachedAudioFile(key: cacheKey) {
                 AppLog.info("缓存", "歌曲音频缓存命中 《\(track.title)》 直接播本地")
                 self.streamQuality = "缓存"
                 self.isFromLX = false
@@ -720,6 +720,20 @@ final class PlaybackStore: ObservableObject {
         guard gen == generation, player.currentItem === item, let track = currentTrack else { return }
         guard lastFailedItemID != ObjectIdentifier(item) else { return }
         lastFailedItemID = ObjectIdentifier(item)
+        if player.currentItem?.asset is AVURLAsset,
+           let assetURL = (player.currentItem?.asset as? AVURLAsset)?.url, assetURL.isFileURL {
+            // 本地缓存文件播不开（损坏/格式不对）：删缓存重新取链一次，
+            // 不再每次点都撞同一坏文件 Cannot Open。
+            let key = ColderDiskCache.audioKey(
+                platform: track.platform.rawValue, id: track.sid,
+                quality: AudioQuality.current.rawValue)
+            ColderDiskCache.removeAudio(key: key)
+            AppLog.warn("播放", "本地缓存播放失败，已删缓存重新取链 《\(track.title)》")
+            if let idx = queue.firstIndex(where: { $0.id == track.id }) {
+                playAt(index: idx)
+                return
+            }
+        }
         if !proxyTried, let direct = currentDirectURL,
            direct.scheme == "http" || direct.scheme == "https" {
             proxyTried = true
