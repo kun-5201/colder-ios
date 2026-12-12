@@ -333,13 +333,26 @@ final class NeteaseAPIService: PlatformService {
     // MARK: PlatformService
 
     func recommend() async throws -> [Track] {
-        do {
-            let data = try await weapiRequest("/personalized/newsong", [:])
+        // 候选池尽量大（发现页每日一批从池里按日期切）：登录态先并
+        // 每日推荐（按日期更新），再并新歌速递 limit=100；旧版只拉
+        // 默认条数取前 30，天天同一批。
+        var pool: [Track] = []
+        var seen = Set<String>()
+        func merge(_ tracks: [Track]) {
+            for tr in tracks where seen.insert(tr.id).inserted { pool.append(tr) }
+        }
+        if !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty {
+            if let data = try? await weapiRequest("/v1/discovery/recommend/songs", [:]) {
+                let daily = cdArr(cdDict(data, "data"), "dailySongs")
+                merge(daily.compactMap { toTrack($0) })
+            }
+        }
+        if let data = try? await weapiRequest("/personalized/newsong", ["limit": 100]) {
             let items = cdArr(data, "result")
-            let tracks = items.map { cdDict($0, "song").isEmpty ? $0 : cdDict($0, "song") }
-                .compactMap { toTrack($0) }
-            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
-        } catch { /* 推荐接口不通时退回热门搜索，不抛错 */ }
+            merge(items.map { cdDict($0, "song").isEmpty ? $0 : cdDict($0, "song") }
+                .compactMap { toTrack($0) })
+        }
+        if !pool.isEmpty { return Array(pool.prefix(100)) }
         return try await search("周杰伦")
     }
 

@@ -571,31 +571,30 @@ final class KugouAPIService: PlatformService {
     // MARK: - 推荐
 
     func recommend() async throws -> [Track] {
-        // 1) 单曲卡片推荐
-        do {
-            let res = try await gateway(path: "/youth/v1/song/single_card_recommend", method: "POST",
+        // 三路并池（单曲卡片/每日推荐/新歌速递）：旧版首路成功就返回
+        // 前 30，天天那几首；并池后发现页按日期切批才有得换。
+        var pool: [Track] = []
+        var seen = Set<String>()
+        func merge(_ tracks: [Track]) {
+            for tr in tracks where seen.insert(tr.id).inserted { pool.append(tr) }
+        }
+        if let res = try? await gateway(path: "/youth/v1/song/single_card_recommend", method: "POST",
                                         params: ["card_id": "3005", "area_code": "1", "platform": "ios",
-                                                 "module_id": "1", "ver": "v2", "pagesize": "20"],
-                                        body: .o([("tagid", .s("")), ("u_info", .s("")), ("source_mixsong", .s(""))]))
-            let tracks = Self.firstSongArray(res.json).compactMap { kugouTrack($0) }
-            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
-        } catch { /* 掉到备选 */ }
-        // 2) 每日推荐（可能已废弃，回 error 200101 时继续掉）
-        do {
-            let res = try await gateway(path: "/everyday_song_recommend", method: "POST",
+                                                 "module_id": "1", "ver": "v2", "pagesize": "60"],
+                                        body: .o([("tagid", .s("")), ("u_info", .s("")), ("source_mixsong", .s(""))])) {
+            merge(Self.firstSongArray(res.json).compactMap { kugouTrack($0) })
+        }
+        if let res = try? await gateway(path: "/everyday_song_recommend", method: "POST",
                                         params: ["platform": "ios"],
-                                        xRouter: "everydayrec.service.kugou.com")
-            let tracks = Self.firstSongArray(res.json).compactMap { kugouTrack($0) }
-            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
-        } catch { /* 掉到备选 */ }
-        // 3) 新歌速递
-        do {
-            let res = try await gateway(path: "/musicadservice/container/v1/newsong_publish", method: "POST",
-                                        body: .o([("rank_id", .i(21608))]))
-            let tracks = Self.firstSongArray(res.json).compactMap { kugouTrack($0) }
-            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
-        } catch { /* 掉到热门搜索 */ }
-        // 退回方案：搜索热门词顶上。
+                                        xRouter: "everydayrec.service.kugou.com") {
+            merge(Self.firstSongArray(res.json).compactMap { kugouTrack($0) })
+        }
+        if pool.count < 30,
+           let res = try? await gateway(path: "/musicadservice/container/v1/newsong_publish", method: "POST",
+                                        body: .o([("rank_id", .i(21608))])) {
+            merge(Self.firstSongArray(res.json).compactMap { kugouTrack($0) })
+        }
+        if !pool.isEmpty { return Array(pool.prefix(100)) }
         return try await search("周杰伦")
     }
 

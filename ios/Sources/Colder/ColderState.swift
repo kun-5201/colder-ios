@@ -30,6 +30,14 @@ final class ColderState: ObservableObject {
 
     private let historyKey = "colder.history.v1"
     private var loadingPlatforms: Set<Platform> = []
+    // 发现页每日一批（2026-12-13 用户定）：按日期拉新、跨天自动换，
+    // 下拉换批。池子是上游最新拉回的候选（可多于展示的 30 首），
+    // 当天顺序由日期+平台种子定死（同一天进页稳定），下拉只推进
+    // 批次偏移切下一段；跨天批次归零、旧池丢弃重拉。
+    private var recommendationPools: [Platform: [Track]] = [:]
+    private var recommendationBatch: [Platform: Int] = [:]
+    private var recommendationDay: [Platform: String] = [:]
+    private var recommendationTasks: [Platform: (id: UUID, task: Task<Void, Never>)] = [:]
     private var authCancellable: AnyCancellable?
 
     init() {
@@ -69,30 +77,137 @@ final class ColderState: ObservableObject {
         Task { await loadRecommendations(for: platform) }
     }
 
-    func loadRecommendations(for platform: Platform) async {
-        guard !loadingPlatforms.contains(platform) else { return }
-        loadingPlatforms.insert(platform)
-        defer { loadingPlatforms.remove(platform) }
-        let tracks = await platforms.recommend(for: platform)
-        if !tracks.isEmpty { recommendations[platform] = tracks }
+    /// 本地日期键（yyyy-MM-dd）：发现页每日一批的种子与跨天判据。
+    static func recommendationDayKey(_ date: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone.current
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
     }
 
-    /// 首页下滑加载更多推荐歌曲：再拉一批推荐，去重后追加。
-    /// 返回实际新增条数（0 = 上游没有新歌了，界面停在现有列表）。
+    /// 当天顺序：日期+平台种子洗牌（同一天稳定、跨天自动换序，
+    /// 上游回同一份榜单也不会天天同序同批）。
+    private static func dailyOrder(_ pool: [Track], platform: Platform, day: String) -> [Track] {
+        var seed: UInt64 = 0xcbf29ce484222325
+        for byte in "\(day)|\(platform.rawValue)".utf8 {
+            seed ^= UInt64(byte)
+            seed &*= 0x100000001b3
+        }
+        var rngState = seed
+        func nextRandom() -> UInt64 {
+            rngState &+= 0x9e3779b97f4a7c15
+            var z = rngState
+            z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+            z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+            return z ^ (z >> 31)
+        }
+        var out = pool
+        guard out.count > 1 else { return out }
+        for i in stride(from: out.count - 1, through: 1, by: -1) {
+            let j = Int(nextRandom() % UInt64(i + 1))
+            out.swapAt(i, j)
+        }
+        return out
+    }
+
+    /// 从当天顺序里切一批：池子大于展示数时整批不重叠轮换；
+    /// 池子只有一批时按首屏 9 首步进旋转，下拉首屏必换。
+    private static func dailyBatch(pool: [Track], platform: Platform, day: String, batch: Int) -> [Track] {
+        let ordered = dailyOrder(pool, platform: platform, day: day)
+        guard !ordered.isEmpty else { return [] }
+        let count = min(30, ordered.count)
+        let step = ordered.count > count ? count : min(9, ordered.count)
+        let offset = (batch * step) % ordered.count
+        let rotated = Array(ordered[offset...]) + Array(ordered[..<offset])
+        return Array(rotated.prefix(count))
+    }
+
+    /// 拉推荐。force = 进页/切平台拿最新（重拉池子、批次不变）；
+    /// nextBatch = 下拉换批（重拉池子并推进批次）；跨天自动归零重拉。
+    /// 在飞请求：普通调用等它完成，force/nextBatch 排在它后面再拉一轮，
+    /// 不再像旧版那样撞上 loading 标记直接返回旧数据。
+    func loadRecommendations(for platform: Platform, force: Bool = false, nextBatch: Bool = false) async {
+        let today = Self.recommendationDayKey()
+        let dayChanged = recommendationDay[platform] != nil && recommendationDay[platform] != today
+        if !force && !nextBatch && !dayChanged, let existing = recommendationTasks[platform] {
+            await existing.task.value
+            return
+        }
+        if !force && !nextBatch && !dayChanged && recommendationDay[platform] == today
+            && !(recommendationPools[platform] ?? []).isEmpty {
+            return
+        }
+        let previous = recommendationTasks[platform]?.task
+        let id = UUID()
+        let task = Task { @MainActor in
+            await previous?.value
+            let day = Self.recommendationDayKey()
+            let crossedDay = self.recommendationDay[platform] != day
+            if crossedDay {
+                self.recommendationDay[platform] = day
+                self.recommendationBatch[platform] = 0
+                self.recommendationPools[platform] = []
+            }
+            if nextBatch {
+                self.recommendationBatch[platform] = (self.recommendationBatch[platform] ?? 0) + 1
+            }
+            let fetched = await self.platforms.recommend(for: platform)
+            var pool = self.recommendationPools[platform] ?? []
+            if !fetched.isEmpty {
+                // 新拉的排前面并入池子去重：下拉多次池子越攒越大，
+                // 批次轮换才有新歌可换；跨天上面已清旧池。
+                var seen = Set<String>()
+                pool = (fetched + pool).filter { seen.insert($0.id).inserted }
+                if pool.count > 200 { pool = Array(pool.prefix(200)) }
+                self.recommendationPools[platform] = pool
+            }
+            let batch = self.recommendationBatch[platform] ?? 0
+            if !pool.isEmpty {
+                self.recommendations[platform] = Self.dailyBatch(
+                    pool: pool, platform: platform, day: day, batch: batch)
+            }
+            AppLog.info("推荐", "\(platform.displayName) 日期=\(day) 批次=\(batch) 拉回=\(fetched.count) 池=\(pool.count) 展示=\(self.recommendations[platform]?.count ?? 0) 首首=\(self.recommendations[platform]?.first?.title ?? "无")")
+        }
+        recommendationTasks[platform] = (id: id, task: task)
+        await task.value
+        if recommendationTasks[platform]?.id == id {
+            recommendationTasks.removeValue(forKey: platform)
+        }
+    }
+
+    /// 首页下滑加载更多：先从当天池子里补没展示过的歌，
+    /// 池子补完再拉一轮新池合并后补。返回实际新增条数。
     @discardableResult
     func loadMoreRecommendations(for platform: Platform) async -> Int {
         guard !loadingPlatforms.contains(platform) else { return 0 }
         loadingPlatforms.insert(platform)
         defer { loadingPlatforms.remove(platform) }
-        let more = await platforms.recommend(for: platform)
-        var current = recommendations[platform] ?? []
-        let seen = Set(current.map(\.id))
-        let fresh = more.filter { !seen.contains($0.id) }
-        if !fresh.isEmpty {
-            current.append(contentsOf: fresh)
-            recommendations[platform] = current
+        let today = Self.recommendationDayKey()
+        func unseen() -> [Track] {
+            let shown = Set((recommendations[platform] ?? []).map(\.id))
+            return Self.dailyOrder(recommendationPools[platform] ?? [], platform: platform, day: today)
+                .filter { !shown.contains($0.id) }
         }
-        return fresh.count
+        var fresh = unseen()
+        if fresh.isEmpty {
+            let fetched = await platforms.recommend(for: platform)
+            if !fetched.isEmpty {
+                var seen = Set<String>()
+                var pool = (fetched + (recommendationPools[platform] ?? []))
+                    .filter { seen.insert($0.id).inserted }
+                if pool.count > 200 { pool = Array(pool.prefix(200)) }
+                recommendationPools[platform] = pool
+                if recommendationDay[platform] == nil { recommendationDay[platform] = today }
+                fresh = unseen()
+            }
+        }
+        let add = Array(fresh.prefix(30))
+        if !add.isEmpty {
+            recommendations[platform] = (recommendations[platform] ?? []) + add
+        }
+        return add.count
     }
 
     /// 歌单页：推荐歌单 + 我的歌单（未登录我的歌单为空，界面提示去“我”登录）。

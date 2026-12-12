@@ -194,20 +194,22 @@ final class BodianAPIService: PlatformService {
     }
 
     func recommend() async throws -> [Track] {
-        // 1) 个人 FM（GET；POST 会被上游拒 500 Service error，实测确认）
-        do {
-            let data = try await dataOf(path: "/api/service/music/recommendList")
-            let tracks = cdArr(data, "musicList").compactMap { bodianTrack($0) }
-            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
-        } catch { /* 掉到备选 */ }
-        // 2) 「潮趣日推」
-        do {
-            let data = try await dataOf(path: "/api/service/home/aiPlaylistDetail",
-                                        params: [("index", "0")])
-            let tracks = cdArr(data, "musicList").compactMap { bodianTrack($0) }
-            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
-        } catch { /* 掉到热门搜索 */ }
-        // 退回方案：搜索热门词顶上。
+        // 个人 FM + 潮趣日推多 index 并池，旧版首路成功取前 30 不换。
+        var pool: [Track] = []
+        var seen = Set<String>()
+        func merge(_ tracks: [Track]) {
+            for tr in tracks where seen.insert(tr.id).inserted { pool.append(tr) }
+        }
+        if let data = try? await dataOf(path: "/api/service/music/recommendList") {
+            merge(cdArr(data, "musicList").compactMap { bodianTrack($0) })
+        }
+        for idx in 0..<3 where pool.count < 60 {
+            if let data = try? await dataOf(path: "/api/service/home/aiPlaylistDetail",
+                                            params: [("index", String(idx))]) {
+                merge(cdArr(data, "musicList").compactMap { bodianTrack($0) })
+            }
+        }
+        if !pool.isEmpty { return Array(pool.prefix(100)) }
         return try await search("周杰伦")
     }
 

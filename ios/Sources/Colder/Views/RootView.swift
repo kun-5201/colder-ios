@@ -30,7 +30,7 @@ struct RootView: View {
         VStack(spacing: 0) {
             ZStack {
                 HomeView().opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0)
-                DiscoverView().opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1)
+                DiscoverView(isActive: tab == 1).opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1)
                 PlaylistsView().opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2)
                 ChartsView().opacity(tab == 3 ? 1 : 0).allowsHitTesting(tab == 3)
                 MeView().opacity(tab == 4 ? 1 : 0).allowsHitTesting(tab == 4)

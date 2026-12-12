@@ -141,12 +141,16 @@ enum ColderHTTP {
         let c = URLSessionConfiguration.default
         c.httpShouldSetCookies = false
         c.httpCookieAcceptPolicy = .never
+        // 平台接口全是动态数据：禁用 URLCache，否则发现页下拉/切平台
+        // 可能直接吃旧响应、一直那几首歌（2026-12-13 用户报）。
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.urlCache = nil
         return URLSession(configuration: c)
     }()
 
     static func fetch(url: URL, headers: [String: String] = [:], method: String = "GET",
                       body: Data? = nil, timeout: TimeInterval = 20) async throws -> (Data, HTTPURLResponse) {
-        var req = URLRequest(url: url, timeoutInterval: timeout)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = method
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = body

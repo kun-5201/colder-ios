@@ -74,6 +74,9 @@ final class QishuiAPIService: PlatformService {
     /// 不落盘、不过期清理；失效时 streamURL 回落 mget，mget 拿到新的
     /// player_info 会覆盖这里。
     private var playerInfoCache: [String: [String: Any]] = [:]
+    /// feed 请求计数：旧版每次都 is_first_request=true + count=1，
+    /// 上游每次回同一首批；照 lizi feed 状态递增才往下翻新批。
+    private var feedRequestCount = 0
 
     private func deviceId() -> String {
         ColderDevice.persistedID(key: "colder.qishui.deviceId") {
@@ -321,17 +324,19 @@ final class QishuiAPIService: PlatformService {
     // MARK: PlatformService
 
     func recommend() async throws -> [Track] {
+        feedRequestCount += 1
+        let n = feedRequestCount
         let data = try await platform(path: "/feed/song-tab/", body: [
-            "played_media": [], "is_first_request": true,
-            "with_client_cache": false, "is_did_first_request": false, "count": 20,
+            "played_media": [], "is_first_request": n == 1,
+            "with_client_cache": n != 1, "is_did_first_request": false, "count": 50,
             "feed_preference": ["scene_mode_id": NSNull(), "scene_mode_select_time": NSNull(),
-                                "preference_mode": NSNull(), "total_request_count": 1,
-                                "preference_mode_request_count": 1, "current_mode_request_count": 1],
+                                "preference_mode": NSNull(), "total_request_count": n,
+                                "preference_mode_request_count": n, "current_mode_request_count": n],
         ])
         guard let items = data["items"] as? [[String: Any]] else { return [] }
         let tracks = items.filter { cdStr($0, "type").isEmpty || cdStr($0, "type") == "track" }
             .compactMap { qishuiTrack($0) }
-        if !tracks.isEmpty { return Array(tracks.prefix(30)) }
+        if !tracks.isEmpty { return Array(tracks.prefix(100)) }
         // 退回方案：搜索热门词顶上。
         return try await search("周杰伦")
     }

@@ -7,7 +7,12 @@ import SwiftUI
 /// 加载中/空/失败重试状态齐全；文字先显示、封面后渲染（组件已保证）；
 /// 界面里不写构建日期、版本号。
 struct DiscoverView: View {
+    /// 是否当前 tab。根视图 ZStack 保活所有页，onAppear/task 只在
+    /// 启动跑一次——进页刷新必须靠 isActive 变化触发（旧版发现页
+    /// 进多少次都是启动那批，就是这个原因）。
+    var isActive: Bool = false
     @EnvironmentObject private var state: ColderState
+    @Environment(\.scenePhase) private var scenePhase
     /// 本页选中的平台（默认跟随首页当前平台，落雪时回落网易云）。
     @State private var platform: Platform = .netease
     @State private var didSyncPlatform = false
@@ -102,7 +107,8 @@ struct DiscoverView: View {
                 }
             }
             .refreshable {
-                await reload()
+                // 下拉换批：推进批次切下一段（同日顺序定死，必换）
+                await reload(nextBatch: true)
             }
             .navigationBarHidden(true)
         }
@@ -116,13 +122,31 @@ struct DiscoverView: View {
             }
         }
         .task(id: platform) {
+            // 切平台重拉最新（保活页 task 只随 platform 变触发；
+            // 非当前页不预拉，进页时 isActive 再拉）
+            guard isActive else { return }
             await reload()
+        }
+        .onChange(of: isActive) { active in
+            // 每次进发现页拉最新：跨天自动换新批，当天同批更新池子
+            if active { Task { await reload() } }
+        }
+        .onChange(of: scenePhase) { phase in
+            // App 跨天挂后台回前台且正停在发现页：日期变了自动换
+            if phase == .active && isActive { Task { await reload() } }
         }
     }
 
     /// 平台切换 chip（照首页 platformChip：圆点 + 平台名，选中态 accent）。
     private func platformChip(_ p: Platform) -> some View {
-        Button { platform = p } label: {
+        Button {
+            if platform == p {
+                // 点当前平台 = 换一批
+                Task { await reload(nextBatch: true) }
+            } else {
+                platform = p
+            }
+        } label: {
             HStack(spacing: 6) {
                 Circle()
                     .fill(platformColor(p))
@@ -193,13 +217,20 @@ struct DiscoverView: View {
         .padding(.vertical, 56)
     }
 
-    private func reload() async {
+    @State private var reloadToken = UUID()
+
+    private func reload(nextBatch: Bool = false) async {
+        let target = platform
+        let token = UUID()
+        reloadToken = token
         isLoading = true
         loadFailed = false
         loadError = nil
-        await state.loadRecommendations(for: platform)
-        loadError = ColderLoadErrors.message(platform: platform, kind: .recommend)
+        await state.loadRecommendations(for: target, force: true, nextBatch: nextBatch)
+        // 期间切了平台/又下拉：旧结果不许覆盖新一轮的界面状态
+        guard reloadToken == token, platform == target else { return }
+        loadError = ColderLoadErrors.message(platform: target, kind: .recommend)
         isLoading = false
-        loadFailed = (state.recommendations[platform] ?? []).isEmpty
+        loadFailed = (state.recommendations[target] ?? []).isEmpty
     }
 }

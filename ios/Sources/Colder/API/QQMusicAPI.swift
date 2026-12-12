@@ -1,5 +1,7 @@
 import Foundation
 import Compression
+import CommonCrypto
+import CryptoKit
 
 // MARK: - QQ 音乐
 //
@@ -206,7 +208,7 @@ final class QQMusicAPIService: PlatformService {
                 : musicuAnon(module: "newsong.NewSongServer", method: "get_new_song_info", param: param))
             let songs = cdArr(data, "songlist")
             let tracks = songs.compactMap { qqTrack($0) }
-            if !tracks.isEmpty { return Array(tracks.prefix(30)) }
+            if !tracks.isEmpty { return Array(tracks.prefix(100)) }
         } catch { /* 推荐不通时退回热门搜索 */ }
         return try await search("周杰伦")
     }
@@ -907,59 +909,211 @@ final class QQMusicAPIService: PlatformService {
         return d
     }
 
+    // MARK: QQ 云盘深挖（2026-12-13，对照 Coda 0.1.6）
+    //
+    // Coda 二进制无 GetCloudSongList；其 QQ 协议出处（包内
+    // ThirdPartyNotices/QQMusicProtocolReferences.md）是
+    // yakult-green-tea/qq-music-api（云盘走
+    // music.WeiyunMusic.WeiyunMusicRead/GetMatchAudio，android comm，
+    // 2026-10 实测两账号回 200）+ jixunmoe/qmweb-sign（网页 zzc 签名
+    // + ag-1 加密，musics.fcg）。旧版只打网页版
+    // music.cloud.CloudSvr/GetCloudSongList 且无签名，真机全构造
+    // 500003/860100001。本地匿名实测：GetMatchAudio 回 code=1000
+    // （模块在、缺登录），GetCloudSongList 回 500003/860100001。
+    // 本版顺序：GetMatchAudio（yakult 精确 comm：无 uin/g_tk/guid，
+    // 最小 Cookie；loginType 归一值与 6 各试）→ 网页签名 ag-1
+    // CloudSvr → 旧构造兜底。逐路记 code/subcode，真机日志定卡点。
+
+    /// yakult buildAndroidComm 精确版：comm 不带 uin/g_tk/guid，
+    /// Cookie 只带 uin/qqmusic_uin/qm_keyst/qqmusic_key 四项。
+    private func qqCloudMatchAudio(loginType: Int, page: Int) async throws -> [String: Any] {
+        let d = device
+        let comm: [String: Any] = [
+            "ct": 11, "cv": 14090008, "v": 14090008, "chid": "10003505",
+            "tmeAppID": "qqmusic", "QIMEI": "", "QIMEI36": "",
+            "OpenUDID": d.openUdid, "udid": d.openUdid, "OpenUDID2": d.openUdid,
+            "aid": d.androidId, "os_ver": "10", "phonetype": "MI 6",
+            "devicelevel": "29", "newdevicelevel": "29", "rom": d.fingerprint,
+            "qq": credentialMusicId(), "authst": credential["musickey"] ?? "",
+            "tmeLoginType": loginType,
+        ]
+        let cookie = [
+            "uin=\(credentialMusicId())",
+            "qqmusic_uin=\(credentialMusicId())",
+            "qm_keyst=\(credential["musickey"] ?? "")",
+            "qqmusic_key=\(credential["musickey"] ?? "")",
+        ].joined(separator: "; ")
+        return try await musicu(
+            comm: comm,
+            module: "music.WeiyunMusic.WeiyunMusicRead",
+            method: "GetMatchAudio",
+            // page_size=2000 是上游实测页长，别的页长没验过不改
+            param: ["uin": credentialMusicId(), "file_id": "",
+                    "page_no": page, "page_size": 2000],
+            headers: ["User-Agent": Self.qqUA, "Cookie": cookie],
+            timeout: 15)
+    }
+
+    /// 网页 zzc 签名（qmweb-sign 算法，只学流程重写）：
+    /// SHA1 大写 hex 取位 + scramble XOR 后 base64 去符号。
+    private static func zzcSign(_ payload: String) -> String {
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
+        let bytes = Array(payload.utf8)
+        bytes.withUnsafeBufferPointer { ptr in
+            _ = CC_SHA1(ptr.baseAddress, CC_LONG(bytes.count), &digest)
+        }
+        let hash = digest.map { String(format: "%02X", $0) }.joined()
+        let hashChars = Array(hash)
+        let part1 = [23, 14, 6, 36, 16, 7, 19].map { String(hashChars[$0]) }.joined()
+        let part2 = [16, 1, 32, 12, 19, 27, 8, 5].map { String(hashChars[$0]) }.joined()
+        let scramble: [UInt8] = [89, 39, 179, 150, 218, 82, 58, 252, 177,
+                                 52, 186, 123, 120, 64, 242, 133, 143, 161, 121, 179]
+        var part3 = Data(count: 20)
+        for (i, v) in scramble.enumerated() {
+            part3[i] = v ^ digest[i]
+        }
+        let b64 = part3.base64EncodedString()
+            .filter { !"\\/+= ".contains($0) }
+        return "zzc\(part1)\(b64)\(part2)".lowercased()
+    }
+
+    /// 网页签名通道：POST u6 musics.fcg?encoding=ag-1&sign=zzc，
+    /// body 是 ag-1（AES-128-GCM，nonce+ciphertext+tag 后 base64），
+    /// 回包 ag-1 响应 XOR 解码。打网页版云盘 CloudSvr。
+    private func qqCloudWebSigned(param: [String: Any]) async throws -> [String: Any] {
+        let payloadObj: [String: Any] = [
+            "comm": ["ct": 24, "cv": 4747474, "format": "json",
+                     "inCharset": "utf-8", "outCharset": "utf-8", "notice": 0,
+                     "platform": "yqq.json", "needNewCode": 1,
+                     "uin": credentialMusicId(),
+                     "g_tk_new_20200303": qqGtk(), "g_tk": qqGtk()],
+            "req_1": ["module": "music.cloud.CloudSvr",
+                      "method": "GetCloudSongList", "param": param],
+        ]
+        guard let payloadData = ColderHTTP.jsonData(payloadObj),
+              let payload = String(data: payloadData, encoding: .utf8) else {
+            throw colderError("QQ 云盘签名请求构造失败")
+        }
+        let requestKey: [UInt8] = [0xbd, 0x30, 0x5f, 0x10, 0xd0, 0xff, 0x74, 0xb6,
+                                   0xef, 0x54, 0xda, 0xb8, 0x35, 0xb5, 0xe1, 0xcf]
+        let sealed = try AES.GCM.seal(payloadData,
+                                      using: SymmetricKey(data: Data(requestKey)))
+        guard let combined = sealed.combined else {
+            throw colderError("QQ 云盘 ag-1 加密失败")
+        }
+        let sign = Self.zzcSign(payload)
+        let ts = Int(Date().timeIntervalSince1970 * 1000)
+        guard let url = URL(string: "https://u6.y.qq.com/cgi-bin/musics.fcg?_=\(ts)&encoding=ag-1&sign=\(sign)") else {
+            throw colderError("QQ 云盘签名请求构造失败")
+        }
+        var headers: [String: String] = [
+            "Referer": "https://y.qq.com/",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            "Content-Type": "text/plain",
+        ]
+        if let cookie = ColderCredentials.cookieHeader(for: .qq) { headers["Cookie"] = cookie }
+        let (respData, resp) = try await ColderHTTP.fetch(
+            url: url, headers: headers, method: "POST",
+            body: Data(combined.base64EncodedString().utf8), timeout: 15)
+        guard resp.statusCode == 200 else {
+            throw colderError("QQ 云盘签名通道 HTTP \(resp.statusCode)")
+        }
+        // 回包可能是 ag-1 XOR 密文，也可能明文 JSON，两样都试
+        let responseKey: [UInt8] = [0x7a, 0x3f, 0x8c, 0x1d, 0x5e, 0x9b, 0x2f, 0x0a,
+                                    0x6c, 0x4d, 0x7e, 0x8b, 0x1f, 0x3a, 0x5c, 0x9d,
+                                    0x0e, 0x2b, 0x6f, 0x4a, 0x81]
+        var decoded = Data(count: respData.count)
+        for i in 0..<respData.count {
+            decoded[i] = respData[i] ^ responseKey[i % responseKey.count]
+        }
+        let obj = ColderHTTP.jsonObject(decoded) ?? ColderHTTP.jsonObject(respData)
+        guard let obj else { throw colderError("QQ 云盘签名通道回包无法解析") }
+        let req = (obj["req_1"] as? [String: Any]) ?? (obj["req_0"] as? [String: Any]) ?? [:]
+        let code = cdInt(req, "code"), subcode = cdInt(req, "subcode")
+        AppLog.info("云盘", "QQ 云盘 网页签名ag-1 code=\(code) subcode=\(subcode) req键=\(req.keys.sorted().joined(separator: ","))")
+        guard code == 0, let d = req["data"] as? [String: Any] else {
+            throw colderError("QQ 云盘签名通道拒绝 code=\(code) subcode=\(subcode)")
+        }
+        return d
+    }
+
+    /// GetMatchAudio 行解析：info_list[].song_info 是曲库格式；
+    /// matched=2 是自己上传的原文件（无曲库 mid），用 base64 文件名
+    /// 显示、sid 用 file_id/文件名，播不了上层走落雪不编假地址。
+    private func qqCloudMatchTracks(_ data: [String: Any]) -> [Track] {
+        cdArr(data, "info_list").compactMap { entry in
+            let song = cdDict(entry, "song_info")
+            if !song.isEmpty, let track = qqTrack(song, requireCover: false),
+               cdInt(entry, "matched") != 2 {
+                return track
+            }
+            var fileName = cdStr(entry, "filename")
+            if let raw = Data(base64Encoded: fileName),
+               let text = String(data: raw, encoding: .utf8),
+               !text.isEmpty, text.unicodeScalars.allSatisfy({ $0.value >= 0x20 }) {
+                fileName = text
+            }
+            let title = (fileName as NSString).deletingPathExtension
+            guard !title.isEmpty else { return nil }
+            let fileId = cdFirstStr(entry, "file_id", "fileId", "id")
+            return Track(
+                sid: fileId.isEmpty ? "cloud:\(fileName)" : fileId,
+                platform: .qq, title: title, artist: "云盘文件",
+                album: "", coverURL: nil, duration: 0)
+        }
+    }
+
     func cloudSongs(page: Int = 1, pageSize: Int = 100) async throws -> [Track] {
         guard isLoggedIn else { throw colderError("QQ 未登录，云盘不可用") }
-        var param: [String: Any] = [
-            "page": page, "pageSize": pageSize,
-            "offset": (page - 1) * pageSize, "limit": pageSize,
-            "start": (page - 1) * pageSize, "count": pageSize,
-        ]
-        if let enc = credential["encryptUin"], !enc.isEmpty { param["encryptUin"] = enc }
-        param["uin"] = credentialMusicId()
-        param["musicid"] = credentialMusicId()
-        AppLog.info("云盘", "QQ 云盘请求 musickey长度=\((credential["musickey"] ?? "").count) musicid长度=\(credentialMusicId().count) encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有") loginType=\(qqLoginType)(存量\(credential["loginType"] ?? "?"))")
-        // 网页版云盘 XHR 同款构造：GET musicu.fcg?format=json&data=
-        // {comm:{ct:24,cv:0},req_1:{module,method,param}} + 整罐 Cookie。
-        // 旧写法 android comm + req_0 POST 被拒（真机报 musicu 返回缺
-        // 数据，即 req_0 code 非 0）。本地实测未登录 req_1 code=500003
-        // subcode=860100001（需登录），构造本身通。
-        // 对照成功请求：我的歌单等走 musicuAuth（android comm ct=11 +
-        // authst=musickey + qq=musicid + tmeLoginType + 整罐 Cookie）能通；
-        // 网页构造 comm ct=24 真机回 500003/860100001 不认登录态。
-        // 故先 android 构造，失败再退网页构造；两路业务码都记日志。
-        // Coda 二进制无 GetCloudSongList（其云盘只有网易/酷狗），QQ 云盘
-        // 照网页版流程多构造依次试，逐路记业务码：android comm（同我的
-        // 歌单成功构造）→ 网页 comm ct24 POST req_0（uin/authst）→
-        // u6 主机 android comm → 网页 GET req_1。param 先全量、后最小
-        // （page/pageSize，防多余字段被拒）。
+        AppLog.info("云盘", "QQ 云盘请求 musickey长度=\((credential["musickey"] ?? "").count) musicid长度=\(credentialMusicId().count) encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有") loginType=\(qqLoginType)(存量\(credential["loginType"] ?? "?")) QIMEI=空")
         var minimalParam: [String: Any] = ["page": page, "pageSize": pageSize]
         if let enc = credential["encryptUin"], !enc.isEmpty { minimalParam["encryptUin"] = enc }
-        var attempts: [(String, () async throws -> [String: Any])] = []
-        attempts.append(("android全量", { try await self.musicuAuth(module: "music.cloud.CloudSvr", method: "GetCloudSongList", param: param) }))
-        attempts.append(("android最小", { try await self.musicuAuth(module: "music.cloud.CloudSvr", method: "GetCloudSongList", param: minimalParam) }))
-        attempts.append(("网页comm全量", { try await self.qqCloudComm24(param: param) }))
-        attempts.append(("网页comm最小", { try await self.qqCloudComm24(param: minimalParam) }))
-        attempts.append(("网页GET最小", { try await self.qqCloudWeb(param: minimalParam) }))
-        var data: [String: Any]?
+        var attempts: [(String, () async throws -> [Track])] = []
+        attempts.append(("GetMatchAudio loginType=\(qqLoginType)", {
+            let data = try await self.qqCloudMatchAudio(loginType: self.qqLoginType, page: page)
+            AppLog.info("云盘", "QQ 云盘 GetMatchAudio data键=\(data.keys.sorted().joined(separator: ",")) total=\(cdInt(data, "total")) has_more=\(cdInt(data, "has_more")) info_list=\(cdArr(data, "info_list").count)")
+            return self.qqCloudMatchTracks(data)
+        }))
+        if qqLoginType != 6 {
+            attempts.append(("GetMatchAudio loginType=6", {
+                let data = try await self.qqCloudMatchAudio(loginType: 6, page: page)
+                AppLog.info("云盘", "QQ 云盘 GetMatchAudio(6) data键=\(data.keys.sorted().joined(separator: ",")) total=\(cdInt(data, "total")) info_list=\(cdArr(data, "info_list").count)")
+                return self.qqCloudMatchTracks(data)
+            }))
+        }
+        attempts.append(("网页签名ag-1 CloudSvr", {
+            let data = try await self.qqCloudWebSigned(param: minimalParam)
+            return self.qqCloudLegacyTracks(data)
+        }))
+        attempts.append(("android最小 CloudSvr", {
+            let data = try await self.musicuAuth(module: "music.cloud.CloudSvr", method: "GetCloudSongList", param: minimalParam)
+            return self.qqCloudLegacyTracks(data)
+        }))
+        attempts.append(("网页GET最小 CloudSvr", {
+            let data = try await self.qqCloudWeb(param: minimalParam)
+            return self.qqCloudLegacyTracks(data)
+        }))
         var lastError: Error?
         for (name, attempt) in attempts {
             do {
-                data = try await attempt()
-                AppLog.info("云盘", "QQ 云盘 \(name) 成功 data键=\(data!.keys.sorted().joined(separator: ","))")
-                break
+                let tracks = try await attempt()
+                AppLog.info("云盘", "QQ 云盘 \(name) 成功 page=\(page) 归一化 \(tracks.count) 首")
+                return tracks
             } catch {
                 lastError = error
                 AppLog.warn("云盘", "QQ 云盘 \(name) 失败 page=\(page)：\(error.localizedDescription)")
             }
         }
-        guard let data else {
-            AppLog.error("云盘", "QQ 云盘 GetCloudSongList 全构造失败 page=\(page)：\(lastError?.localizedDescription ?? "未知") encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有") loginType=\(qqLoginType)(存量\(credential["loginType"] ?? "?"))")
-            throw colderError("QQ 云盘加载失败：\(lastError?.localizedDescription ?? "未知错误")")
-        }
+        AppLog.error("云盘", "QQ 云盘全构造失败 page=\(page)：\(lastError?.localizedDescription ?? "未知") loginType=\(qqLoginType)(存量\(credential["loginType"] ?? "?"))")
+        throw colderError("QQ 云盘加载失败：\(lastError?.localizedDescription ?? "未知错误")")
+    }
+
+    /// 旧 CloudSvr 行解析（songList 行字段多形态兜底）。
+    private func qqCloudLegacyTracks(_ data: [String: Any]) -> [Track] {
         var rows = cdArr(data, "songList")
         if rows.isEmpty { rows = cdArr(data, "songlist") }
         if rows.isEmpty { rows = cdArr(data, "list") }
-        let tracks = rows.compactMap { row -> Track? in
+        return rows.compactMap { row -> Track? in
             let mid = cdFirstStr(row, "songMid", "songmid", "mid", "strMediaMid", "mediaMid", "songId", "songid", "id")
             let title = cdFirstStr(row, "songName", "songname", "name", "title")
             guard !mid.isEmpty, !title.isEmpty else { return nil }
@@ -979,8 +1133,6 @@ final class QQMusicAPIService: PlatformService {
                 duration: TimeInterval(cdInt(row, "interval"))
             )
         }
-        AppLog.info("云盘", "QQ 云盘列表 page=\(page) 上游 \(rows.count) 行，归一化 \(tracks.count) 首 data键=\(data.keys.sorted().joined(separator: ","))")
-        return tracks
     }
 }
 
