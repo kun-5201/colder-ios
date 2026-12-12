@@ -45,8 +45,11 @@ private struct PlayerContentView: View {
             let itemSize = isLandscape ? min(200, geo.size.height * 0.42) : min(228, width * 0.54)
             ZStack(alignment: .topLeading) {
                 // 背景：舞台开时是舞台画面，关时是深色渐变。
-                if stageEnabled {
-                    // 舞台开启时舞台层仍在背景（横竖屏一样）。
+                if !isLandscape {
+                    // 竖屏按截图：全屏封面铺满（舞台入口保留在图标行/顶栏，
+                    // 舞台页全屏看特效；横屏舞台背景照旧）。
+                    portraitCoverBackground
+                } else if stageEnabled {
                     StageView(bridge: bridge).id(stageMountID)
                 } else if isLandscape {
                     // 无舞台/经典时横屏用当前封面高斯模糊铺满+暗化。
@@ -82,52 +85,107 @@ private struct PlayerContentView: View {
                     topBar
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
-
-                    CoverFlowView(engine: engine, itemSize: itemSize)
-                        .frame(width: width)
-                        .padding(.top, 6)
-
-                    titleBlock
-                        .padding(.top, 8)
-
+                    Spacer()
+                    // 中间当前歌词两行（当前行大、下一行小）
+                    VStack(spacing: 8) {
+                        Text(currentLyricText)
+                            .font(.system(size: 24, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .multilineTextAlignment(.center).lineLimit(2)
+                        Text(nextLyricText)
+                            .font(.system(size: 17))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .multilineTextAlignment(.center).lineLimit(1)
+                    }
+                    .padding(.horizontal, 28)
+                    .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
+                    Spacer().frame(height: 34)
                     if let error = engine.errorMessage {
                         Button { engine.retry() } label: {
-                            Text(error)
-                                .font(.system(size: 13))
-                                .foregroundStyle(.red)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 24)
-                        }
-                        .padding(.top, 4)
-                        .accessibilityHint("点按重试播放")
+                            Text(error).font(.system(size: 13)).foregroundStyle(.red)
+                                .lineLimit(2).multilineTextAlignment(.center)
+                        }.padding(.horizontal, 24).padding(.bottom, 6)
                     }
-
-                    // 歌词区是唯一弹性段；队列面板只盖住它，不遮控制行。
-                    ZStack {
-                        LyricsPanelView(engine: engine)
-                        if showQueue {
-                            QueuePanelView(engine: engine) { showQueue = false }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 4)
+                    if showQueue {
+                        QueuePanelView(engine: engine) { showQueue = false }
+                            .padding(.horizontal, 12).frame(height: 220)
+                    }
+                    // 左下歌名大字 + 歌手 + 真实标签（平台/实际音质/落雪源）
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(track?.title ?? "未在播放")
+                            .font(.system(size: 32, weight: .bold)).lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                        HStack(spacing: 8) {
+                            Text(track?.artist.isEmpty == false ? track!.artist : "—")
+                                .font(.system(size: 17)).foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
+                            if let track { tagChip(track.platform.displayName) }
+                            if let q = qualityBadgeText { tagChip(q) }
+                            if engine.isFromLX { tagChip("落雪源") }
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.top, 4)
-
-                    artistBlock
-                    bottomDock(width: width - 56)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 12)
-                        .background(.black.opacity(0.35),
-                                    in: RoundedRectangle(cornerRadius: 24))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 24)
-                                .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                        )
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .padding(.bottom, 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 22)
+                    // 功能图标行（只放真功能）
+                    HStack(spacing: 0) {
+                        Menu {
+                            Picker("音质", selection: Binding(get: { audioQuality }, set: { selectQuality($0) })) {
+                                ForEach(AudioQuality.allCases) { Text($0.displayName).tag($0) }
+                            }
+                        } label: { iconLabel("waveform", "音质") }
+                        Spacer()
+                        Button { showStagePicker = true } label: { iconLabel("square.grid.2x2", stageEnabled ? bridge.currentForm.name : "舞台") }
+                        Spacer()
+                        Button { showStagePage = true } label: { iconLabel("arrow.up.left.and.arrow.down.right", "舞台页") }
+                        Spacer()
+                        Button { engine.cycleRepeatMode() } label: {
+                            iconLabel(engine.repeatMode.iconName, engine.repeatMode == .off ? "顺序" : engine.repeatMode == .all ? "循环" : "单曲")
+                        }
+                        Spacer()
+                        Button { showQueue.toggle() } label: { iconLabel("list.bullet", "队列") }
+                    }
+                    .padding(.horizontal, 26).padding(.top, 18)
+                    // 波形进度条 + 时间
+                    waveformProgress.padding(.horizontal, 22).padding(.top, 14)
+                    HStack {
+                        Text(formatTime(sliderValue))
+                        Spacer()
+                        Text(formatTime(engine.duration))
+                    }
+                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.75)).monospacedDigit()
+                    .padding(.horizontal, 22).padding(.top, 4)
+                    // 底部随机/上一首/大播放钮/下一首/队列
+                    HStack(spacing: 0) {
+                        Button { engine.toggleShuffle() } label: {
+                            Image(systemName: "shuffle").font(.system(size: 22))
+                                .foregroundStyle(engine.isShuffled ? .white : .white.opacity(0.6))
+                                .frame(width: 54, height: 54)
+                        }.accessibilityLabel("随机播放")
+                        Spacer()
+                        Button { engine.previous() } label: {
+                            Image(systemName: "backward.fill").font(.system(size: 30))
+                                .frame(width: 56, height: 56)
+                        }.disabled(track == nil).accessibilityLabel("上一首")
+                        Spacer()
+                        Button { engine.toggle() } label: {
+                            Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 34)).frame(width: 84, height: 84)
+                                .background(.white.opacity(0.18), in: Circle())
+                                .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
+                        }.disabled(track == nil).accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
+                        Spacer()
+                        Button { engine.next() } label: {
+                            Image(systemName: "forward.fill").font(.system(size: 30))
+                                .frame(width: 56, height: 56)
+                        }.disabled(track == nil).accessibilityLabel("下一首")
+                        Spacer()
+                        Button { showQueue.toggle() } label: {
+                            Image(systemName: "list.bullet").font(.system(size: 22))
+                                .foregroundStyle(showQueue ? .white : .white.opacity(0.75))
+                                .frame(width: 54, height: 54)
+                        }.accessibilityLabel("播放队列")
+                    }
+                    .padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 26)
                     }
                 }
                 .frame(width: width, height: geo.size.height, alignment: .topLeading)
@@ -779,6 +837,63 @@ private struct PlayerContentView: View {
         guard seconds.isFinite, seconds >= 0 else { return "0:00" }
         let total = Int(seconds)
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+
+    private var portraitCoverBackground: some View {
+        ZStack {
+            Color.black
+            if let url = track?.coverURL {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else { Color.black }
+                }
+            }
+            LinearGradient(colors: [.black.opacity(0.35), .clear, .black.opacity(0.55)],
+                           startPoint: .top, endPoint: .bottom)
+        }
+        .ignoresSafeArea()
+    }
+    private var currentLyricText: String {
+        let i = engine.currentLyricIndex
+        return engine.lyrics.indices.contains(i) ? engine.lyrics[i].text : ""
+    }
+    private var nextLyricText: String {
+        let i = engine.currentLyricIndex + 1
+        return engine.lyrics.indices.contains(i) ? engine.lyrics[i].text : ""
+    }
+    private func tagChip(_ text: String) -> some View {
+        Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.9))
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
+    }
+    private func iconLabel(_ system: String, _ title: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: system).font(.system(size: 24))
+            Text(title).font(.system(size: 11)).lineLimit(1)
+        }.foregroundStyle(.white).frame(width: 56, height: 52)
+    }
+    private var waveformProgress: some View {
+        GeometryReader { geo in
+            let bars = 72
+            let frac = engine.duration > 0 ? min(1, max(0, sliderValue / engine.duration)) : 0
+            HStack(alignment: .center, spacing: 2) {
+                ForEach(0..<bars, id: \.self) { i in
+                    let h = 6 + 22 * abs(sin(Double(i) * 0.55)) * (0.45 + 0.55 * abs(sin(Double(i) * 0.13)))
+                    Capsule()
+                        .fill(Double(i) / Double(bars) <= frac ? Color(red: 0.55, green: 0.95, blue: 0.85) : Color.white.opacity(0.45))
+                        .frame(width: max(1, (geo.size.width - CGFloat(bars - 1) * 2) / CGFloat(bars)), height: h)
+                }
+            }
+            .frame(width: geo.size.width, height: 36)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { g in
+                guard engine.duration > 0 else { return }
+                isScrubbing = true
+                scrubValue = min(engine.duration, max(0, g.location.x / max(geo.size.width, 1) * engine.duration))
+            }.onEnded { _ in isScrubbing = false; engine.seek(to: scrubValue) })
+        }.frame(height: 36)
     }
 
     // MARK: - 舞台选择器
