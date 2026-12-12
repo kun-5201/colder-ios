@@ -288,17 +288,16 @@ final class NeteaseAPIService: PlatformService {
             throw colderError("eapi 加密失败")
         }
         let url = URL(string: Self.baseURL + "/eapi" + apiPath)!
-        // X-Real-IP/X-Forwarded-For 必须带（与 weapi 同款）：eapi 取链按
-        // 来源 IP 判地域，海外 IP 不带这两头时 data[].url 大面积为 null
-        // （code 404）；带上后免费歌正常出链（2026-12-11 海外出口实测）。
+        // eapi 绝不带伪造 X-Real-IP/X-Forwarded-For（照 lizikun/Coda：
+        // 只有 weapi 带）。CDN 直链 authSecret 按取链时声明的 IP 签发，
+        // 伪造 118.88.88.88 后真机真实 IP 拉流全档 403（fee=1 payed=1
+        // 会员已购也 403，2026-12-12 真机日志实证）。
         let headers: [String: String] = [
             "Content-Type": "application/x-www-form-urlencoded",
             "Referer": "https://music.163.com",
             "Origin": "https://music.163.com",
             "User-Agent": Self.neteaseUA,
             "Cookie": cookieHeader,
-            "X-Real-IP": "118.88.88.88",
-            "X-Forwarded-For": "118.88.88.88",
         ]
         let body = formBody([("params", params)])
         return try await fetchUpstream(url: url, headers: headers, body: body)
@@ -429,7 +428,7 @@ final class NeteaseAPIService: PlatformService {
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue("bytes=0-1", forHTTPHeaderField: "Range")
         req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
-        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.neteaseUA, forHTTPHeaderField: "User-Agent")
         do {
             let (_, resp) = try await URLSession.shared.data(for: req)
             return (resp as? HTTPURLResponse)?.statusCode ?? 0

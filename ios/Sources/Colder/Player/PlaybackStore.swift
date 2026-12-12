@@ -245,6 +245,13 @@ final class PlaybackStore: ObservableObject {
     // MARK: - 播放控制
 
     func play(_ track: Track, queue: [Track]) {
+        // 同一首正在取链时重复点播不重启：重启会 cancel 在飞任务，
+        // 官方/云盘/LX 连环 CancellationError（2026-12-12 真机日志：
+        // 连点同一首，LX 每次刚调脚本就被 cancelled）。
+        if currentTrack?.id == track.id, loadTask != nil, errorMessage == nil {
+            AppLog.info("播放", "同一首正在取链，忽略重复点播 《\(track.title)》")
+            return
+        }
         AppLog.info("播放", "点歌 \(track.platform.displayName)《\(track.title)》- \(track.artist)，队列 \(queue.count) 首")
         let q = queue.isEmpty ? [track] : queue
         self.queue = q
@@ -549,6 +556,7 @@ final class PlaybackStore: ObservableObject {
                 lastError = NSError(domain: "colder", code: 404,
                                     userInfo: [NSLocalizedDescriptionKey: "播放服务未接线，总协调待接线"])
             }
+            if Task.isCancelled || gen != self.generation { return }
             if info == nil, let cloud = self.cloudStreamResolver {
                 do {
                     AppLog.info("取链-云盘", "官方失败，试云盘匹配（平台=\(track.platform.displayName)《\(track.title)》）")
@@ -561,6 +569,7 @@ final class PlaybackStore: ObservableObject {
                     // 云盘未命中不覆盖 lastError：最终报错仍报官方/LX 的原因。
                 }
             }
+            if Task.isCancelled || gen != self.generation { return }
             if info == nil, let lx = self.lxStreamResolver {
                 do {
                     AppLog.info("取链", "调 LX 自定义源兜底（平台=\(track.platform.displayName)）")

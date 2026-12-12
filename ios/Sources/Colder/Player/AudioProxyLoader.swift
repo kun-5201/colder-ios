@@ -110,7 +110,7 @@ final class AudioProxyLoader: NSObject, AVAssetResourceLoaderDelegate {
         let length = Int64(dataRequest.requestedLength)
         // Range：AVFoundation 要哪段就拉哪段（seek 时只拉目标段，不从头下整首）。
         let end = length > 0 ? offset + length - 1 : nil
-        var headers: [String: String] = ["User-Agent": "Mozilla/5.0"]
+        var headers: [String: String] = ["User-Agent": "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.1.17.204416"]
         if let referer = Self.referer(for: job.source), !referer.isEmpty {
             headers["Referer"] = referer
         }
