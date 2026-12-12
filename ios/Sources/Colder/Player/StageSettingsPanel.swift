@@ -17,7 +17,7 @@ struct StageSettingsPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text(bridge.panelSpec?.title ?? bridge.currentForm.name)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.custom("Kun2017-Regular", size: 16))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer()
@@ -25,12 +25,12 @@ struct StageSettingsPanel: View {
                     AppLog.info("舞台", "恢复默认设置：\(bridge.currentForm.name)（\(bridge.currentForm.formId)）")
                     bridge.resetSettings()
                 }
-                .font(.system(size: 13))
+                .font(.custom("Kun2017-Regular", size: 13))
                 .foregroundStyle(.white.opacity(0.65))
                 .accessibilityLabel("恢复默认设置")
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.custom("Kun2017-Regular", size: 13))
                         .foregroundStyle(.white.opacity(0.65))
                         .frame(width: 24, height: 24)
                         .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
@@ -50,7 +50,7 @@ struct StageSettingsPanel: View {
                             settingRow(item)
                         }
                         Text(footerText(spec))
-                            .font(.system(size: 13))
+                            .font(.custom("Kun2017-Regular", size: 13))
                             .foregroundStyle(.white.opacity(0.55))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -60,10 +60,10 @@ struct StageSettingsPanel: View {
             } else {
                 VStack(spacing: 8) {
                     Text("该舞台无可调项")
-                        .font(.system(size: 15))
+                        .font(.custom("Kun2017-Regular", size: 15))
                         .foregroundStyle(.white.opacity(0.8))
                     Text("这个舞台没有声明调节参数。")
-                        .font(.system(size: 13))
+                        .font(.custom("Kun2017-Regular", size: 13))
                         .foregroundStyle(.white.opacity(0.5))
                 }
                 .frame(maxWidth: .infinity)
@@ -102,11 +102,11 @@ struct StageSettingsPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(item.label ?? item.key)
-                        .font(.system(size: 15))
+                        .font(.custom("Kun2017-Regular", size: 15))
                         .foregroundStyle(.white)
                     Spacer()
                     Text(formatNumber(bridge.settingValue(for: item).doubleValue, step: item.step ?? 0.01))
-                        .font(.system(size: 13))
+                        .font(.custom("Kun2017-Regular", size: 13))
                         .foregroundStyle(.white.opacity(0.6))
                         .monospacedDigit()
                 }
@@ -128,13 +128,13 @@ struct StageSettingsPanel: View {
                     set: { bridge.setSetting(key: item.key, value: .bool($0)) }
                 )
             )
-            .font(.system(size: 15))
+            .font(.custom("Kun2017-Regular", size: 15))
             .foregroundStyle(.white)
             .tint(Color(red: 0.45, green: 0.58, blue: 1.0))
         case "select":
             HStack {
                 Text(item.label ?? item.key)
-                    .font(.system(size: 15))
+                    .font(.custom("Kun2017-Regular", size: 15))
                     .foregroundStyle(.white)
                 Spacer()
                 Picker(
@@ -155,7 +155,7 @@ struct StageSettingsPanel: View {
         case "segment":
             VStack(alignment: .leading, spacing: 6) {
                 Text(item.label ?? item.key)
-                    .font(.system(size: 15))
+                    .font(.custom("Kun2017-Regular", size: 15))
                     .foregroundStyle(.white)
                 Picker(
                     item.label ?? item.key,
@@ -173,11 +173,11 @@ struct StageSettingsPanel: View {
         default:
             HStack {
                 Text(item.label ?? item.key)
-                    .font(.system(size: 15))
+                    .font(.custom("Kun2017-Regular", size: 15))
                     .foregroundStyle(.white)
                 Spacer()
                 Text(bridge.settingValue(for: item).stringValue)
-                    .font(.system(size: 13))
+                    .font(.custom("Kun2017-Regular", size: 13))
                     .foregroundStyle(.white.opacity(0.6))
                     .lineLimit(1)
             }

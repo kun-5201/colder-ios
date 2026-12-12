@@ -27,6 +27,7 @@ targets:
       # 504 依赖相对路径 assets/custom-bg.js）
       - path: Sources/Colder/Resources/stages
         type: folder
+      - path: Sources/Colder/Resources/Fonts/Kun2017.ttf
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.colder
@@ -40,6 +41,8 @@ targets:
       path: Sources/Colder/Info.plist
       properties:
         CFBundleDisplayName: colder
+        UIAppFonts:
+          - Kun2017.ttf
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UISupportedInterfaceOrientations:

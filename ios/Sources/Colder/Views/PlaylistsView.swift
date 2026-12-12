@@ -35,7 +35,7 @@ struct PlaylistsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("歌单")
-                        .font(.system(size: 34, weight: .bold))
+                        .font(.custom("Kun2017-Regular", size: 34))
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
 
@@ -86,7 +86,7 @@ struct PlaylistsView: View {
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 19, weight: .bold))
+            .font(.custom("Kun2017-Regular", size: 19))
             .padding(.horizontal, 20)
             .padding(.top, 24)
             .padding(.bottom, 8)
@@ -118,13 +118,13 @@ struct PlaylistsView: View {
         } else if recommendedPlaylists.isEmpty {
             VStack(spacing: 10) {
                 Text(recommendedError ?? "暂无推荐歌单")
-                    .font(.system(size: 14))
+                    .font(.custom("Kun2017-Regular", size: 14))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 20)
                 Button { Task { await reload(force: true) } } label: {
                     Text("点一下重试")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.custom("Kun2017-Regular", size: 15))
                         .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 10)
@@ -162,13 +162,13 @@ struct PlaylistsView: View {
                 Image(systemName: "exclamationmark.triangle")
                     .foregroundStyle(.secondary)
                 Text(text)
-                    .font(.system(size: 14))
+                    .font(.custom("Kun2017-Regular", size: 14))
                     .foregroundStyle(.secondary)
                 Spacer()
             }
             Button { Task { await reload(force: true) } } label: {
                 Text("点一下重试")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.custom("Kun2017-Regular", size: 15))
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
@@ -185,7 +185,7 @@ struct PlaylistsView: View {
             Image(systemName: icon)
                 .foregroundStyle(.secondary)
             Text(text)
-                .font(.system(size: 14))
+                .font(.custom("Kun2017-Regular", size: 14))
                 .foregroundStyle(.secondary)
             Spacer()
         }
@@ -197,7 +197,7 @@ struct PlaylistsView: View {
         HStack(spacing: 8) {
             ProgressView()
             Text(text)
-                .font(.system(size: 14))
+                .font(.custom("Kun2017-Regular", size: 14))
                 .foregroundStyle(.secondary)
             Spacer()
         }
@@ -213,7 +213,7 @@ struct PlaylistsView: View {
                     .fill(platformColor(p))
                     .frame(width: 8, height: 8)
                 Text(p.displayName)
-                    .font(.system(size: 14))
+                    .font(.custom("Kun2017-Regular", size: 14))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -256,17 +256,17 @@ private struct PlaylistRowView: View {
             VStack(alignment: .leading, spacing: 3) {
                 // 文字先显示：歌单名/创建者是 Text，封面还在加载时也已可见。
                 Text(playlist.name)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.custom("Kun2017-Regular", size: 15))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Text(subtitle)
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer()
             Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.custom("Kun2017-Regular", size: 13))
                 .foregroundStyle(.secondary)
         }
         .contentShape(Rectangle())
@@ -375,7 +375,7 @@ struct PlaylistDetailView: View {
                 VStack(spacing: 12) {
                     ProgressView()
                     Text("正在加载歌单歌曲…")
-                        .font(.system(size: 14))
+                        .font(.custom("Kun2017-Regular", size: 14))
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -390,7 +390,7 @@ struct PlaylistDetailView: View {
                         .padding(.horizontal, 20)
                     Button { Task { await reload() } } label: {
                         Text("点一下重试")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.custom("Kun2017-Regular", size: 15))
                             .foregroundStyle(Color.accentColor)
                     }
                     .buttonStyle(.plain)
@@ -435,10 +435,10 @@ struct PlaylistDetailView: View {
                 .frame(width: 84, height: 84)
             VStack(alignment: .leading, spacing: 6) {
                 Text(playlist.name)
-                    .font(.system(size: 18, weight: .bold))
+                    .font(.custom("Kun2017-Regular", size: 18))
                     .lineLimit(2)
                 Text(headerSubtitle)
-                    .font(.system(size: 13))
+                    .font(.custom("Kun2017-Regular", size: 13))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Button {
@@ -448,9 +448,9 @@ struct PlaylistDetailView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "play.fill")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.custom("Kun2017-Regular", size: 12))
                         Text("播放全部")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.custom("Kun2017-Regular", size: 14))
                     }
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 16)

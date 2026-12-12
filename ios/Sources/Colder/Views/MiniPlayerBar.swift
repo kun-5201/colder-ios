@@ -14,10 +14,10 @@ struct MiniPlayerBar: View {
                     .frame(width: 40, height: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title)
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.custom("Kun2017-Regular", size: 14))
                         .lineLimit(1)
                     Text(track.artist)
-                        .font(.system(size: 12))
+                        .font(.custom("Kun2017-Regular", size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -26,7 +26,7 @@ struct MiniPlayerBar: View {
                 // 动态壁纸跟着换）。
                 Button { state.player.previous() } label: {
                     Image(systemName: "backward.fill")
-                        .font(.system(size: 16))
+                        .font(.custom("Kun2017-Regular", size: 16))
                         .foregroundStyle(.primary)
                         .frame(width: 36, height: 36)
                 }
@@ -36,7 +36,7 @@ struct MiniPlayerBar: View {
                     state.player.toggle()
                 } label: {
                     Image(systemName: state.player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 18))
+                        .font(.custom("Kun2017-Regular", size: 18))
                         .foregroundStyle(.primary)
                         .frame(width: 40, height: 40)
                         .overlay(Circle().stroke(Color.primary.opacity(0.35), lineWidth: 1.5))
@@ -45,7 +45,7 @@ struct MiniPlayerBar: View {
                 .accessibilityLabel(state.player.isPlaying ? "暂停" : "播放")
                 Button { state.player.next() } label: {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 16))
+                        .font(.custom("Kun2017-Regular", size: 16))
                         .foregroundStyle(.primary)
                         .frame(width: 36, height: 36)
                 }

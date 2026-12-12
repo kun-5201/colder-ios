@@ -581,7 +581,7 @@ struct WallpaperBannerView: View {
                 state.player.toggle()
             } label: {
                 Image(systemName: musicPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 18))
+                    .font(.custom("Kun2017-Regular", size: 18))
                     .foregroundStyle(Color(white: 0.13))
                     .frame(width: 48, height: 48)
                     .colderGlassCircle()
@@ -596,10 +596,10 @@ struct WallpaperBannerView: View {
             if let track = state.player.currentTrack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.custom("Kun2017-Regular", size: 16))
                         .lineLimit(1)
                     Text(track.artist)
-                        .font(.system(size: 13))
+                        .font(.custom("Kun2017-Regular", size: 13))
                         .opacity(0.85)
                         .lineLimit(1)
                 }

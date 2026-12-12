@@ -84,7 +84,7 @@ struct CloudDiskView: View {
             Text(title)
                 .foregroundStyle(.secondary)
             Text(message)
-                .font(.system(size: 13))
+                .font(.custom("Kun2017-Regular", size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)

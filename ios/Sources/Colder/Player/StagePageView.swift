@@ -162,13 +162,13 @@ struct StagePageView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Text(form.name)
-                                .font(.system(size: 15))
+                                .font(.custom("Kun2017-Regular", size: 15))
                                 .foregroundStyle(isCurrent ? .white : .white.opacity(0.78))
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                             if isCurrent {
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .font(.custom("Kun2017-Regular", size: 13))
                                     .foregroundStyle(.white)
                             }
                         }
@@ -213,7 +213,7 @@ struct StagePageView: View {
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 15, weight: weight))
+                .font(.custom("Kun2017-Regular", size: 15))
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
                 .background(Color.black.opacity(0.72), in: Circle())
@@ -250,9 +250,9 @@ struct StagePageView: View {
                 Button { dismiss() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.custom("Kun2017-Regular", size: 14))
                         Text("返回")
-                            .font(.system(size: 14))
+                            .font(.custom("Kun2017-Regular", size: 14))
                     }
                     .foregroundStyle(.white)
                     .frame(width: 76, height: 40)
@@ -265,9 +265,9 @@ struct StagePageView: View {
                 Button { toggleSettings() } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "gearshape")
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.custom("Kun2017-Regular", size: 14))
                         Text("设置")
-                            .font(.system(size: 14))
+                            .font(.custom("Kun2017-Regular", size: 14))
                     }
                     .foregroundStyle(.white)
                     .frame(width: 84, height: 40)
@@ -279,9 +279,9 @@ struct StagePageView: View {
                 Button { togglePicker() } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "square.grid.2x2")
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.custom("Kun2017-Regular", size: 14))
                         Text("形态")
-                            .font(.system(size: 14))
+                            .font(.custom("Kun2017-Regular", size: 14))
                     }
                     .foregroundStyle(.white)
                     .frame(width: 84, height: 40)
@@ -314,11 +314,11 @@ struct StagePageView: View {
                 HStack(spacing: 6) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(track?.title ?? "未播放")
-                            .font(.system(size: compact ? 14 : 15, weight: .semibold))
+                            .font(.custom("Kun2017-Regular", size: compact ? 14 : 15))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         Text(track?.artist.isEmpty == false ? track!.artist : "—")
-                            .font(.system(size: compact ? 11 : 12))
+                            .font(.custom("Kun2017-Regular", size: compact ? 11 : 12))
                             .foregroundStyle(.white.opacity(0.75))
                             .lineLimit(1)
                     }
@@ -330,7 +330,7 @@ struct StagePageView: View {
                         engine.toggle()
                     } label: {
                         Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: compact ? 18 : 20))
+                            .font(.custom("Kun2017-Regular", size: compact ? 18 : 20))
                             .foregroundStyle(.white)
                             .frame(width: compact ? 32 : 36, height: compact ? 32 : 36)
                     }
@@ -343,12 +343,12 @@ struct StagePageView: View {
                 } else {
                     HStack(spacing: 6) {
                         Text(formatTime(sliderValue))
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.custom("Kun2017-Regular", size: 11))
                             .foregroundStyle(.white.opacity(0.85))
                             .monospacedDigit()
                         progressScrubber()
                         Text(formatTime(engine.duration))
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.custom("Kun2017-Regular", size: 11))
                             .foregroundStyle(.white.opacity(0.85))
                             .monospacedDigit()
                     }
@@ -370,7 +370,7 @@ struct StagePageView: View {
             action()
         } label: {
             Image(systemName: systemName)
-                .font(.system(size: 16))
+                .font(.custom("Kun2017-Regular", size: 16))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 32)
         }
@@ -428,7 +428,7 @@ struct StagePageView: View {
         HStack {
             VStack(alignment: .leading, spacing: 5) {
                 Text(currentLyricText)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.custom("Kun2017-Regular", size: 15))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .shadow(color: .black.opacity(0.6), radius: 4, x: 0, y: 1)
@@ -437,7 +437,7 @@ struct StagePageView: View {
                                          startPoint: .leading, endPoint: .trailing))
                     .frame(width: 46, height: 1)
                 Text(engine.currentTrack?.artist.isEmpty == false ? engine.currentTrack!.artist : "—")
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.white.opacity(0.75))
                     .lineLimit(1)
             }

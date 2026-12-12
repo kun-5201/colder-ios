@@ -34,7 +34,7 @@ struct LyricsPanelView: View {
     private func content(zoneWidth: CGFloat, zoneHeight: CGFloat) -> some View {
         if lyrics.isEmpty {
             Text("暂无歌词")
-                .font(.system(size: 16))
+                .font(.custom("Kun2017-Regular", size: 16))
                 .foregroundStyle(.white.opacity(0.6))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         } else {
@@ -104,7 +104,7 @@ struct LyricsPanelView: View {
         // 模糊：当前行 0；上一行 0.6，之后每行 +1.2。
         let blur: CGFloat = distance == 0 ? 0 : 0.6 + 1.2 * CGFloat(distance - 1)
         Text(line.text)
-            .font(.system(size: isCurrent ? 22 : 16, weight: isCurrent ? .semibold : .regular))
+            .font(.custom("Kun2017-Regular", size: isCurrent ? 22 : 16))
             .foregroundStyle(isCurrent ? .white : .white.opacity(0.6))
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .center)

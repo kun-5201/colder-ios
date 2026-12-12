@@ -81,7 +81,7 @@ struct MeView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("落雪自定义源")
                                 Text("管理自定义音源")
-                                    .font(.system(size: 12))
+                                    .font(.custom("Kun2017-Regular", size: 12))
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -149,7 +149,7 @@ struct MeView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("日志")
                                 Text("查看、复制、导出运行日志")
-                                    .font(.system(size: 12))
+                                    .font(.custom("Kun2017-Regular", size: 12))
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -222,7 +222,7 @@ struct MeView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(platform.displayName)网盘")
                 Text(state.auth.isLoggedIn(platform) ? "查看云盘歌曲" : "未登录，登录后可用")
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.secondary)
             }
         }
@@ -240,7 +240,7 @@ struct MeView: View {
                 // 登录时粗判定的 vipLabel 只在查到前垫底。
                 let badge = membership.badge(for: platform, fallback: account.vipLabel)
                 Text(badge.text)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.custom("Kun2017-Regular", size: 11))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(badge.isMember
@@ -259,7 +259,7 @@ struct MeView: View {
                     .foregroundStyle(.secondary)
             }
             Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.custom("Kun2017-Regular", size: 12))
                 .foregroundStyle(.tertiary)
         }
         .contentShape(Rectangle())
@@ -272,9 +272,9 @@ private struct AboutView: View {
         VStack(spacing: 16) {
             Spacer()
             Text("colder")
-                .font(.system(size: 44, weight: .bold, design: .serif))
+                .font(.custom("Kun2017-Regular", size: 44))
             Text("音乐")
-                .font(.system(size: 15))
+                .font(.custom("Kun2017-Regular", size: 15))
                 .foregroundStyle(.secondary)
             Spacer()
         }

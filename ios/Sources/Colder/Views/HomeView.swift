@@ -47,14 +47,14 @@ struct HomeView: View {
                     if verticalSizeClass == .compact {
                         HStack(alignment: .center, spacing: 16) {
                             Text("colder")
-                                .font(.system(size: 34, weight: .bold))
+                                .font(.custom("Kun2017-Regular", size: 34))
                             searchBar
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
                     } else {
                         Text("colder")
-                            .font(.system(size: 40, weight: .bold))
+                            .font(.custom("Kun2017-Regular", size: 40))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 20)
                             .padding(.top, 8)
@@ -72,7 +72,7 @@ struct HomeView: View {
                     // “推荐”栏目头
                     HStack(alignment: .lastTextBaseline) {
                         Text("推荐歌曲")
-                            .font(.system(size: 19, weight: .bold))
+                            .font(.custom("Kun2017-Regular", size: 19))
                         Spacer()
                     }
                     .padding(.horizontal, 20)
@@ -84,7 +84,7 @@ struct HomeView: View {
                     } else if loadFailed && tracks.isEmpty {
                         Button { Task { await reload() } } label: {
                             Text("加载失败，点一下重试")
-                                .font(.system(size: 15))
+                                .font(.custom("Kun2017-Regular", size: 15))
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 48)
@@ -115,7 +115,7 @@ struct HomeView: View {
                             HStack(spacing: 8) {
                                 ProgressView()
                                 Text("正在加载更多歌曲…")
-                                    .font(.system(size: 13))
+                                    .font(.custom("Kun2017-Regular", size: 13))
                                     .foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity)
@@ -147,7 +147,7 @@ struct HomeView: View {
                 Text("搜索歌曲、歌手、歌单")
                 Spacer()
             }
-            .font(.system(size: 15))
+            .font(.custom("Kun2017-Regular", size: 15))
             .foregroundStyle(Color(white: 0.35))
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -163,7 +163,7 @@ struct HomeView: View {
     private var loadingPlaceholder: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("正在加载推荐…")
-                .font(.system(size: 14))
+                .font(.custom("Kun2017-Regular", size: 14))
                 .foregroundStyle(.secondary)
             LazyVGrid(
                 columns: columns,

@@ -27,7 +27,7 @@ struct DiscoverView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("发现")
-                        .font(.system(size: 34, weight: .bold))
+                        .font(.custom("Kun2017-Regular", size: 34))
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
 
@@ -44,10 +44,10 @@ struct DiscoverView: View {
 
                     HStack(alignment: .lastTextBaseline) {
                         Text("新歌推荐")
-                            .font(.system(size: 19, weight: .bold))
+                            .font(.custom("Kun2017-Regular", size: 19))
                         Spacer()
                         Text(platform.displayName)
-                            .font(.system(size: 13))
+                            .font(.custom("Kun2017-Regular", size: 13))
                             .foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 20)
@@ -76,7 +76,7 @@ struct DiscoverView: View {
                         // 全部推荐区：其余推荐歌曲（卡片网格）
                         if tracks.count > 9 {
                             Text("全部推荐")
-                                .font(.system(size: 17, weight: .bold))
+                                .font(.custom("Kun2017-Regular", size: 17))
                                 .padding(.horizontal, 20)
                                 .padding(.top, 24)
                             // 全部推荐也全卡片（用户 2026-12-12 定）：和新歌推荐
@@ -128,7 +128,7 @@ struct DiscoverView: View {
                     .fill(platformColor(p))
                     .frame(width: 8, height: 8)
                 Text(p.displayName)
-                    .font(.system(size: 14))
+                    .font(.custom("Kun2017-Regular", size: 14))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -151,7 +151,7 @@ struct DiscoverView: View {
             HStack(spacing: 8) {
                 ProgressView()
                 Text("正在加载\(platform.displayName)推荐…")
-                    .font(.system(size: 14))
+                    .font(.custom("Kun2017-Regular", size: 14))
                     .foregroundStyle(.secondary)
             }
             LazyVGrid(
@@ -181,7 +181,7 @@ struct DiscoverView: View {
                 .padding(.horizontal, 20)
             Button { Task { await reload() } } label: {
                 Text("点一下重试")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.custom("Kun2017-Regular", size: 15))
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)

@@ -80,12 +80,12 @@ struct TrackCardView: View {
                 .aspectRatio(1, contentMode: .fit)
             // 文字先显示：歌名/歌手是 Text，封面还在加载时也已可见。
             Text(track.title)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.custom("Kun2017-Regular", size: 14))
                 .lineLimit(1)
                 .multilineTextAlignment(.center)
                 .padding(.top, 7)
             Text(track.artist)
-                .font(.system(size: 12))
+                .font(.custom("Kun2017-Regular", size: 12))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .multilineTextAlignment(.center)
@@ -104,10 +104,10 @@ struct TrackRowView: View {
                 .frame(width: 48, height: 48)
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.title)
-                    .font(.system(size: 15))
+                    .font(.custom("Kun2017-Regular", size: 15))
                     .lineLimit(1)
                 Text("\(track.artist) · \(track.platform.displayName)")
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -115,7 +115,7 @@ struct TrackRowView: View {
             let durationText = formatDuration(track.duration)
             if !durationText.isEmpty {
                 Text(durationText)
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.secondary)
             }
         }

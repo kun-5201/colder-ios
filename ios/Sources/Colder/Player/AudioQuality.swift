@@ -83,7 +83,7 @@ struct AudioQualityPickerView: View {
                         Text(quality.displayName)
                             .foregroundStyle(.primary)
                         Text(quality.detail)
-                            .font(.system(size: 12))
+                            .font(.custom("Kun2017-Regular", size: 12))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()

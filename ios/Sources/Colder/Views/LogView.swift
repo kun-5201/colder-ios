@@ -17,7 +17,7 @@ struct LogView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text("\(lines.count) 行 · \(AppLog.fileSize / 1024) KB")
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button {
@@ -25,19 +25,19 @@ struct LogView: View {
                     copied = true
                 } label: {
                     Label(copied ? "已复制" : "复制", systemImage: "doc.on.doc")
-                        .font(.system(size: 13))
+                        .font(.custom("Kun2017-Regular", size: 13))
                 }
                 if let exportURL {
                     ShareLink(item: exportURL) {
                         Label("导出", systemImage: "square.and.arrow.up")
-                            .font(.system(size: 13))
+                            .font(.custom("Kun2017-Regular", size: 13))
                     }
                 }
                 Button(role: .destructive) {
                     showClearConfirm = true
                 } label: {
                     Label("清空", systemImage: "trash")
-                        .font(.system(size: 13))
+                        .font(.custom("Kun2017-Regular", size: 13))
                 }
             }
             .padding(.horizontal, 16)
@@ -56,7 +56,7 @@ struct LogView: View {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
                                 Text(line.isEmpty ? " " : line)
-                                    .font(.system(size: 11, design: .monospaced))
+                                    .font(.custom("Kun2017-Regular", size: 11))
                                     .foregroundStyle(color(for: line))
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)

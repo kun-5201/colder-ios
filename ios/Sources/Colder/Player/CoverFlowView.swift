@@ -144,7 +144,7 @@ struct CoverFlowView: View {
                 startPoint: .topLeading, endPoint: .bottomTrailing
             )
             Text(title ?? "")
-                .font(.system(size: itemSize * 0.09, weight: .semibold))
+                .font(.custom("Kun2017-Regular", size: itemSize * 0.09))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
                 .lineLimit(3)

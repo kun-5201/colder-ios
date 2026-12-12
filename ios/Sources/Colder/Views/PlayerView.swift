@@ -95,11 +95,11 @@ private struct PlayerContentView: View {
                     // 中间当前歌词两行（当前行大、下一行小）
                     VStack(spacing: 8) {
                         Text(currentLyricText)
-                            .font(.system(size: 24, weight: .medium))
+                            .font(.custom("Kun2017-Regular", size: 24))
                             .foregroundStyle(.white.opacity(0.95))
                             .multilineTextAlignment(.center).lineLimit(2)
                         Text(nextLyricText)
-                            .font(.system(size: 17))
+                            .font(.custom("Kun2017-Regular", size: 17))
                             .foregroundStyle(.white.opacity(0.75))
                             .multilineTextAlignment(.center).lineLimit(1)
                     }
@@ -108,7 +108,7 @@ private struct PlayerContentView: View {
                     Spacer().frame(height: 34)
                     if let error = engine.errorMessage {
                         Button { engine.retry() } label: {
-                            Text(error).font(.system(size: 13)).foregroundStyle(.red)
+                            Text(error).font(.custom("Kun2017-Regular", size: 13)).foregroundStyle(.red)
                                 .lineLimit(2).multilineTextAlignment(.center)
                         }.padding(.horizontal, 24).padding(.bottom, 6)
                     }
@@ -119,11 +119,11 @@ private struct PlayerContentView: View {
                     // 左下歌名大字 + 歌手 + 真实标签（平台/实际音质/落雪源）
                     VStack(alignment: .leading, spacing: 8) {
                         Text(track?.title ?? "未在播放")
-                            .font(.system(size: 32, weight: .bold)).lineLimit(1)
+                            .font(.custom("Kun2017-Regular", size: 32)).lineLimit(1)
                             .minimumScaleFactor(0.5)
                         HStack(spacing: 8) {
                             Text(track?.artist.isEmpty == false ? track!.artist : "—")
-                                .font(.system(size: 17)).foregroundStyle(.white.opacity(0.85))
+                                .font(.custom("Kun2017-Regular", size: 17)).foregroundStyle(.white.opacity(0.85))
                                 .lineLimit(1)
                             if let track { tagChip(track.platform.displayName) }
                             if let q = qualityBadgeText { tagChip(q) }
@@ -165,35 +165,35 @@ private struct PlayerContentView: View {
                         Spacer()
                         Text(formatTime(engine.duration))
                     }
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.75)).monospacedDigit()
+                    .font(.custom("Kun2017-Regular", size: 12)).foregroundStyle(.white.opacity(0.75)).monospacedDigit()
                     .padding(.horizontal, 22).padding(.top, 4)
                     // 底部随机/上一首/大播放钮/下一首/队列
                     HStack(spacing: 0) {
                         Button { engine.toggleShuffle() } label: {
-                            Image(systemName: "shuffle").font(.system(size: 22))
+                            Image(systemName: "shuffle").font(.custom("Kun2017-Regular", size: 22))
                                 .foregroundStyle(engine.isShuffled ? .white : .white.opacity(0.6))
                                 .frame(width: 54, height: 54)
                         }.accessibilityLabel("随机播放")
                         Spacer()
                         Button { engine.previous() } label: {
-                            Image(systemName: "backward.fill").font(.system(size: 30))
+                            Image(systemName: "backward.fill").font(.custom("Kun2017-Regular", size: 30))
                                 .frame(width: 56, height: 56)
                         }.disabled(track == nil).accessibilityLabel("上一首")
                         Spacer()
                         Button { engine.toggle() } label: {
                             Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 34)).frame(width: 84, height: 84)
+                                .font(.custom("Kun2017-Regular", size: 34)).frame(width: 84, height: 84)
                                 .background(.white.opacity(0.18), in: Circle())
                                 .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
                         }.disabled(track == nil).accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
                         Spacer()
                         Button { engine.next() } label: {
-                            Image(systemName: "forward.fill").font(.system(size: 30))
+                            Image(systemName: "forward.fill").font(.custom("Kun2017-Regular", size: 30))
                                 .frame(width: 56, height: 56)
                         }.disabled(track == nil).accessibilityLabel("下一首")
                         Spacer()
                         Button { showQueue.toggle() } label: {
-                            Image(systemName: "list.bullet").font(.system(size: 22))
+                            Image(systemName: "list.bullet").font(.custom("Kun2017-Regular", size: 22))
                                 .foregroundStyle(showQueue ? .white : .white.opacity(0.75))
                                 .frame(width: 54, height: 54)
                         }.accessibilityLabel("播放队列")
@@ -247,7 +247,7 @@ private struct PlayerContentView: View {
             HStack(spacing: 0) {
                 Button { dismiss() } label: {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.custom("Kun2017-Regular", size: 15))
                         .foregroundStyle(.white)
                         .frame(width: 36, height: 36)
                         .colderGlassCircle(dark: true)
@@ -267,7 +267,7 @@ private struct PlayerContentView: View {
                                 .fill(Color.white.opacity(0.08))
                                 .overlay {
                                     Image(systemName: "music.note")
-                                        .font(.system(size: 40))
+                                        .font(.custom("Kun2017-Regular", size: 40))
                                         .foregroundStyle(.white.opacity(0.5))
                                 }
                         }
@@ -282,11 +282,11 @@ private struct PlayerContentView: View {
                     HStack(alignment: .center, spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(track?.title ?? "未在播放")
-                                .font(.system(size: 20, weight: .semibold))
+                                .font(.custom("Kun2017-Regular", size: 20))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                             Text(track?.artist.isEmpty == false ? track!.artist : (track?.platform.displayName ?? "—"))
-                                .font(.system(size: 16))
+                                .font(.custom("Kun2017-Regular", size: 16))
                                 .foregroundStyle(.white.opacity(0.6))
                                 .lineLimit(1)
                         }
@@ -301,7 +301,7 @@ private struct PlayerContentView: View {
                     if let error = engine.errorMessage {
                         Button { engine.retry() } label: {
                             Text(error)
-                                .font(.system(size: 13))
+                                .font(.custom("Kun2017-Regular", size: 13))
                                 .foregroundStyle(.red)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
@@ -392,7 +392,7 @@ private struct PlayerContentView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 20, weight: .semibold))
+                .font(.custom("Kun2017-Regular", size: 20))
                 .foregroundStyle(.white)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -406,7 +406,7 @@ private struct PlayerContentView: View {
     private var landscapeLyrics: some View {
         if engine.lyrics.isEmpty {
             Text("暂无歌词")
-                .font(.system(size: 16))
+                .font(.custom("Kun2017-Regular", size: 16))
                 .foregroundStyle(.white.opacity(0.6))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         } else {
@@ -420,8 +420,7 @@ private struct PlayerContentView: View {
                             ForEach(Array(0...current), id: \.self) { index in
                                 let distance = current - index
                                 Text(engine.lyrics[index].text)
-                                    .font(.system(size: distance == 0 ? 30 : 26,
-                                                  weight: .semibold))
+                                    .font(.custom("Kun2017-Regular", size: distance == 0 ? 30 : 26))
                                     .foregroundStyle(.white.opacity(
                                         distance == 0 ? 1 : distance == 1 ? 0.38 : 0.18))
                                     .lineLimit(2)
@@ -480,15 +479,15 @@ private struct PlayerContentView: View {
                     Spacer()
                     Text("-\(formatTime(max(engine.duration - sliderValue, 0)))")
                 }
-                .font(.system(size: 13))
+                .font(.custom("Kun2017-Regular", size: 13))
                 .foregroundStyle(.white.opacity(0.75))
                 .monospacedDigit()
                 if let badge = qualityBadgeText {
                     HStack(spacing: 4) {
                         Image(systemName: "waveform")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.custom("Kun2017-Regular", size: 11))
                         Text(badge)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.custom("Kun2017-Regular", size: 12))
                     }
                     .foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 8)
@@ -526,7 +525,7 @@ private struct PlayerContentView: View {
         HStack(spacing: 0) {
             Button { engine.toggleShuffle() } label: {
                 Image(systemName: "shuffle")
-                    .font(.system(size: 20, weight: .medium))
+                    .font(.custom("Kun2017-Regular", size: 20))
                     .foregroundStyle(engine.isShuffled ? .white : .white.opacity(0.55))
                     .frame(width: 52, height: 52)
             }
@@ -534,7 +533,7 @@ private struct PlayerContentView: View {
             Spacer()
             Button { engine.previous() } label: {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: 34))
+                    .font(.custom("Kun2017-Regular", size: 34))
                     .foregroundStyle(.white)
                     .frame(width: 64, height: 52)
             }
@@ -543,7 +542,7 @@ private struct PlayerContentView: View {
             Spacer()
             Button { engine.toggle() } label: {
                 Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 42))
+                    .font(.custom("Kun2017-Regular", size: 42))
                     .foregroundStyle(.white)
                     .frame(width: 72, height: 52)
             }
@@ -552,7 +551,7 @@ private struct PlayerContentView: View {
             Spacer()
             Button { engine.next() } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 34))
+                    .font(.custom("Kun2017-Regular", size: 34))
                     .foregroundStyle(.white)
                     .frame(width: 64, height: 52)
             }
@@ -561,7 +560,7 @@ private struct PlayerContentView: View {
             Spacer()
             Button { engine.cycleRepeatMode() } label: {
                 Image(systemName: engine.repeatMode.iconName)
-                    .font(.system(size: 20, weight: .medium))
+                    .font(.custom("Kun2017-Regular", size: 20))
                     .foregroundStyle(engine.repeatMode == .off ? .white.opacity(0.55) : .white)
                     .frame(width: 52, height: 52)
             }
@@ -573,7 +572,7 @@ private struct PlayerContentView: View {
     private var landscapeVolume: some View {
         HStack(spacing: 10) {
             Image(systemName: "speaker.fill")
-                .font(.system(size: 12))
+                .font(.custom("Kun2017-Regular", size: 12))
                 .foregroundStyle(.white.opacity(0.7))
             SlimSlider(value: Binding(
                 get: { engine.volume },
@@ -581,7 +580,7 @@ private struct PlayerContentView: View {
             ), range: 0...1)
             .accessibilityLabel("音量")
             Image(systemName: "speaker.wave.3.fill")
-                .font(.system(size: 14))
+                .font(.custom("Kun2017-Regular", size: 14))
                 .foregroundStyle(.white.opacity(0.7))
         }
     }
@@ -592,9 +591,9 @@ private struct PlayerContentView: View {
         HStack(spacing: 14) {
             HStack(spacing: 7) {
                 Image(systemName: "iphone")
-                    .font(.system(size: 17))
+                    .font(.custom("Kun2017-Regular", size: 17))
                 Text("iPhone")
-                    .font(.system(size: 15))
+                    .font(.custom("Kun2017-Regular", size: 15))
             }
             .foregroundStyle(.white.opacity(0.9))
             .accessibilityElement(children: .combine)
@@ -602,7 +601,7 @@ private struct PlayerContentView: View {
             Spacer()
             Button { showQueue.toggle() } label: {
                 Image(systemName: "list.bullet")
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.custom("Kun2017-Regular", size: 19))
                     .foregroundStyle(showQueue ? .white : .white.opacity(0.85))
                     .frame(width: 42, height: 38)
                     .background(showQueue ? Color.white.opacity(0.18) : .clear,
@@ -614,7 +613,7 @@ private struct PlayerContentView: View {
                 if landscapeShowLyrics { showQueue = false }
             } label: {
                 Image(systemName: landscapeShowLyrics ? "quote.bubble.fill" : "quote.bubble")
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.custom("Kun2017-Regular", size: 19))
                     .foregroundStyle(.white)
                     .frame(width: 42, height: 38)
                     .background(landscapeShowLyrics ? Color.white.opacity(0.18) : .clear,
@@ -630,7 +629,7 @@ private struct PlayerContentView: View {
         HStack(spacing: 12) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.custom("Kun2017-Regular", size: 16))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
                     .colderGlassCircle(dark: true)
@@ -641,13 +640,13 @@ private struct PlayerContentView: View {
                 playerStyle = isNewStyle ? "traditional" : "new"
                 AppLog.info("播放器", "切换播放器样式=\(playerStyle)")
             } label: {
-                Text(isNewStyle ? "传统" : "新版").font(.system(size: 13, weight: .medium))
+                Text(isNewStyle ? "传统" : "新版").font(.custom("Kun2017-Regular", size: 13))
                     .foregroundStyle(.white).padding(.horizontal, 12).frame(height: 36)
                     .colderGlass(cornerRadius: 18, dark: true)
             }.accessibilityLabel("切换传统/新版播放器")
             Button { showStagePage = true } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.custom("Kun2017-Regular", size: 18))
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44)
                     .colderGlassCircle(dark: true)
@@ -658,7 +657,7 @@ private struct PlayerContentView: View {
             // 两个单独入口）。竖屏横屏顶栏同一套，都有入口。
             Button { showStagePage = true } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.custom("Kun2017-Regular", size: 16))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
                     .colderGlassCircle(dark: true)
@@ -678,7 +677,7 @@ private struct PlayerContentView: View {
                 }
             } label: {
                 Image(systemName: "waveform")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.custom("Kun2017-Regular", size: 16))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
                     .colderGlassCircle(dark: true)
@@ -686,7 +685,7 @@ private struct PlayerContentView: View {
             .accessibilityLabel("选择音质，当前\(audioQuality.displayName)")
             Button { showQueue.toggle() } label: {
                 Image(systemName: "list.bullet")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.custom("Kun2017-Regular", size: 16))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
                     .colderGlassCircle(dark: true)
@@ -699,7 +698,7 @@ private struct PlayerContentView: View {
 
     private var titleBlock: some View {
         Text(track?.title ?? "未在播放")
-            .font(.system(size: 28, weight: .bold))
+            .font(.custom("Kun2017-Regular", size: 28))
             .foregroundStyle(.white)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
@@ -715,7 +714,7 @@ private struct PlayerContentView: View {
     private var artistBlock: some View {
         VStack(spacing: 2) {
             Text(track?.artist.isEmpty == false ? track!.artist : (track?.platform.displayName ?? "—"))
-                .font(.system(size: 16))
+                .font(.custom("Kun2017-Regular", size: 16))
                 .foregroundStyle(.white.opacity(0.75))
                 .lineLimit(1)
             if let track {
@@ -730,7 +729,7 @@ private struct PlayerContentView: View {
                         Text("落雪源")
                     }
                 }
-                .font(.system(size: 12))
+                .font(.custom("Kun2017-Regular", size: 12))
                 .foregroundStyle(.white.opacity(0.5))
                 .lineLimit(1)
             }
@@ -746,7 +745,7 @@ private struct PlayerContentView: View {
             // 进度条 + 两端时间（拖动中显示拖动值，松手才 seek）。
             HStack(spacing: 8) {
                 Text(formatTime(sliderValue))
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.white.opacity(0.7))
                     .monospacedDigit()
                     .frame(width: 38, alignment: .trailing)
@@ -768,7 +767,7 @@ private struct PlayerContentView: View {
                 .disabled(engine.duration <= 0)
                 .accessibilityLabel("播放进度")
                 Text(formatTime(engine.duration))
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.white.opacity(0.7))
                     .monospacedDigit()
                     .frame(width: 38, alignment: .leading)
@@ -777,7 +776,7 @@ private struct PlayerContentView: View {
             HStack(spacing: 0) {
                 Button { engine.toggleShuffle() } label: {
                     Image(systemName: "shuffle")
-                        .font(.system(size: 20))
+                        .font(.custom("Kun2017-Regular", size: 20))
                         .foregroundStyle(engine.isShuffled ? .white : .white.opacity(0.55))
                         .frame(width: 52, height: 52)
                 }
@@ -785,7 +784,7 @@ private struct PlayerContentView: View {
                 Spacer()
                 Button { engine.previous() } label: {
                     Image(systemName: "backward.fill")
-                        .font(.system(size: 26))
+                        .font(.custom("Kun2017-Regular", size: 26))
                         .foregroundStyle(.white)
                         .frame(width: 56, height: 56)
                 }
@@ -794,7 +793,7 @@ private struct PlayerContentView: View {
                 Spacer()
                 Button { engine.toggle() } label: {
                     Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26))
+                        .font(.custom("Kun2017-Regular", size: 26))
                         .foregroundStyle(.white)
                         .frame(width: 60, height: 60)
                         .background(.white.opacity(0.16), in: Circle())
@@ -804,7 +803,7 @@ private struct PlayerContentView: View {
                 Spacer()
                 Button { engine.next() } label: {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 26))
+                        .font(.custom("Kun2017-Regular", size: 26))
                         .foregroundStyle(.white)
                         .frame(width: 56, height: 56)
                 }
@@ -813,7 +812,7 @@ private struct PlayerContentView: View {
                 Spacer()
                 Button { engine.cycleRepeatMode() } label: {
                     Image(systemName: engine.repeatMode.iconName)
-                        .font(.system(size: 20))
+                        .font(.custom("Kun2017-Regular", size: 20))
                         .foregroundStyle(engine.repeatMode == .off ? .white.opacity(0.55) : .white)
                         .frame(width: 52, height: 52)
                 }
@@ -822,7 +821,7 @@ private struct PlayerContentView: View {
             // 音量。
             HStack(spacing: 8) {
                 Image(systemName: "speaker.fill")
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.white.opacity(0.6))
                 SlimSlider(value: Binding(
                     get: { engine.volume },
@@ -830,7 +829,7 @@ private struct PlayerContentView: View {
                 ), range: 0...1)
                 .accessibilityLabel("音量")
                 Image(systemName: "speaker.wave.3.fill")
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.white.opacity(0.6))
             }
         }
@@ -866,7 +865,7 @@ private struct PlayerContentView: View {
             titleBlock.padding(.top, 8)
             if let error = engine.errorMessage {
                 Button { engine.retry() } label: {
-                    Text(error).font(.system(size: 13)).foregroundStyle(.red)
+                    Text(error).font(.custom("Kun2017-Regular", size: 13)).foregroundStyle(.red)
                         .lineLimit(2).multilineTextAlignment(.center).padding(.horizontal, 24)
                 }.padding(.top, 4)
             }
@@ -909,14 +908,14 @@ private struct PlayerContentView: View {
         return engine.lyrics.indices.contains(i) ? engine.lyrics[i].text : ""
     }
     private func tagChip(_ text: String) -> some View {
-        Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.9))
+        Text(text).font(.custom("Kun2017-Regular", size: 12)).foregroundStyle(.white.opacity(0.9))
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
     }
     private func iconLabel(_ system: String, _ title: String) -> some View {
         VStack(spacing: 4) {
-            Image(systemName: system).font(.system(size: 24))
-            Text(title).font(.system(size: 11)).lineLimit(1)
+            Image(systemName: system).font(.custom("Kun2017-Regular", size: 24))
+            Text(title).font(.custom("Kun2017-Regular", size: 11)).lineLimit(1)
         }.foregroundStyle(.white).frame(width: 56, height: 52)
     }
     private var waveformProgress: some View {
@@ -959,10 +958,10 @@ private struct PlayerContentView: View {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(form.name)
-                                .font(.system(size: 16, weight: .medium))
+                                .font(.custom("Kun2017-Regular", size: 16))
                                 .foregroundStyle(.primary)
                             Text(form.desc)
-                                .font(.system(size: 13))
+                                .font(.custom("Kun2017-Regular", size: 13))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }

@@ -53,7 +53,7 @@ struct SearchView: View {
                                     .fill(platformColor(platform))
                                     .frame(width: 8, height: 8)
                                 Text(platform.displayName)
-                                    .font(.system(size: 14))
+                                    .font(.custom("Kun2017-Regular", size: 14))
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
@@ -122,7 +122,7 @@ struct SearchView: View {
     private var hotTips: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("热门搜索")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.custom("Kun2017-Regular", size: 15))
                 .foregroundStyle(.secondary)
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: 110), spacing: 10)],
@@ -131,7 +131,7 @@ struct SearchView: View {
                 ForEach(hotKeywords, id: \.self) { keyword in
                     Button { state.searchText = keyword } label: {
                         Text(keyword)
-                            .font(.system(size: 14))
+                            .font(.custom("Kun2017-Regular", size: 14))
                             .lineLimit(1)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
@@ -143,7 +143,7 @@ struct SearchView: View {
                 }
             }
             Text("输入歌名或歌手名进行搜索")
-                .font(.system(size: 13))
+                .font(.custom("Kun2017-Regular", size: 13))
                 .foregroundStyle(.secondary)
                 .padding(.top, 4)
         }

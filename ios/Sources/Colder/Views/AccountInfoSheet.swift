@@ -28,7 +28,7 @@ struct AccountInfoSheet: View {
                             HStack(spacing: 6) {
                                 PlatformIconView(platform: platform, size: 18)
                                 Text(platform.displayName)
-                                    .font(.system(size: 13))
+                                    .font(.custom("Kun2017-Regular", size: 13))
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -81,7 +81,7 @@ struct AccountInfoSheet: View {
                         Text(state.auth.stalePlatforms.contains(platform)
                              ? "登录已过期，关闭后点账号行重新扫码登录。"
                              : "当前未登录，关闭后点账号行扫码登录。")
-                            .font(.system(size: 13))
+                            .font(.custom("Kun2017-Regular", size: 13))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -137,7 +137,7 @@ struct AccountInfoSheet: View {
         ZStack {
             Color.secondary.opacity(0.15)
             Image(systemName: "person.fill")
-                .font(.system(size: 24))
+                .font(.custom("Kun2017-Regular", size: 24))
                 .foregroundStyle(.secondary)
         }
     }

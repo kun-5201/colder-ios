@@ -32,7 +32,7 @@ struct PlatformIconView: View {
                     .fill(platformColor(platform))
                     .overlay(
                         Image(systemName: "snowflake")
-                            .font(.system(size: size * 0.55, weight: .semibold))
+                            .font(.custom("Kun2017-Regular", size: size * 0.55))
                             .foregroundStyle(.white)
                     )
             }

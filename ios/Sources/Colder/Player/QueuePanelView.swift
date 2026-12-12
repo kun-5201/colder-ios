@@ -19,7 +19,7 @@ struct QueuePanelView: View {
                 VStack {
                     Spacer()
                     Text("队列是空的")
-                        .font(.system(size: 16))
+                        .font(.custom("Kun2017-Regular", size: 16))
                         .foregroundStyle(.white.opacity(0.6))
                     Spacer()
                 }
@@ -70,7 +70,7 @@ struct QueuePanelView: View {
     private var headerRow: some View {
         HStack(spacing: 8) {
             Text("播放队列 · 共 \(engine.queue.count) 首")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.custom("Kun2017-Regular", size: 14))
                 .foregroundStyle(.white)
             Spacer()
             if !engine.queue.isEmpty {
@@ -79,9 +79,9 @@ struct QueuePanelView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "trash")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.custom("Kun2017-Regular", size: 12))
                         Text("清空")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.custom("Kun2017-Regular", size: 12))
                     }
                     .foregroundStyle(Color.red)
                     .padding(.horizontal, 10)
@@ -92,7 +92,7 @@ struct QueuePanelView: View {
             if let onClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.custom("Kun2017-Regular", size: 13))
                         .foregroundStyle(.white)
                         .frame(width: 28, height: 28)
                         .background(.white.opacity(0.12), in: Circle())
@@ -111,11 +111,11 @@ struct QueuePanelView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
-                    .font(.system(size: 15, weight: isCurrent ? .semibold : .regular))
+                    .font(.custom("Kun2017-Regular", size: 15))
                     .foregroundStyle(isCurrent ? .white : .white.opacity(0.9))
                     .lineLimit(1)
                 Text(track.artist.isEmpty ? track.platform.displayName : track.artist)
-                    .font(.system(size: 13))
+                    .font(.custom("Kun2017-Regular", size: 13))
                     .foregroundStyle(.white.opacity(0.6))
                     .lineLimit(1)
             }
@@ -123,14 +123,14 @@ struct QueuePanelView: View {
             if isCurrent {
                 HStack(spacing: 4) {
                     Image(systemName: "waveform")
-                        .font(.system(size: 12))
+                        .font(.custom("Kun2017-Regular", size: 12))
                     Text("正在播放")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.custom("Kun2017-Regular", size: 12))
                 }
                 .foregroundStyle(.white)
             } else if track.duration > 0 {
                 Text(formatDuration(track.duration))
-                    .font(.system(size: 13))
+                    .font(.custom("Kun2017-Regular", size: 13))
                     .foregroundStyle(.white.opacity(0.5))
                     .monospacedDigit()
             }
@@ -164,7 +164,7 @@ struct QueuePanelView: View {
                 startPoint: .topLeading, endPoint: .bottomTrailing
             )
             Text(String(title.prefix(1)))
-                .font(.system(size: 18, weight: .semibold))
+                .font(.custom("Kun2017-Regular", size: 18))
                 .foregroundStyle(.white)
         }
     }

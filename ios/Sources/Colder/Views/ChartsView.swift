@@ -24,7 +24,7 @@ struct ChartsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("排行榜")
-                        .font(.system(size: 34, weight: .bold))
+                        .font(.custom("Kun2017-Regular", size: 34))
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
 
@@ -43,7 +43,7 @@ struct ChartsView: View {
                     } else if let loadError, boards.isEmpty {
                         VStack(spacing: 12) {
                             Text(loadError)
-                                .font(.system(size: 15))
+                                .font(.custom("Kun2017-Regular", size: 15))
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
                             Button("重试") { Task { await reload() } }
@@ -90,7 +90,7 @@ struct ChartsView: View {
     private func platformChip(_ p: Platform) -> some View {
         Button { platform = p } label: {
             Text(p.displayName)
-                .font(.system(size: 14, weight: platform == p ? .bold : .regular))
+                .font(.custom("Kun2017-Regular", size: 14))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(platform == p ? Color.accentColor.opacity(0.18)
@@ -112,23 +112,23 @@ struct ChartsView: View {
                         image.resizable().scaledToFill()
                     } placeholder: {
                         Image(systemName: "chart.bar.fill")
-                            .font(.system(size: 28))
+                            .font(.custom("Kun2017-Regular", size: 28))
                             .foregroundStyle(.secondary)
                     }
                     .aspectRatio(1, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                 } else {
                     Image(systemName: "chart.bar.fill")
-                        .font(.system(size: 28))
+                        .font(.custom("Kun2017-Regular", size: 28))
                         .foregroundStyle(.secondary)
                 }
             }
             Text(board.name)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.custom("Kun2017-Regular", size: 14))
                 .lineLimit(1)
             if !board.subtitle.isEmpty {
                 Text(board.subtitle)
-                    .font(.system(size: 12))
+                    .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -160,7 +160,7 @@ struct ChartDetailView: View {
                 } else if let loadError, tracks.isEmpty {
                     VStack(spacing: 12) {
                         Text(loadError)
-                            .font(.system(size: 15))
+                            .font(.custom("Kun2017-Regular", size: 15))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                         Button("重试") { Task { await reload() } }
@@ -177,7 +177,7 @@ struct ChartDetailView: View {
                                 }
                                 .overlay(alignment: .topLeading) {
                                     Text("\(index + 1)")
-                                        .font(.system(size: 13, weight: .bold))
+                                        .font(.custom("Kun2017-Regular", size: 13))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3)

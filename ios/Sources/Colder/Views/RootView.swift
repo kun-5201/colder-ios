@@ -94,13 +94,13 @@ struct RootView: View {
             Group {
                 if horizontal {
                     HStack(spacing: 4) {
-                        Image(systemName: icon).font(.system(size: 16))
-                        Text(title).font(.system(size: 13))
+                        Image(systemName: icon).font(.custom("Kun2017-Regular", size: 16))
+                        Text(title).font(.custom("Kun2017-Regular", size: 13))
                     }
                 } else {
                     VStack(spacing: 2) {
-                        Image(systemName: icon).font(.system(size: 20))
-                        Text(title).font(.system(size: 11))
+                        Image(systemName: icon).font(.custom("Kun2017-Regular", size: 20))
+                        Text(title).font(.custom("Kun2017-Regular", size: 11))
                     }
                 }
             }
