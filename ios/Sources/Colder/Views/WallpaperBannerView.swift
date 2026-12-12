@@ -334,7 +334,7 @@ actor WallpaperService {
                 CCCrypt(CCOperation(encrypt ? kCCEncrypt : kCCDecrypt),
                         CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
                         kp.baseAddress, key.count, ip.baseAddress,
-                        dp.baseAddress, data.count, bp.baseAddress, buffer.count, &numBytes)
+                        dp.baseAddress, data.count, bp.baseAddress, data.count + kCCBlockSizeAES128, &numBytes)
             } } } }
         guard status == kCCSuccess else { return nil }
         buffer.count = numBytes
