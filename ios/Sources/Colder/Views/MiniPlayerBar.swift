@@ -59,18 +59,18 @@ struct MiniPlayerBar: View {
             // 和播放器文字叠在一起。玻璃下垫一层足够不透明的系统背景色
             // （深色模式自动变黑底），圆角仍 14，布局/尺寸/按钮不动。
             .background(Color(.systemBackground),
-                        in: RoundedRectangle(cornerRadius: 14))
+                        in: RoundedRectangle(cornerRadius: 18))
             // 液态玻璃（iOS 26+）：实底在下防透字，玻璃在上做质感；
             // 低版本 colderGlass 回退材质/实底。封面不加玻璃。
-            .colderGlass(cornerRadius: 14)
-            .overlay(RoundedRectangle(cornerRadius: 14)
+            .colderGlass(cornerRadius: 18)
+            .overlay(RoundedRectangle(cornerRadius: 18)
                 .stroke(Color(.separator), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.12), radius: 8, x: 0, y: 2)
             // 整条都是点击区域：点任意空白/封面/歌名处进播放器页，
             // 不只点前面一小块（Spacer/玻璃背景默认不吃点击）。
             // 上一首/播放暂停/下一首是 Button，优先于条的手势，
             // 各自独立点击，不被整条点击吞掉。
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .contentShape(RoundedRectangle(cornerRadius: 18))
             .onTapGesture { state.openPlayer() }
             .padding(.horizontal, compact ? 0 : 16)
             .padding(.bottom, compact ? 0 : 8)

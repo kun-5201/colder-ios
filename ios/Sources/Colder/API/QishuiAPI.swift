@@ -522,23 +522,56 @@ final class QishuiAPIService: PlatformService {
     /// ownerId 读 base_info 的 owner/creator 字段（详情要 owner_id，
     /// 读不到留空，详情接口对自建/喜欢歌单可空）。
     private func qishuiPlaylist(_ raw: [String: Any]) -> Playlist? {
-        let playlist = cdDict(raw, "playlist").isEmpty ? raw : cdDict(raw, "playlist")
-        let base = cdDict(playlist, "base_info")
+        // 真机全是「未命名歌单」无封面：行结构与假设不一致。
+        // 递归找带 id 的 base_info（行可能多包一层 playlist/item/entity），
+        // 歌单名/封面多字段兜底，键名记日志定位真实结构。
+        guard let (playlist, base) = Self.findPlaylistBase(raw) else { return nil }
         let id = cdStrOrNum(base, "id")
         guard !id.isEmpty else { return nil }
         let display = cdDict(playlist, "display_info")
-        let coverRaw = cdDict(display, "cover_url").isEmpty
-            ? cdDict(display, "cover") : cdDict(display, "cover_url")
-        let cover = Self.qsPickCover(coverRaw)
-        let name = cdStr(base, "name")
+        var cover = ""
+        for dict in [cdDict(display, "cover"), cdDict(display, "cover_url"),
+                     cdDict(playlist, "cover"), cdDict(playlist, "cover_url"),
+                     cdDict(base, "cover"), cdDict(base, "cover_url")] where !dict.isEmpty {
+            cover = Self.qsPickCover(dict)
+            if !cover.isEmpty { break }
+        }
+        if cover.isEmpty {
+            cover = cdFirstStr(display, "cover_url_str", "pic_url", "image_url")
+            if cover.isEmpty { cover = cdFirstStr(playlist, "cover_url_str", "pic_url", "image_url") }
+        }
+        var name = cdFirstStr(base, "name", "title", "playlist_name")
+        if name.isEmpty { name = cdFirstStr(playlist, "name", "title", "playlist_name") }
+        if name.isEmpty { name = cdFirstStr(display, "name", "title") }
         return Playlist(
             sid: id, platform: .qishui,
             name: name.isEmpty ? "未命名歌单" : name,
             coverURL: cover.hasPrefix("https://") ? URL(string: cover) : nil,
-            trackCount: cdInt(base, "track_count"),
-            creator: cdStr(base, "creator_name"),
+            trackCount: cdInt(base, "track_count") != 0 ? cdInt(base, "track_count")
+                : cdInt(base, "song_count"),
+            creator: cdFirstStr(base, "creator_name", "owner_name", "nickname"),
             ownerId: cdFirstStr(base, "owner_id", "creator_id", "user_id")
         )
+    }
+
+    /// 递归找歌单对象：含 base_info.id 的字典即歌单本体。
+    private static func findPlaylistBase(_ raw: [String: Any], depth: Int = 0) -> ([String: Any], [String: Any])? {
+        let base = cdDict(raw, "base_info")
+        if !cdStrOrNum(base, "id").isEmpty { return (raw, base) }
+        guard depth < 4 else { return nil }
+        for key in ["playlist", "item", "entity", "collection", "data", "info"] {
+            let child = cdDict(raw, key)
+            if !child.isEmpty, let found = findPlaylistBase(child, depth: depth + 1) {
+                return found
+            }
+        }
+        for value in raw.values {
+            if let child = value as? [String: Any],
+               let found = findPlaylistBase(child, depth: depth + 1) {
+                return found
+            }
+        }
+        return nil
     }
 
     /// 我的歌单：platform /me/playlist/（自建）+ /me/collection/mixed/
@@ -559,6 +592,10 @@ final class QishuiAPIService: PlatformService {
                     var rows = cdArr(data, "playlists")
                     if rows.isEmpty { rows = cdArr(data, "playlist_list") }
                     if rows.isEmpty { rows = cdArr(data, "mixed_collections") }
+                    if let first = rows.first {
+                        let found = Self.findPlaylistBase(first)
+                        AppLog.info("歌单", "汽水我的歌单 \(path) 行数=\(rows.count) 行键=\(first.keys.sorted().joined(separator: ",")) 歌单键=\(found?.0.keys.sorted().joined(separator: ",") ?? "无") base键=\(found?.1.keys.sorted().joined(separator: ",") ?? "无") display键=\(found.map { cdDict($0.0, "display_info").keys.sorted().joined(separator: ",") } ?? "无")")
+                    }
                     for row in rows {
                         if let p = qishuiPlaylist(row), !seen.contains(p.sid) {
                             seen.insert(p.sid)
@@ -574,6 +611,7 @@ final class QishuiAPIService: PlatformService {
                 }
             }
         }
+        AppLog.info("歌单", "汽水我的歌单解析 \(playlists.count) 个，未命名 \(playlists.filter { $0.name == "未命名歌单" }.count) 个，无封面 \(playlists.filter { $0.coverURL == nil }.count) 个")
         return playlists
     }
 

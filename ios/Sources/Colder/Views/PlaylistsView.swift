@@ -110,7 +110,10 @@ struct PlaylistsView: View {
 
     @ViewBuilder
     private var recommendedSection: some View {
-        if isLoading && recommendedPlaylists.isEmpty {
+        if platform == .qishui && recommendedPlaylists.isEmpty {
+            // 汽水无推荐歌单接口：如实显示，不一直转加载。
+            hintRow(icon: "music.note.list", text: "汽水暂无推荐歌单接口")
+        } else if isLoading && recommendedPlaylists.isEmpty {
             loadingRow("正在加载推荐歌单…")
         } else if recommendedPlaylists.isEmpty {
             VStack(spacing: 10) {

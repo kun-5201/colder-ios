@@ -55,8 +55,9 @@ struct RootView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
                 .background(Color(.systemBackground))
-                .colderGlass(cornerRadius: 18)
+                .colderGlass(cornerRadius: 24)
             } else {
                 HStack(spacing: 0) {
                     tabButton(0, "首页", "house.fill")
@@ -65,11 +66,12 @@ struct RootView: View {
                     tabButton(3, "排行榜", "chart.bar.fill")
                     tabButton(4, "我的", "person.fill")
                 }
-                .padding(.top, 6)
-                .padding(.bottom, 2)
-                // 液态玻璃控件层：实底垫在下面防透字，玻璃只做质感
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                // 液态玻璃铺满底部栏整条：实底垫在下面防透字，玻璃只做质感
                 .background(Color(.systemBackground))
-                .colderGlass(cornerRadius: 18)
+                .colderGlass(cornerRadius: 24)
             }
         }
         .background(Color(.systemBackground))
@@ -103,14 +105,17 @@ struct RootView: View {
                 }
             }
             .foregroundStyle(tab == index ? Color.accentColor : Color.secondary)
-            .padding(.vertical, 4)
+            // 选中态宽胶囊铺满该 tab 整格（旧写法背景在 frame 之前，
+            // 只包住图标文字成竖窄小椭圆）；玻璃铺满整条底栏。
+            .frame(maxWidth: .infinity)
+            .frame(height: horizontal ? 38 : 46)
             .background {
                 if tab == index {
                     Capsule().fill(Color.accentColor.opacity(0.14))
-                        .colderGlass(cornerRadius: 16)
+                        .colderGlass(cornerRadius: 23)
+                        .padding(.horizontal, 3)
                 }
             }
-            .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
