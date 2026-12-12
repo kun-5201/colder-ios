@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// 哲风 cookies：用户在 App 内自己填，只存本机 Keychain，
@@ -24,8 +25,8 @@ enum HaoCookieStore {
         for part in cookie.split(separator: ";") {
             let kv = part.split(separator: "=", maxSplits: 1)
             guard kv.count == 2 else { continue }
-            let name = kv[0].trimmingCharacters(in: .whitespace)
-            let value = String(kv[1]).trimmingCharacters(in: .whitespace)
+            let name = kv[0].trimmingCharacters(in: .whitespaces)
+            let value = String(kv[1]).trimmingCharacters(in: .whitespaces)
             if name == "token", !value.isEmpty { return value }
             if name == "userData" {
                 var text = value.removingPercentEncoding ?? value
