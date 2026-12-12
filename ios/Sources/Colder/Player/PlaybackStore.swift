@@ -117,6 +117,8 @@ final class PlaybackStore: ObservableObject {
     private var currentProxyURL: URL?
     /// 这首歌是否已走过一次音频代理重试（每首只一次）。
     private var proxyTried = false
+    /// 官方直链播放实测失败后转云盘/LX 只试一次，防循环。
+    private var officialFailureFallbackTried = false
     /// 当前直链是否来自云盘匹配（云盘 CDN 域名任意，代理重试按 LX 同款
     /// 不限域名放行，不能按平台白名单拦）。
     private var isFromCloud = false
@@ -419,6 +421,7 @@ final class PlaybackStore: ObservableObject {
         currentProxyURL = nil
         currentDirectURL = nil
         proxyTried = false
+        officialFailureFallbackTried = false
         lastFailedItemID = nil
         currentTrack = nil
         queue = []
@@ -501,6 +504,7 @@ final class PlaybackStore: ObservableObject {
         isPlaying = false
         currentDirectURL = nil
         proxyTried = false
+        officialFailureFallbackTried = false
         lastFailedItemID = nil
         nowPlaying.writeNowPlaying()
 
@@ -528,6 +532,7 @@ final class PlaybackStore: ObservableObject {
             var info: StreamInfo?
             var viaCloud = false
             var lastError: Error?
+            var officialError: Error?
             // 歌曲音频缓存：播过的歌落盘，命中直接播本地文件不取链。
             let cacheKey = ColderDiskCache.audioKey(
                 platform: track.platform.rawValue, id: track.sid,
@@ -551,6 +556,7 @@ final class PlaybackStore: ObservableObject {
                 } catch {
                     AppLog.warn("取链", "官方取链失败：\(error.localizedDescription)，转云盘匹配")
                     lastError = error
+                    officialError = error
                 }
             } else {
                 lastError = NSError(domain: "colder", code: 404,
@@ -595,6 +601,10 @@ final class PlaybackStore: ObservableObject {
             self.isFromCloud = viaCloud
             AppLog.info("音质", "实际档=\(info.quality.isEmpty ? "未知" : info.quality) 选档=\(AudioQuality.current.displayName) 来源=\(info.fromLX ? "落雪" : (viaCloud ? "云盘" : "官方"))")
             self.startPlayback(url: info.url, track: track, gen: gen, resumeAt: resumeAt)
+            if info.fromLX, let officialError {
+                // 有会员还走自定义源必须说明原因，不静默兜底
+                self.errorMessage = "官方取链失败（\(officialError.localizedDescription)），已转自定义源"
+            }
             // 播过的自动缓存：后台下载整首落盘（开关开才下），
             // 下次同歌同档直接命中；超限按 lizikun LRU 清理。
             if ColderDiskCache.isEnabled,
@@ -741,6 +751,38 @@ final class PlaybackStore: ObservableObject {
             AppLog.warn("播放", "直链播放失败，自动走音频代理重试一次 source=\(source) 地址=\(AppLog.safeURL(direct))")
             let proxyURL = proxyLoader.proxyURL(for: direct, source: source)
             startPlayback(url: proxyURL, track: track, gen: gen)
+            return
+        }
+        if !isFromLX, !isFromCloud, !officialFailureFallbackTried {
+            // 官方直链+代理实测都失败才转云盘/LX，并把原因显示出来
+            officialFailureFallbackTried = true
+            let reason = error?.localizedDescription ?? "未知错误"
+            AppLog.warn("播放", "官方直链播放失败（\(reason)），转云盘/自定义源兜底")
+            errorMessage = "官方直链播放失败（\(reason)），正在转自定义源…"
+            Task { @MainActor in
+                var fallback: StreamInfo?
+                var viaCloud = false
+                if let cloud = self.cloudStreamResolver,
+                   let hit = try? await cloud(track) {
+                    fallback = StreamInfo(url: hit.url, quality: hit.quality, fromLX: false)
+                    viaCloud = true
+                } else if let lx = self.lxStreamResolver {
+                    fallback = try? await lx(track)
+                }
+                guard gen == self.generation, self.currentTrack?.id == track.id else { return }
+                guard let fallback else {
+                    self.isPlaying = false
+                    self.errorMessage = "官方直链播放失败（\(reason)），自定义源也取不到地址"
+                    self.nowPlaying.writeNowPlaying()
+                    return
+                }
+                self.streamQuality = fallback.quality
+                self.isFromLX = fallback.fromLX
+                self.isFromCloud = viaCloud
+                self.proxyTried = false
+                self.startPlayback(url: fallback.url, track: track, gen: gen)
+                self.errorMessage = "官方直链播放失败（\(reason)），已转\(fallback.fromLX ? "自定义源" : "云盘")"
+            }
             return
         }
         AppLog.error("播放", "播放失败且代理重试已用过/不可用，停住：\(error?.localizedDescription ?? "未知错误")")

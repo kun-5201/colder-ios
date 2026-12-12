@@ -387,6 +387,11 @@ final class NeteaseAPIService: PlatformService {
         }
         var lastError: Error?
         var abortLadder = false
+        // 探活全档失败时的官方候选（最高档那条）：探活 403 不等于
+        // 播放 403（探活与播放请求形态不同曾误杀会员官方链转 LX，
+        // 2026-12-13 日志：VIP 已识别、四档探活全 403）。官方已给链
+        // 就交播放器+音频代理实测，实测失败再由播放层转云盘/LX。
+        var probeFailedCandidate: StreamInfo?
         for i in startIdx..<ladder.count {
             let level = ladder[i]
             AppLog.debug("取链-网易", "尝试档位 \(level)（ladder \(i)/\(ladder.count - 1)）")
@@ -412,12 +417,15 @@ final class NeteaseAPIService: PlatformService {
                     guard let url = URL(string: urlStr) else { continue }
                     // 探活：取到链但 CDN 403 时当该档失败降档重取，
                     // 全档 403 抛错落云盘→落雪，不停在死链上（真机实测）。
-                    let probe = await Self.probeStreamURL(url)
+                    let probe = await probeStreamURL(url)
                     let served = cdStr(item, "level")
                     let quality = served.isEmpty ? qualityFromBR(cdInt(item, "br")) : qualityFromLevel(served)
                     AppLog.info("取链-网易", "档位=\(level) 实际level=\(served.isEmpty ? "缺失" : served) br=\(cdInt(item, "br")) fee=\(cdInt(item, "fee")) payed=\(cdInt(item, "payed")) 探活http=\(probe) 地址=\(AppLog.safeURLString(urlStr))")
                     if probe == 200 || probe == 206 {
                         return StreamInfo(url: url, quality: quality, fromLX: false)
+                    }
+                    if probeFailedCandidate == nil {
+                        probeFailedCandidate = StreamInfo(url: url, quality: quality, fromLX: false)
                     }
                     AppLog.warn("取链-网易", "档位 \(level) 直链探活失败 http=\(probe)，降档重取")
                     lastError = colderError("网易直链不可用（http \(probe)）")
@@ -432,22 +440,42 @@ final class NeteaseAPIService: PlatformService {
             }
         }
         _ = abortLadder
+        if let candidate = probeFailedCandidate {
+            AppLog.warn("取链-网易", "探活全档失败但官方已给直链（音质=\(candidate.quality)），不误杀转 LX，交播放器/音频代理实测")
+            return candidate
+        }
         AppLog.error("取链-网易", "全部档位取链失败 《\(track.title)》-\(track.artist)：\(AppLog.scrub(lastError?.localizedDescription ?? "上游未给地址"))")
         throw lastError ?? colderError("网易取链失败")
     }
 
-    /// 直链 Range 探活（bytes=0-1）：回 http 状态，网络失败回 0。
-    private static func probeStreamURL(_ url: URL) async -> Int {
-        var req = URLRequest(url: url, timeoutInterval: 10)
-        req.setValue("bytes=0-1", forHTTPHeaderField: "Range")
-        req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
-        req.setValue(Self.neteaseUA, forHTTPHeaderField: "User-Agent")
-        do {
-            let (_, resp) = try await URLSession.shared.data(for: req)
-            return (resp as? HTTPURLResponse)?.statusCode ?? 0
-        } catch {
-            return 0
+    /// 直链探活：请求形态与音频代理播放一致（同 UA/Referer、
+    /// Range bytes=0-1023、私有 session 不带共享 Cookie 罐/缓存；
+    /// 旧版 URLSession.shared + bytes=0-1 与播放不一致，会员官方链
+    /// 探活全 403 被误杀）。首探 403 再带登录 Cookie 复探一次，
+    /// 两路状态都记日志。回 http 状态，网络失败回 0。
+    private func probeStreamURL(_ url: URL) async -> Int {
+        func probe(cookie: String?) async -> Int {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+            req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+            req.setValue(Self.neteaseUA, forHTTPHeaderField: "User-Agent")
+            if let cookie, !cookie.isEmpty {
+                req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            }
+            do {
+                let (_, resp) = try await ColderHTTP.session.data(for: req)
+                return (resp as? HTTPURLResponse)?.statusCode ?? 0
+            } catch {
+                return 0
+            }
         }
+        let first = await probe(cookie: nil)
+        if first == 200 || first == 206 { return first }
+        let cookie = cookieHeader
+        guard !cookie.isEmpty else { return first }
+        let second = await probe(cookie: cookie)
+        AppLog.info("取链-网易", "探活复探 host=\(url.host ?? "") 无Cookie=\(first) 带登录Cookie=\(second)")
+        return second == 200 || second == 206 ? second : first
     }
 
     private func qualityFromLevel(_ level: String) -> String {
