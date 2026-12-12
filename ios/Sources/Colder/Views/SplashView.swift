@@ -17,6 +17,7 @@ struct SplashView: View {
     @State private var videoFailed = false
     @State private var dismissed = false
     @State private var opacity: Double = 1
+    @State private var lettersShown = false
 
     private static let cacheKey = "colder.splash.videoURL"
     private static let posterKey = "colder.splash.posterURL"
@@ -60,16 +61,24 @@ struct SplashView: View {
                     }
                 }
 
-                VStack(spacing: 10) {
-                    Spacer()
-                    Text("colder")
-                        .font(.system(size: 52, weight: .bold, design: .serif))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.45), radius: 8, x: 0, y: 2)
-                    Text("音乐")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.white.opacity(0.85))
-                    Spacer().frame(height: geo.size.height * 0.12)
+                // colder 六字母逐个浮现升起叠加在开幕视频上（原生叠加层，
+                // 每字间隔约0.09s、单个约0.55s、白字斜体粗体、暗影压底，
+                // 不要斜线/雪粒）。开幕视频照旧每次启动轮换 Looksets。
+                HStack(spacing: 1) {
+                    ForEach(Array("colder".enumerated()), id: \.offset) { i, ch in
+                        Text(String(ch))
+                            .font(.system(size: 56, weight: .bold, design: .default).italic())
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.55), radius: 6, x: 0, y: 2)
+                            .opacity(lettersShown ? 1 : 0)
+                            .offset(y: lettersShown ? 0 : 22)
+                            .animation(.easeOut(duration: 0.55).delay(Double(i) * 0.09),
+                                       value: lettersShown)
+                    }
+                }
+                .onAppear {
+                    lettersShown = true
+                    AppLog.info("开幕", "colder 字母逐个浮现叠加（间隔0.09s/单个0.55s）")
                 }
             }
             .contentShape(Rectangle())
@@ -169,8 +178,8 @@ struct SplashView: View {
         } else if !videoReady {
             AppLog.warn("开幕", "开幕视频 1.5 秒内没拉到，退封面/渐变+名字")
         }
-        // 总时长约 2.5 秒淡出。
-        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        // 总时长约 3 秒淡出进首页。
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
         dismiss()
     }
 
