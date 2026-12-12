@@ -38,6 +38,20 @@ final class QQMusicAPIService: PlatformService {
 
     private var credential: [String: String] { ColderCredentials.fields(for: .qq) }
     private var isLoggedIn: Bool { !(credential["musickey"] ?? "").isEmpty }
+    /// tmeLoginType：1=微信、2=QQ 网页扫码、6=QQ 音乐 App 通道。
+    /// colder 凭证由网页 QQLogin（comm tmeLoginType=2）换得，旧版误存 6，
+    /// 云盘等严格校验登录通道的接口回 500003/860100001。非 1/2 一律按
+    /// musickey 前缀归一（W_X_=微信 1，其余 QQ 2），存量凭证免重扫。
+    private var qqLoginType: Int {
+        let stored = Int(credential["loginType"] ?? "") ?? 0
+        if stored == 1 || stored == 2 { return stored }
+        return (credential["musickey"] ?? "").hasPrefix("W_X_") ? 1 : 2
+    }
+    private func qqGtk() -> Int {
+        var h = 5381
+        for b in (credential["musickey"] ?? "").utf8 { h = ((h << 5) + h + Int(b)) & 0x7fffffff }
+        return h
+    }
 
     private func credentialMusicId() -> String {
         for k in ["str_musicid", "musicid"] {
@@ -62,7 +76,10 @@ final class QQMusicAPIService: PlatformService {
         if isLoggedIn {
             c["qq"] = credentialMusicId()
             c["authst"] = credential["musickey"] ?? ""
-            c["tmeLoginType"] = Int(credential["loginType"] ?? "1") ?? 1
+            c["tmeLoginType"] = qqLoginType
+            c["uin"] = credentialMusicId()
+            c["g_tk"] = qqGtk()
+            c["guid"] = d.openUdid
         }
         for (k, v) in overrides { c[k] = v }
         return c
@@ -824,7 +841,7 @@ final class QQMusicAPIService: PlatformService {
         let payload: [String: Any] = [
             "comm": ["ct": 24, "cv": 0, "qq": credentialMusicId(),
                          "authst": credential["musickey"] ?? "",
-                         "tmeLoginType": Int(credential["loginType"] ?? "1") ?? 1],
+                         "tmeLoginType": qqLoginType, "g_tk": qqGtk(), "uin": credentialMusicId()],
             "req_1": ["module": "music.cloud.CloudSvr",
                       "method": "GetCloudSongList", "param": param],
         ]
@@ -866,7 +883,7 @@ final class QQMusicAPIService: PlatformService {
         let comm: [String: Any] = ["ct": 24, "cv": 0, "uin": credentialMusicId(),
                                    "qq": credentialMusicId(),
                                    "authst": credential["musickey"] ?? "",
-                                   "tmeLoginType": Int(credential["loginType"] ?? "1") ?? 1,
+                                   "tmeLoginType": qqLoginType, "g_tk": qqGtk(),
                                    "format": "json"]
         var h: [String: String] = ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
                                    "Referer": "https://y.qq.com/"]
@@ -900,7 +917,7 @@ final class QQMusicAPIService: PlatformService {
         if let enc = credential["encryptUin"], !enc.isEmpty { param["encryptUin"] = enc }
         param["uin"] = credentialMusicId()
         param["musicid"] = credentialMusicId()
-        AppLog.info("云盘", "QQ 云盘请求 musickey长度=\((credential["musickey"] ?? "").count) musicid长度=\(credentialMusicId().count) encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有") loginType=\(credential["loginType"] ?? "?")")
+        AppLog.info("云盘", "QQ 云盘请求 musickey长度=\((credential["musickey"] ?? "").count) musicid长度=\(credentialMusicId().count) encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有") loginType=\(qqLoginType)(存量\(credential["loginType"] ?? "?"))")
         // 网页版云盘 XHR 同款构造：GET musicu.fcg?format=json&data=
         // {comm:{ct:24,cv:0},req_1:{module,method,param}} + 整罐 Cookie。
         // 旧写法 android comm + req_0 POST 被拒（真机报 musicu 返回缺
@@ -915,10 +932,12 @@ final class QQMusicAPIService: PlatformService {
         // 歌单成功构造）→ 网页 comm ct24 POST req_0（uin/authst）→
         // u6 主机 android comm → 网页 GET req_1。param 先全量、后最小
         // （page/pageSize，防多余字段被拒）。
-        let minimalParam: [String: Any] = ["page": page, "pageSize": pageSize]
+        var minimalParam: [String: Any] = ["page": page, "pageSize": pageSize]
+        if let enc = credential["encryptUin"], !enc.isEmpty { minimalParam["encryptUin"] = enc }
         var attempts: [(String, () async throws -> [String: Any])] = []
         attempts.append(("android全量", { try await self.musicuAuth(module: "music.cloud.CloudSvr", method: "GetCloudSongList", param: param) }))
         attempts.append(("android最小", { try await self.musicuAuth(module: "music.cloud.CloudSvr", method: "GetCloudSongList", param: minimalParam) }))
+        attempts.append(("网页comm全量", { try await self.qqCloudComm24(param: param) }))
         attempts.append(("网页comm最小", { try await self.qqCloudComm24(param: minimalParam) }))
         attempts.append(("网页GET最小", { try await self.qqCloudWeb(param: minimalParam) }))
         var data: [String: Any]?
@@ -934,7 +953,7 @@ final class QQMusicAPIService: PlatformService {
             }
         }
         guard let data else {
-            AppLog.error("云盘", "QQ 云盘 GetCloudSongList 全构造失败 page=\(page)：\(lastError?.localizedDescription ?? "未知") encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有") loginType=\(credential["loginType"] ?? "?")")
+            AppLog.error("云盘", "QQ 云盘 GetCloudSongList 全构造失败 page=\(page)：\(lastError?.localizedDescription ?? "未知") encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有") loginType=\(qqLoginType)(存量\(credential["loginType"] ?? "?"))")
             throw colderError("QQ 云盘加载失败：\(lastError?.localizedDescription ?? "未知错误")")
         }
         var rows = cdArr(data, "songList")

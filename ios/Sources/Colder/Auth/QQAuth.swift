@@ -357,7 +357,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
             refreshToken: jsonStr(dataDict, "refresh_token"),
             refreshKey: jsonStr(dataDict, "refresh_key"),
             encryptUin: jsonStr(dataDict, "encryptUin"),
-            loginType: 6,
+            loginType: musickey.hasPrefix("W_X_") ? 1 : 2,
             musickeyCreateTime: Date().timeIntervalSince1970,
             keyExpiresIn: jsonDouble(dataDict, "keyExpiresIn") > 0 ? jsonDouble(dataDict, "keyExpiresIn") : 259200,
             renewalRetryAt: 0,
@@ -525,7 +525,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
     private static func renew(credential: Credential) async throws -> Credential {
         let payload: [String: Any] = [
             "comm": ["ct": 24, "cv": 0, "uin": credential.musicid,
-                     "tmeLoginType": credential.loginType],
+                     "tmeLoginType": credential.musickey.hasPrefix("W_X_") ? 1 : 2],
             "req_0": ["module": "music.login.LoginServer", "method": "Login",
                       "param": [
                         "openid": credential.openid,

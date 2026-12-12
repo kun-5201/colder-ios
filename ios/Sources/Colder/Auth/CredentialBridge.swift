@@ -20,13 +20,22 @@ final class ColderCredentialBridge: ColderCredentialProvider {
             ]
         case .qq:
             guard let c: QQAuth.Credential = ColderKeychain.load(QQAuth.Credential.self, for: .qq) else { return [:] }
+            // 存量凭证 loginType 误存 6（App 通道），网页扫码实为 2（微信 1）；
+            // 桥上归一并把 tmeLoginType 写进 Cookie，云盘严格校验才认。
+            let loginType = (c.loginType == 1 || c.loginType == 2) ? c.loginType
+                : (c.musickey.hasPrefix("W_X_") ? 1 : 2)
+            var jar = c.cookies
+            jar["tmeLoginType"] = String(loginType)
+            jar["uin"] = c.musicid
+            jar["qm_keyst"] = c.musickey
+            jar["qqmusic_key"] = c.musickey
             return [
                 "musickey": c.musickey,
-                "uin": c.cookies["uin"] ?? c.musicid,
-                "loginType": String(c.loginType),
+                "uin": c.musicid,
+                "loginType": String(loginType),
                 "encryptUin": !c.encryptUin.isEmpty ? c.encryptUin : (c.cookies["encryptUin"] ?? c.cookies["enc_host_uin"] ?? ""),
                 "musicid": c.musicid,
-                "cookie": AuthHTTP.cookieHeader(c.cookies),
+                "cookie": AuthHTTP.cookieHeader(jar),
             ]
         case .kugou:
             guard let c: KugouAuth.Credential = ColderKeychain.load(KugouAuth.Credential.self, for: .kugou) else { return [:] }
