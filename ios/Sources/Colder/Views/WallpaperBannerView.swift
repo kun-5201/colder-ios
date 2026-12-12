@@ -1,4 +1,5 @@
 import AVFoundation
+import CommonCrypto
 import SwiftUI
 import UIKit
 
@@ -76,7 +77,10 @@ actor WallpaperService {
     func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
         loadIfNeeded()
         startSyncIfNeeded(force: forceRefresh)
-        let pool = resolvedVideos(landscape: true)
+        // 哲风动态壁纸直链为主（匿名 ack token，不内置用户 cookies），
+        // Looksets 已解析池+种子兜底追加。
+        let hao = await fetchHaoVideos(landscape: true)
+        let pool = hao + resolvedVideos(landscape: true)
         var seen = Set(pool.map { $0.url })
         let merged = pool + Self.seedVideos(landscape: true).filter { seen.insert($0.url).inserted }
         AppLog.info("壁纸", "横幅池 已解析=\(pool.count) 合并种子共\(merged.count)条 目录总条数=\(catalog.count)")
@@ -88,7 +92,8 @@ actor WallpaperService {
     func fetchSplashVideos(landscape: Bool) async -> [WallpaperVideo] {
         loadIfNeeded()
         startSyncIfNeeded(force: false)
-        var pool = resolvedVideos(landscape: landscape)
+        let hao = await fetchHaoVideos(landscape: landscape)
+        var pool = hao + resolvedVideos(landscape: landscape)
         if pool.isEmpty && !landscape {
             pool = resolvedVideos(landscape: true)
             AppLog.info("开幕", "竖屏池无2K条目，用横屏池裁切铺满 \(pool.count) 条")
@@ -234,6 +239,98 @@ actor WallpaperService {
         return (entries, more)
     }
 
+
+    // MARK: 哲风动态壁纸（haowallpaper 匿名直链为主，Looksets 兜底）
+    // 列表接口 AES-128-CBC 加密参数（站方公开格式），匿名 ack_ token，
+    // 不带、不内置任何用户 cookies。动态条目 videoPath/previewPath
+    // 拼 img.haowallpaper.com 即 CDN 直链。匿名文件为预览/缩减档，
+    // 不宣称 2K/4K；原图档需站方账号，不做。
+    private var haoLastFetch: [Bool: (Date, [WallpaperVideo])] = [:]
+    func fetchHaoVideos(landscape: Bool) async -> [WallpaperVideo] {
+        if let cached = haoLastFetch[landscape],
+           Date().timeIntervalSince(cached.0) < 1800, !cached.1.isEmpty {
+            return cached.1
+        }
+        var out: [WallpaperVideo] = []
+        var seen = Set<URL>()
+        let platforms = Platform.allCases
+        for page in 1...3 {
+            if page > 1 { try? await Task.sleep(nanoseconds: 1_300_000_000) }
+            let plain: [String: Any] = ["page": page, "rows": 12, "sortType": 3,
+                "wpType": landscape ? "3,4" : "5,6", "lbId": "", "isFavorites": false]
+            guard let rows = await Self.haoListRows(plain) else { break }
+            for row in rows {
+                let path = (row["videoPath"] as? String) ?? (row["previewPath"] as? String) ?? ""
+                guard path.hasSuffix(".mp4"),
+                      let url = URL(string: "https://img.haowallpaper.com" + path),
+                      seen.insert(url).inserted else { continue }
+                let w = Int(row["rw"] as? String ?? "") ?? 0
+                let h = Int(row["rh"] as? String ?? "") ?? 0
+                let thumb = row["thumbPath"] as? String
+                out.append(WallpaperVideo(
+                    url: url,
+                    posterURL: thumb.flatMap { URL(string: "https://img.haowallpaper.com" + $0) },
+                    title: "hao", platform: platforms[out.count % platforms.count],
+                    width: w, height: h, rlevel: 0))
+            }
+            if rows.isEmpty { break }
+        }
+        AppLog.info("壁纸", "哲风动态直链 \(landscape ? "横屏" : "竖屏") \(out.count) 条（匿名预览档）")
+        if !out.isEmpty { haoLastFetch[landscape] = (Date(), out) }
+        return out
+    }
+
+    private static func haoListRows(_ plain: [String: Any]) async -> [[String: Any]]? {
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: plain),
+              let json = String(data: jsonData, encoding: .utf8),
+              let cipher = haoCrypt(Data(json.utf8), encrypt: true) else { return nil }
+        let encoded = cipher.base64EncodedString()
+            .addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        guard let url = URL(string: "https://haowallpaper.com/link/pc/wallpaper/wallpaperList?data=" + encoded)
+        else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 20)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("https://haowallpaper.com/homeView?isSel=false&page=1", forHTTPHeaderField: "Referer")
+        let millis = Int(Date().timeIntervalSince1970 * 1000)
+        req.setValue("ack_\(millis)\(Int.random(in: 0...999_999_999))", forHTTPHeaderField: "token")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let env = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cipherText = env["data"] as? String,
+              let cipherData = Data(base64Encoded: cipherText, options: .ignoreUnknownCharacters),
+              let plainData = haoCrypt(cipherData, encrypt: false),
+              let obj = try? JSONSerialization.jsonObject(with: plainData)
+        else {
+            AppLog.warn("壁纸", "哲风列表拉取/解密失败，退 Looksets 兜底")
+            return nil
+        }
+        if let dict = obj as? [String: Any] {
+            for key in ["list", "rows", "records", "data"] {
+                if let rows = dict[key] as? [[String: Any]] { return rows }
+            }
+            return []
+        }
+        return obj as? [[String: Any]] ?? []
+    }
+
+    private static func haoCrypt(_ data: Data, encrypt: Bool) -> Data? {
+        let key = Data("68zhehao2O776519".utf8)
+        let iv = Data("aa176b7519e84710".utf8)
+        var buffer = Data(count: data.count + kCCBlockSizeAES128)
+        var numBytes = 0
+        let status = key.withUnsafeBytes { kp in iv.withUnsafeBytes { ip in
+            data.withUnsafeBytes { dp in buffer.withUnsafeMutableBytes { bp in
+                CCCrypt(CCOperation(encrypt ? kCCEncrypt : kCCDecrypt),
+                        CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
+                        kp.baseAddress, key.count, ip.baseAddress,
+                        dp.baseAddress, data.count, bp.baseAddress, buffer.count, &numBytes)
+            } } } }
+        guard status == kCCSuccess else { return nil }
+        buffer.count = numBytes
+        if !encrypt { while buffer.last == 0 { buffer.removeLast() } }
+        return buffer
+    }
+
     /// 内置种子池：2026-12-12 本地实测可播的直链（横屏 3840x2160、
     /// 竖屏 phone live），全量池未解析完/拉取失败时兜底，永不空。
     static func seedVideos(landscape: Bool) -> [WallpaperVideo] {
@@ -362,7 +459,7 @@ struct LoopingVideoView: UIViewRepresentable {
         // 静音 + 不等缓冲攒够就播，ready 后再 play 一次确保真播放。
         let asset = AVURLAsset(url: url, options: [
             "AVURLAssetHTTPHeaderFieldsKey": [
-                "Referer": "https://www.looksets.com/",
+                "Referer": url.host?.hasSuffix("haowallpaper.com") == true ? "https://haowallpaper.com/" : "https://www.looksets.com/",
                 "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
             ],
         ])

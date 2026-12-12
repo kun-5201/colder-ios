@@ -79,13 +79,17 @@ struct SplashView: View {
         .statusBar(hidden: true)
     }
 
+    static func isWallpaperHost(_ host: String?) -> Bool {
+        host?.hasSuffix("looksets.com") == true || host?.hasSuffix("haowallpaper.com") == true
+    }
+
     /// 旧源缓存清理：只认 looksets.com 的视频，旧缓存里残留的
     /// 其他源 URL（播放无权限失败）一律清掉不用。
     private func purgeStaleCache() {
         let defaults = UserDefaults.standard
         for key in [Self.cacheKey, Self.lastKey] {
             if let v = defaults.string(forKey: key),
-               URL(string: v)?.host?.hasSuffix("looksets.com") != true {
+               !Self.isWallpaperHost(URL(string: v)?.host) {
                 defaults.removeObject(forKey: key)
                 AppLog.info("开幕", "清掉旧源缓存 \(key)")
             }
@@ -93,7 +97,7 @@ struct SplashView: View {
         if let raw = defaults.string(forKey: Self.poolKey),
            let data = raw.data(using: .utf8),
            let urls = try? JSONDecoder().decode([String].self, from: data) {
-            let kept = urls.filter { URL(string: $0)?.host?.hasSuffix("looksets.com") == true }
+            let kept = urls.filter { Self.isWallpaperHost(URL(string: $0)?.host) }
             if kept.count != urls.count {
                 AppLog.info("开幕", "缓存池清掉旧源 \(urls.count - kept.count) 条，剩 \(kept.count) 条")
                 if kept.isEmpty {
@@ -105,7 +109,7 @@ struct SplashView: View {
             }
         }
         if let poster = defaults.string(forKey: Self.posterKey),
-           URL(string: poster)?.host?.hasSuffix("looksets.com") != true {
+           !Self.isWallpaperHost(URL(string: poster)?.host) {
             defaults.removeObject(forKey: Self.posterKey)
         }
     }
@@ -201,7 +205,7 @@ struct SplashView: View {
 
     private func savePool(_ videos: [WallpaperVideo]) {
         let urls = videos.map { $0.url.absoluteString }
-            .filter { URL(string: $0)?.host?.hasSuffix("looksets.com") == true }
+            .filter { Self.isWallpaperHost(URL(string: $0)?.host) }
         if let data = try? JSONEncoder().encode(urls),
            let raw = String(data: data, encoding: .utf8) {
             UserDefaults.standard.set(raw, forKey: Self.poolKey)
