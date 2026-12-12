@@ -64,17 +64,19 @@ final class StageBridge: NSObject, ObservableObject {
             + '.bub,.bub.r,.bub.l{font-family:Kun2017,sans-serif!important}'
             + '#hint,#meta,.meta,#boot,#panel{display:none!important}'
             + '.screen>.sbar,.screen>.nav,.screen>.hd,.screen>.rec,.screen>.bar,.screen>.home{display:none!important}'
-            // 504 已发送适配（用户 2026-12-12：不适配）：顶部留 HUD 高度
-            // 气泡不钻返回/胶囊/齿轮下；screen 铺满无圆角边；chat 填满
-            // 可用高度（输入条隐藏后不空一大片）；气泡宽度/字号按屏宽，
-            // 长歌词换行不溢出。横屏 HUD 矮，留白相应减小。
-            // 这些选择器只有 504 有，其余 9 舞台不受影响。
-            + '.phone{width:100vw!important;height:100dvh!important;border-radius:0!important;transform:none!important;box-shadow:none!important}'
-            + '.anchor,.tilt,.par,.float,.box,.layers{transform:none!important;width:100%!important;height:100%!important}'
-            + '.screen{inset:0!important;border-radius:0!important;padding-top:122px!important;box-sizing:border-box!important}'
-            + '.chat{flex:1 1 auto!important;min-height:0!important;padding-bottom:24px!important}'
-            + '.bub{max-width:min(72vw,300px)!important;font-size:15px!important;line-height:21px!important;word-break:break-word!important}'
-            + '@media (orientation:landscape){.screen{padding-top:78px!important}.bub{max-width:min(46vw,340px)!important}}';
+            // 504 已发送适配（v1.0.12 真机截图：白块只占右下象限）：
+            // 原版铺满靠 .anchor 居中 translate(-50%,-50%) + .box
+            // scale(k*0.5) + .phone 390×844 zoom:2，fit() 算 k 贴满屏。
+            // 上一版注入把 .phone 改 100vw/100dvh 又取消 anchor/box 的
+            // transform，zoom:2 还在，舞台从屏幕中心起往右下放大一倍，
+            // 正好只剩右下白块。宿主不碰原版几何（anchor/box/phone/
+            // screen inset/气泡尺寸全原样），只在 screen 顶部留 HUD
+            // 高度：界面件隐藏后 chat 上移，气泡不钻返回/胶囊/齿轮下。
+            // padding 是设计 px，实际 pt = 值×k（k≈1.03），竖屏 118
+            // ≈122pt、横屏 72≈74pt。chat 本就是 flex:1，隐藏输入条后
+            // 自动填满下方，不用再改。
+            + '.screen{padding-top:118px!important}'
+            + '@media (orientation:landscape){.screen{padding-top:72px!important}}';
           var st = document.createElement('style');
           st.id = 'colder-chrome-hide';
           st.textContent = css;

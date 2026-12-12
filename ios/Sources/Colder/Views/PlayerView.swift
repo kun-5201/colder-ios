@@ -26,7 +26,6 @@ private struct PlayerContentView: View {
     @State private var showQueue = false
     /// 横屏歌词区开关（底部歌词图标切换；竖屏歌词区不受影响）。
     @State private var landscapeShowLyrics = true
-    @State private var showStagePicker = false
     @State private var showStagePage = false
     @State private var stageMountID = 0
     @State private var stageEnabled = true
@@ -35,11 +34,9 @@ private struct PlayerContentView: View {
     /// 所选音质档（与“我的-默认音质”同一 UserDefaults，默认高品质；
     /// 实际播出的档看 engine.streamQuality，歌手行下小字显示）。
     @State private var audioQuality = AudioQuality.current
-    /// 播放器样式：traditional=传统播放器（封面流+舞台背景），
-    /// new=新播放页（全屏封面）。两者独立保留、入口切换、音乐不中断；
-    /// 舞台独立（舞台页单独全屏，传统页舞台作背景，新页不叠舞台）。
-    @AppStorage("colder.playerStyle") private var playerStyle = "new"
-    private var isNewStyle: Bool { playerStyle == "new" } // traditional=截图全屏封面款, new=封面流款
+    /// 只保留新版播放器（封面流款）；传统全屏封面款与顶栏切换已删
+    /// （用户 2026-12-12 定）。舞台独立：顶栏一个舞台入口进单独舞台页，
+    /// 播放页背景用封面模糊铺满，不叠舞台（504 白底会遮横屏控制）。
 
     private var track: Track? { engine.currentTrack }
 
@@ -49,22 +46,8 @@ private struct PlayerContentView: View {
             let isLandscape = width > geo.size.height
             let itemSize = isLandscape ? min(200, geo.size.height * 0.42) : min(228, width * 0.54)
             ZStack(alignment: .topLeading) {
-                // 背景：舞台开时是舞台画面，关时是深色渐变。
-                if !isLandscape && !isNewStyle {
-                    portraitCoverBackground
-                } else if isLandscape && stageEnabled {
-                    StageView(bridge: bridge).id(stageMountID)
-                } else if isLandscape {
-                    // 无舞台/经典时横屏用当前封面高斯模糊铺满+暗化。
-                    landscapeBlurredBackground
-                } else {
-                    LinearGradient(
-                        colors: [Color(red: 0.12, green: 0.12, blue: 0.18),
-                                 Color(red: 0.05, green: 0.05, blue: 0.08)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .ignoresSafeArea()
-                }
+                // 背景：封面模糊全屏铺满+暗化（竖横屏同一套）。
+                coverBlurredBackground
 
                 // 顶部/底部压暗渐变：舞台只做背景，顶栏和底部控制区落在
                 // 干净区域上，不和舞台元素混在一起。
@@ -88,118 +71,7 @@ private struct PlayerContentView: View {
                     topBar
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
-                    if isNewStyle {
-                        traditionalPortrait(width: width, itemSize: itemSize)
-                    } else {
-                    Spacer()
-                    // 中间当前歌词两行（当前行大、下一行小）
-                    VStack(spacing: 8) {
-                        Text(currentLyricText)
-                            .font(.custom("Kun2017-Regular", size: 24))
-                            .foregroundStyle(.white.opacity(0.95))
-                            .multilineTextAlignment(.center).lineLimit(2)
-                        Text(nextLyricText)
-                            .font(.custom("Kun2017-Regular", size: 17))
-                            .foregroundStyle(.white.opacity(0.75))
-                            .multilineTextAlignment(.center).lineLimit(1)
-                    }
-                    .padding(.horizontal, 28)
-                    .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
-                    Spacer().frame(height: 34)
-                    if let error = engine.errorMessage {
-                        Button { engine.retry() } label: {
-                            Text(error).font(.custom("Kun2017-Regular", size: 13)).foregroundStyle(.red)
-                                .lineLimit(2).multilineTextAlignment(.center)
-                        }.padding(.horizontal, 24).padding(.bottom, 6)
-                    }
-                    if showQueue {
-                        QueuePanelView(engine: engine) { showQueue = false }
-                            .padding(.horizontal, 12).frame(height: 220)
-                    }
-                    // 左下歌名大字 + 歌手 + 真实标签（平台/实际音质/落雪源）
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(track?.title ?? "未在播放")
-                            .font(.custom("Kun2017-Regular", size: 32)).lineLimit(1)
-                            .minimumScaleFactor(0.5)
-                        HStack(spacing: 8) {
-                            Text(track?.artist.isEmpty == false ? track!.artist : "—")
-                                .font(.custom("Kun2017-Regular", size: 17)).foregroundStyle(.white.opacity(0.85))
-                                .lineLimit(1)
-                            if let track { tagChip(track.platform.displayName) }
-                            if let q = qualityBadgeText { tagChip(q) }
-                            if engine.isFromLX { tagChip("落雪源") }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 22)
-                    // 功能图标行（只放真功能）
-                    HStack(spacing: 0) {
-                        Menu {
-                            Picker("音质", selection: Binding(get: { audioQuality }, set: { selectQuality($0) })) {
-                                ForEach(AudioQuality.allCases) { Text($0.displayName).tag($0) }
-                            }
-                        } label: { iconLabel("waveform", "音质") }
-                        Spacer()
-                        Button { showStagePicker = true } label: { iconLabel("square.grid.2x2", stageEnabled ? bridge.currentForm.name : "舞台") }
-                        Spacer()
-                        Button { showStagePage = true } label: { iconLabel("arrow.up.left.and.arrow.down.right", "舞台页") }
-                        Spacer()
-                        Button { engine.cycleRepeatMode() } label: {
-                            iconLabel(engine.repeatMode.iconName, engine.repeatMode == .off ? "顺序" : engine.repeatMode == .all ? "循环" : "单曲")
-                        }
-                        Spacer()
-                        Button { showQueue.toggle() } label: { iconLabel("list.bullet", "队列") }
-                    }
-                    .padding(.horizontal, 26).padding(.top, 18)
-                    // 波形进度条 + 时间
-                    SlimSlider(value: Binding(get: { sliderValue }, set: { scrubValue = $0 }),
-                               range: 0...max(engine.duration, 1),
-                               onEditingChanged: { editing in
-                                   isScrubbing = editing
-                                   if !editing { engine.seek(to: scrubValue) } else { scrubValue = engine.currentTime }
-                               })
-                    .disabled(engine.duration <= 0)
-                    .padding(.horizontal, 22).padding(.top, 14)
-                    HStack {
-                        Text(formatTime(sliderValue))
-                        Spacer()
-                        Text(formatTime(engine.duration))
-                    }
-                    .font(.custom("Kun2017-Regular", size: 12)).foregroundStyle(.white.opacity(0.75)).monospacedDigit()
-                    .padding(.horizontal, 22).padding(.top, 4)
-                    // 底部随机/上一首/大播放钮/下一首/队列
-                    HStack(spacing: 0) {
-                        Button { engine.toggleShuffle() } label: {
-                            Image(systemName: "shuffle").font(.custom("Kun2017-Regular", size: 22))
-                                .foregroundStyle(engine.isShuffled ? .white : .white.opacity(0.6))
-                                .frame(width: 54, height: 54)
-                        }.accessibilityLabel("随机播放")
-                        Spacer()
-                        Button { engine.previous() } label: {
-                            Image(systemName: "backward.fill").font(.custom("Kun2017-Regular", size: 30))
-                                .frame(width: 56, height: 56)
-                        }.disabled(track == nil).accessibilityLabel("上一首")
-                        Spacer()
-                        Button { engine.toggle() } label: {
-                            Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.custom("Kun2017-Regular", size: 34)).frame(width: 84, height: 84)
-                                .background(.white.opacity(0.18), in: Circle())
-                                .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
-                        }.disabled(track == nil).accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
-                        Spacer()
-                        Button { engine.next() } label: {
-                            Image(systemName: "forward.fill").font(.custom("Kun2017-Regular", size: 30))
-                                .frame(width: 56, height: 56)
-                        }.disabled(track == nil).accessibilityLabel("下一首")
-                        Spacer()
-                        Button { showQueue.toggle() } label: {
-                            Image(systemName: "list.bullet").font(.custom("Kun2017-Regular", size: 22))
-                                .foregroundStyle(showQueue ? .white : .white.opacity(0.75))
-                                .frame(width: 54, height: 54)
-                        }.accessibilityLabel("播放队列")
-                    }
-                    .padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 26)
-                    }
+                    newPortrait(width: width, itemSize: itemSize)
                     }
                 }
                 .frame(width: width, height: geo.size.height, alignment: .topLeading)
@@ -218,9 +90,6 @@ private struct PlayerContentView: View {
         }
         .onDisappear {
             bridge.detach()
-        }
-        .sheet(isPresented: $showStagePicker) {
-            stagePickerSheet
         }
         .fullScreenCover(isPresented: $showStagePage, onDismiss: {
             // 舞台页的 WKWebView 已解绑；重挂播放页舞台层让新 webView
@@ -254,6 +123,14 @@ private struct PlayerContentView: View {
                 }
                 .accessibilityLabel("关闭播放器")
                 Spacer()
+                Button { showStagePage = true } label: {
+                    Image(systemName: "gearshape")
+                        .font(.custom("Kun2017-Regular", size: 18))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .colderGlassCircle(dark: true)
+                }
+                .accessibilityLabel("打开舞台页")
             }
 
             HStack(alignment: .top, spacing: 32) {
@@ -341,7 +218,7 @@ private struct PlayerContentView: View {
 
     /// 横屏背景：当前封面高斯模糊铺满 + 暗化（无封面退深色渐变）。
     /// 只在无舞台/经典时用；舞台开启时背景仍是 StageView。
-    private var landscapeBlurredBackground: some View {
+    private var coverBlurredBackground: some View {
         ZStack {
             LinearGradient(
                 colors: [Color(red: 0.12, green: 0.12, blue: 0.18),
@@ -371,7 +248,7 @@ private struct PlayerContentView: View {
         }
     }
 
-    /// …更多菜单：音质选择（四档打勾，选档重新取链）+ 舞台特效 + 舞台页。
+    /// …更多菜单：只放音质选择（舞台入口在横屏顶行齿轮，一处）。
     private var landscapeMoreMenu: some View {
         Menu {
             Picker("音质", selection: Binding(
@@ -382,14 +259,6 @@ private struct PlayerContentView: View {
                     Text(quality.displayName).tag(quality)
                 }
             }
-            Divider()
-            Button { showStagePicker = true } label: {
-                Label(stageEnabled ? "舞台特效：\(bridge.currentForm.name)" : "舞台特效：关",
-                      systemImage: "square.grid.2x2")
-            }
-            Button { showStagePage = true } label: {
-                Label("打开舞台页", systemImage: "arrow.up.left.and.arrow.down.right")
-            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.custom("Kun2017-Regular", size: 20))
@@ -397,7 +266,7 @@ private struct PlayerContentView: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("更多：音质（当前\(audioQuality.displayName)）、舞台特效、舞台页")
+        .accessibilityLabel("更多：音质（当前\(audioQuality.displayName)）")
     }
 
     /// 横屏歌词：左对齐大字，当前行高亮贴底、上一行淡、再往上更淡，
@@ -410,46 +279,27 @@ private struct PlayerContentView: View {
                 .foregroundStyle(.white.opacity(0.6))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         } else {
-            GeometryReader { geo in
-                let current = engine.currentLyricIndex < 0
-                    ? 0
-                    : min(engine.currentLyricIndex, engine.lyrics.count - 1)
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(Array(0...current), id: \.self) { index in
-                                let distance = current - index
-                                Text(engine.lyrics[index].text)
-                                    .font(.custom("Kun2017-Regular", size: distance == 0 ? 30 : 26))
-                                    .foregroundStyle(.white.opacity(
-                                        distance == 0 ? 1 : distance == 1 ? 0.38 : 0.18))
-                                    .lineLimit(2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .id(index)
-                                    .highPriorityGesture(
-                                        TapGesture().onEnded {
-                                            engine.seek(to: engine.lyrics[index].time)
-                                        }
-                                    )
-                                    .accessibilityLabel("歌词：\(engine.lyrics[index].text)，点按跳转到该句")
-                                    .accessibilityAddTraits(.isButton)
-                            }
-                        }
-                        .frame(minWidth: geo.size.width, maxWidth: geo.size.width,
-                               minHeight: geo.size.height, alignment: .bottomLeading)
-                    }
-                    .scrollDisabled(true)
-                    .onAppear { proxy.scrollTo(current, anchor: .bottom) }
-                    .onChange(of: engine.currentLyricIndex) { _ in
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            proxy.scrollTo(current, anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: engine.lyrics) { _ in
-                        proxy.scrollTo(current, anchor: .bottom)
-                    }
+            // 只画当前行和往上两行、底对齐：旧版 ScrollView 把更早的
+            // 行半截裁在顶部成乱码行（真机截图），不再滚动裁切。
+            let current = engine.currentLyricIndex < 0
+                ? 0
+                : min(engine.currentLyricIndex, engine.lyrics.count - 1)
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(max(0, current - 2)...current), id: \.self) { index in
+                    let distance = current - index
+                    Text(engine.lyrics[index].text)
+                        .font(.custom("Kun2017-Regular", size: distance == 0 ? 30 : 26))
+                        .foregroundStyle(.white.opacity(
+                            distance == 0 ? 1 : distance == 1 ? 0.38 : 0.18))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onTapGesture { engine.seek(to: engine.lyrics[index].time) }
+                        .accessibilityLabel("歌词：\(engine.lyrics[index].text)，点按跳转到该句")
+                        .accessibilityAddTraits(.isButton)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .clipped()
         }
     }
 
@@ -623,7 +473,7 @@ private struct PlayerContentView: View {
         }
     }
 
-    // MARK: - 顶栏：关闭 + 舞台特效 + 舞台控制器齿轮 + 队列
+    // MARK: - 顶栏：关闭 + 音质 + 队列 + 一个舞台入口（齿轮进舞台页）
 
     private var topBar: some View {
         HStack(spacing: 12) {
@@ -636,30 +486,11 @@ private struct PlayerContentView: View {
             }
             .accessibilityLabel("关闭播放器")
             Spacer()
-            Button {
-                playerStyle = isNewStyle ? "traditional" : "new"
-                AppLog.info("播放器", "切换播放器样式=\(playerStyle)")
-            } label: {
-                Text(isNewStyle ? "传统" : "新版").font(.custom("Kun2017-Regular", size: 13))
-                    .foregroundStyle(.white).padding(.horizontal, 12).frame(height: 36)
-                    .colderGlass(cornerRadius: 18, dark: true)
-            }.accessibilityLabel("切换传统/新版播放器")
             Button { showStagePage = true } label: {
                 Image(systemName: "gearshape")
                     .font(.custom("Kun2017-Regular", size: 18))
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44)
-                    .colderGlassCircle(dark: true)
-            }
-            .accessibilityLabel("控制舞台")
-            // 单独舞台页入口（照 lizikun 舞台页：齿轮控制器+九宫格选特效
-            // 都在舞台页顶行；这里静雪按钮选特效、这个按钮进舞台页，
-            // 两个单独入口）。竖屏横屏顶栏同一套，都有入口。
-            Button { showStagePage = true } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.custom("Kun2017-Regular", size: 16))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
                     .colderGlassCircle(dark: true)
             }
             .accessibilityLabel("打开舞台页")
@@ -858,7 +689,7 @@ private struct PlayerContentView: View {
 
 
 
-    private func traditionalPortrait(width: CGFloat, itemSize: CGFloat) -> some View {
+    private func newPortrait(width: CGFloat, itemSize: CGFloat) -> some View {
         VStack(spacing: 0) {
             CoverFlowView(engine: engine, itemSize: itemSize)
                 .frame(width: width).padding(.top, 6)
@@ -883,107 +714,6 @@ private struct PlayerContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.white.opacity(0.12), lineWidth: 1))
                 .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 16)
         }
-    }
-    private var portraitCoverBackground: some View {
-        ZStack {
-            Color.black
-            if let url = track?.coverURL {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else { Color.black }
-                }
-            }
-            LinearGradient(colors: [.black.opacity(0.35), .clear, .black.opacity(0.55)],
-                           startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
-    }
-    private var currentLyricText: String {
-        let i = engine.currentLyricIndex
-        return engine.lyrics.indices.contains(i) ? engine.lyrics[i].text : ""
-    }
-    private var nextLyricText: String {
-        let i = engine.currentLyricIndex + 1
-        return engine.lyrics.indices.contains(i) ? engine.lyrics[i].text : ""
-    }
-    private func tagChip(_ text: String) -> some View {
-        Text(text).font(.custom("Kun2017-Regular", size: 12)).foregroundStyle(.white.opacity(0.9))
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
-    }
-    private func iconLabel(_ system: String, _ title: String) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: system).font(.custom("Kun2017-Regular", size: 24))
-            Text(title).font(.custom("Kun2017-Regular", size: 11)).lineLimit(1)
-        }.foregroundStyle(.white).frame(width: 56, height: 52)
-    }
-    private var waveformProgress: some View {
-        GeometryReader { geo in
-            let bars = 72
-            let frac = engine.duration > 0 ? min(1, max(0, sliderValue / engine.duration)) : 0
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(0..<bars, id: \.self) { i in
-                    let h = 6 + 22 * abs(sin(Double(i) * 0.55)) * (0.45 + 0.55 * abs(sin(Double(i) * 0.13)))
-                    Capsule()
-                        .fill(Double(i) / Double(bars) <= frac ? Color(red: 0.55, green: 0.95, blue: 0.85) : Color.white.opacity(0.45))
-                        .frame(width: max(1, (geo.size.width - CGFloat(bars - 1) * 2) / CGFloat(bars)), height: h)
-                }
-            }
-            .frame(width: geo.size.width, height: 36)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { g in
-                guard engine.duration > 0 else { return }
-                isScrubbing = true
-                scrubValue = min(engine.duration, max(0, g.location.x / max(geo.size.width, 1) * engine.duration))
-            }.onEnded { _ in isScrubbing = false; engine.seek(to: scrubValue) })
-        }.frame(height: 36)
-    }
-
-    // MARK: - 舞台选择器
-
-    private var stagePickerSheet: some View {
-        NavigationStack {
-            List(StageCatalog.all) { form in
-                Button {
-                    AppLog.info("舞台", "用户选择舞台：\(form.name)（\(form.formId)）")
-                    if form.isClassic {
-                        stageEnabled = false
-                    } else {
-                        stageEnabled = true
-                        bridge.load(form: form)
-                    }
-                    showStagePicker = false
-                } label: {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(form.name)
-                                .font(.custom("Kun2017-Regular", size: 16))
-                                .foregroundStyle(.primary)
-                            Text(form.desc)
-                                .font(.custom("Kun2017-Regular", size: 13))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                        Spacer()
-                        if (stageEnabled && bridge.currentForm.id == form.id)
-                            || (!stageEnabled && form.isClassic) {
-                            Image(systemName: "checkmark")
-                                .foregroundStyle(.blue)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-            }
-            .navigationTitle("舞台")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showStagePicker = false }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
     }
 }
 
