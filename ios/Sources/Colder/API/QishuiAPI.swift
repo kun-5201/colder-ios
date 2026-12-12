@@ -184,7 +184,10 @@ final class QishuiAPIService: PlatformService {
     /// platform(path)：POST open.douyin.com/api/luna/v1/platform{path}?{公共查询}。
     /// body 平铺业务参数 + common_params（登录时含 user_id）；28001008 仅可重试路径重试一次。
     private func platform(path: String, body: [String: Any] = [:], attempt: Int = 0) async throws -> [String: Any] {
-        let cred = session
+        // ticket 只用于账号接口（/me/*）；公开读接口（搜索/推荐/歌单详情/
+        // mget 等）照 Lizi 用 client_token——登录后误用 ticket 调
+        // /playlist/detail/ 真机被拒 28001003，/me/playlist/ 却正常。
+        let cred = path.hasPrefix("/me/") ? session : nil
         let devId = cred?["deviceId"]?.isEmpty == false ? cred!["deviceId"]! : deviceId()
         var fullBody = body
         if let uid = cred?["userId"], !uid.isEmpty {
@@ -258,7 +261,8 @@ final class QishuiAPIService: PlatformService {
     }
 
     private func qishuiTrack(_ raw: [String: Any], requireCover: Bool = true) -> Track? {
-        let track = (raw["track_entity"] as? [String: Any])
+        let track = ((raw["entity"] as? [String: Any])?["track_wrapper"] as? [String: Any])?["track"] as? [String: Any]
+            ?? (raw["track_entity"] as? [String: Any])
             ?? ((raw["entity"] as? [String: Any])?["media"] as? [String: Any])?["track_entity"] as? [String: Any]
             ?? ((raw["entity"] as? [String: Any])?["track"] as? [String: Any])
             ?? (raw["track"] as? [String: Any]) ?? raw
@@ -274,7 +278,7 @@ final class QishuiAPIService: PlatformService {
         let cover = Self.qsPickCover(coverRaw)
         // 封面规则（SPEC.md）：无真实封面的歌不进 recommend/search 列表；
         // 旧形态拼出的相对串（无 https 头）不算真实封面地址，同样丢弃。
-        if requireCover {
+        if requireCover, !base.isEmpty {
             guard cover.hasPrefix("https://"), URL(string: cover) != nil else { return nil }
         }
         let id = cdStr(base, "id").isEmpty ? cdStr(track, "id") : cdStr(base, "id")
@@ -284,6 +288,25 @@ final class QishuiAPIService: PlatformService {
         if let player = (track["player_info"] as? [String: Any])
             ?? (raw["player_info"] as? [String: Any]), !player.isEmpty {
             playerInfoCache[id] = player
+        }
+        // PC 接口扁平 track 形态（Coda song()）：id/name/artists[]/album/
+        // duration/url_cover，没有 base_info。
+        if base.isEmpty, !cdStr(track, "name").isEmpty {
+            let flatArtists = cdArr(track, "artists").compactMap { cdStr($0, "name") }
+            let flatAlbum = cdDict(track, "album")
+            var flatCover = cdStr(track, "url_cover")
+            if flatCover.isEmpty { flatCover = Self.qsPickCover(cdDict(track, "cover_url")) }
+            if flatCover.isEmpty { flatCover = Self.qsPickCover(cdDict(flatAlbum, "cover_url")) }
+            if flatCover.isEmpty { flatCover = cdStr(flatAlbum, "url_cover") }
+            if requireCover {
+                guard flatCover.hasPrefix("https://") else { return nil }
+            }
+            let durMs = cdInt(track, "duration_ms") != 0 ? cdInt(track, "duration_ms") : cdInt(track, "duration")
+            return Track(sid: id, platform: .qishui, title: cdStr(track, "name"),
+                         artist: flatArtists.isEmpty ? "未知歌手" : flatArtists.joined(separator: " / "),
+                         album: cdStr(flatAlbum, "name"),
+                         coverURL: flatCover.hasPrefix("https://") ? URL(string: flatCover) : nil,
+                         duration: TimeInterval(durMs) / 1000)
         }
         return Track(
             sid: id, platform: .qishui,
@@ -688,20 +711,22 @@ final class QishuiAPIService: PlatformService {
     private func qishuiPlaylistTracksPC(_ playlist: Playlist) async -> [Track] {
         var tracks: [Track] = []
         var seen = Set<String>()
-        var cursor = "0"
+        var cursor = ""
         for page in 0..<20 {
             var comps = URLComponents(string: "https://api.qishui.com/luna/pc/playlist/detail")
             comps?.queryItems = [
                 URLQueryItem(name: "aid", value: "386088"),
                 URLQueryItem(name: "app_name", value: "luna_pc"),
                 URLQueryItem(name: "playlist_id", value: playlist.sid),
-                URLQueryItem(name: "count", value: "100"),
+                URLQueryItem(name: "count", value: "50"),
                 URLQueryItem(name: "cursor", value: cursor),
+                URLQueryItem(name: "device_platform", value: "windows"),
+                URLQueryItem(name: "version_code", value: "30030000"),
             ]
             guard let url = comps?.url else { break }
             do {
                 let (data, resp) = try await ColderHTTP.fetch(url: url, headers: [
-                    "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+                    "user-agent": "LunaPC/3.3.0(359450208)",
                     "cookie": webCookie,
                     "referer": "https://www.qishui.com/",
                     "origin": "https://www.qishui.com",
@@ -713,7 +738,9 @@ final class QishuiAPIService: PlatformService {
                 }
                 let statusCode = cdInt(obj, "status_code")
                 let d = cdDict(obj, "data")
-                var rows = cdArr(d, "media_entities")
+                var rows = cdArr(d, "media_resources")
+                if rows.isEmpty { rows = cdArr(obj, "media_resources") }
+                if rows.isEmpty { rows = cdArr(d, "media_entities") }
                 if rows.isEmpty { rows = cdArr(d, "media_list") }
                 if rows.isEmpty { rows = cdArr(d, "tracks") }
                 if rows.isEmpty { rows = cdArr(cdDict(d, "playlist"), "media_entities") }

@@ -469,6 +469,10 @@ throw AuthError.invalidResponse("没有汽水登录凭证")
 }
 return try await Self.fetchWebProfile(cookieHeader: cookie)
 }
+// 有网页 session 时照 Coda 先走 PC 画像（session cookie），ticket 画像兜底
+if let cookie = cred.webCookie, !cookie.isEmpty {
+return try await Self.fetchWebProfile(cookieHeader: cookie)
+}
 let data: [String: Any]
 do {
 data = try await platform(path: "/me/info/", credential: cred)
@@ -539,7 +543,8 @@ req.setValue("application/json", forHTTPHeaderField: "content-type")
 for (k, v) in try Self.guardHeaders(credential: credential, path: path) {
 req.setValue(v, forHTTPHeaderField: k)
 }
-req.httpBody = Data("{}".utf8)
+let body: [String: Any] = ["common_params": credential.userId.isEmpty ? [:] as [String: Any] : ["user_id": credential.userId]]
+req.httpBody = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
 let (data, _) = try await AuthHTTP.session.data(for: req)
 guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
 throw AuthError.invalidResponse("汽水接口返回无法解析")
