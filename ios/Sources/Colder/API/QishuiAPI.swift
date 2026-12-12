@@ -257,7 +257,7 @@ final class QishuiAPIService: PlatformService {
         return "\(prefix)~\(prefix)-\(template)"
     }
 
-    private func qishuiTrack(_ raw: [String: Any]) -> Track? {
+    private func qishuiTrack(_ raw: [String: Any], requireCover: Bool = true) -> Track? {
         let track = (raw["track_entity"] as? [String: Any])
             ?? ((raw["entity"] as? [String: Any])?["media"] as? [String: Any])?["track_entity"] as? [String: Any]
             ?? ((raw["entity"] as? [String: Any])?["track"] as? [String: Any])
@@ -274,7 +274,9 @@ final class QishuiAPIService: PlatformService {
         let cover = Self.qsPickCover(coverRaw)
         // 封面规则（SPEC.md）：无真实封面的歌不进 recommend/search 列表；
         // 旧形态拼出的相对串（无 https 头）不算真实封面地址，同样丢弃。
-        guard cover.hasPrefix("https://"), URL(string: cover) != nil else { return nil }
+        if requireCover {
+            guard cover.hasPrefix("https://"), URL(string: cover) != nil else { return nil }
+        }
         let id = cdStr(base, "id").isEmpty ? cdStr(track, "id") : cdStr(base, "id")
         guard !id.isEmpty else { return nil }
         // 缓存 player_info 供 streamURL 取链（游客态 mget 没有 player_info）。
@@ -288,7 +290,7 @@ final class QishuiAPIService: PlatformService {
             title: cdStr(base, "name"),
             artist: artists.isEmpty ? "未知歌手" : artists.joined(separator: " / "),
             album: cdStr(album, "name"),
-            coverURL: URL(string: cover),
+            coverURL: cover.hasPrefix("https://") ? URL(string: cover) : nil,
             duration: TimeInterval(cdInt(base, "duration_ms")) / 1000
         )
     }
@@ -550,7 +552,8 @@ final class QishuiAPIService: PlatformService {
             trackCount: cdInt(base, "track_count") != 0 ? cdInt(base, "track_count")
                 : cdInt(base, "song_count"),
             creator: cdFirstStr(base, "creator_name", "owner_name", "nickname"),
-            ownerId: cdFirstStr(base, "owner_id", "creator_id", "user_id")
+            ownerId: cdFirstStr(base, "owner_id", "creator_id", "user_id"),
+            qishuiType: cdInt(base, "type")
         )
     }
 
@@ -621,35 +624,52 @@ final class QishuiAPIService: PlatformService {
     /// 「我喜欢」歌单 type 为 1：null 型取不到时再按 type 1 试一次。
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
         guard !playlist.sid.isEmpty else { return [] }
-        let tracks = await qishuiPlaylistTracks(playlist, type: nil)
-        if !tracks.isEmpty { return tracks }
-        return await qishuiPlaylistTracks(playlist, type: 1)
+        // 详情参数组合依次试：歌单自带 type+owner、type1+空 owner（我喜欢，
+        // Lizi likedSongs 同款）、null+owner、null+空 owner。任一拉到歌即停。
+        var combos: [(Int?, String)] = []
+        func add(_ t: Int?, _ o: String) {
+            if !combos.contains(where: { $0.0 == t && $0.1 == o }) { combos.append((t, o)) }
+        }
+        if playlist.qishuiType != 0 { add(playlist.qishuiType, playlist.ownerId) }
+        add(1, ""); add(nil, playlist.ownerId); add(nil, "")
+        for (type, owner) in combos {
+            let tracks = await qishuiPlaylistTracks(playlist, type: type, ownerId: owner)
+            if !tracks.isEmpty { return tracks }
+        }
+        AppLog.error("歌单", "汽水歌单详情全组合无歌 sid长度=\(playlist.sid.count) type=\(playlist.qishuiType) owner长度=\(playlist.ownerId.count)")
+        return []
     }
 
-    private func qishuiPlaylistTracks(_ playlist: Playlist, type: Int?) async -> [Track] {
+    private func qishuiPlaylistTracks(_ playlist: Playlist, type: Int?, ownerId: String) async -> [Track] {
         var tracks: [Track] = []
         var seen = Set<String>()
         var cursor = "0"
-        for _ in 0..<20 {
+        for page in 0..<20 {
             do {
                 let data = try await platform(path: "/playlist/detail/", body: [
-                    "playlist_id": playlist.sid, "owner_id": playlist.ownerId,
+                    "playlist_id": playlist.sid, "owner_id": ownerId,
                     "count": 100, "cursor": cursor,
                     "type": type.map { $0 as Any } ?? NSNull(),
                 ])
                 var rows = cdArr(data, "media_entities")
                 if rows.isEmpty { rows = cdArr(data, "media_list") }
+                if rows.isEmpty { rows = cdArr(data, "tracks") }
+                var parsed = 0
                 for row in rows {
-                    if let track = qishuiTrack(row), !seen.contains(track.id) {
+                    // 歌单曲目不强制封面：media_entities 可能不带 cover，
+                    // 旧 qishuiTrack 封面校验会把整单歌全丢（真机没歌曲）。
+                    if let track = qishuiTrack(row, requireCover: false), !seen.contains(track.id) {
                         seen.insert(track.id)
-                        tracks.append(track)
+                        tracks.append(track); parsed += 1
                     }
                 }
+                AppLog.info("歌单", "汽水歌单详情 type=\(type.map(String.init) ?? "null") owner长度=\(ownerId.count) 页=\(page) 数据键=\(data.keys.sorted().joined(separator: ",")) 行数=\(rows.count) 解析=\(parsed) 累计=\(tracks.count) has_more=\((data["has_more"] as? NSNumber)?.boolValue == true)")
                 let hasMore = (data["has_more"] as? NSNumber)?.boolValue == true
                 let next = cdStr(data, "next_cursor")
                 guard hasMore, !next.isEmpty, next != cursor, !rows.isEmpty else { break }
                 cursor = next
             } catch {
+                AppLog.error("歌单", "汽水歌单详情失败 type=\(type.map(String.init) ?? "null") owner长度=\(ownerId.count) 页=\(page) 错误=\(error.localizedDescription)")
                 break
             }
         }

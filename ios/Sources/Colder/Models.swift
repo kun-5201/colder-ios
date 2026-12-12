@@ -76,10 +76,12 @@ struct Playlist: Identifiable, Hashable {
     var creator: String
     /// 汽水歌单详情要 owner_id，其余平台不用。
     var ownerId: String
+    /// 汽水歌单 base_info.type（1=我喜欢，详情须带 type 1）；其余 0。
+    var qishuiType: Int = 0
 
     init(sid: String, platform: Platform, name: String, coverURL: URL? = nil,
          coverFallbackURL: URL? = nil,
-         trackCount: Int = 0, creator: String = "", ownerId: String = "") {
+         trackCount: Int = 0, creator: String = "", ownerId: String = "", qishuiType: Int = 0) {
         self.sid = sid
         self.platform = platform
         self.name = name
@@ -88,6 +90,7 @@ struct Playlist: Identifiable, Hashable {
         self.trackCount = trackCount
         self.creator = creator
         self.ownerId = ownerId
+        self.qishuiType = qishuiType
     }
 }
 
