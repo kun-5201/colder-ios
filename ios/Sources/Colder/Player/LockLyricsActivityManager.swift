@@ -22,7 +22,7 @@ final class LockLyricsActivityManager {
 
     init() {
         // 清上次残留活动（App 被杀后卡可能还挂在锁屏）。
-        if #available(iOS 16.1, *) {
+        if #available(iOS 16.2, *) {
             Task { @MainActor in
                 for a in Activity<LockLyricsAttributes>.activities {
                     await a.end(nil, dismissalPolicy: .immediate)
@@ -55,7 +55,7 @@ final class LockLyricsActivityManager {
     }
 
     func push(track: Track?, lyrics: [LyricLine], index: Int, isPlaying: Bool) {
-        guard #available(iOS 16.1, *) else { return }
+        guard #available(iOS 16.2, *) else { return }
         guard let track else { end(); return }
         let l = Self.lines(lyrics: lyrics, index: index, fallbackTitle: track.title)
         let state = LockLyricsAttributes.ContentState(
@@ -75,7 +75,7 @@ final class LockLyricsActivityManager {
         start(state: state)
     }
 
-    @available(iOS 16.1, *)
+    @available(iOS 16.2, *)
     private func start(state: LockLyricsAttributes.ContentState) {
         let info = ActivityAuthorizationInfo()
         guard info.areActivitiesEnabled else {
@@ -110,7 +110,7 @@ final class LockLyricsActivityManager {
     }
 
     private func retryPending() {
-        guard #available(iOS 16.1, *) else { return }
+        guard #available(iOS 16.2, *) else { return }
         guard let state = pendingState as? LockLyricsAttributes.ContentState else { return }
         pendingState = nil
         if activity == nil { start(state: state) }
@@ -120,7 +120,7 @@ final class LockLyricsActivityManager {
         lastPushedKey = nil
         pendingState = nil
         startGeneration += 1
-        guard #available(iOS 16.1, *),
+        guard #available(iOS 16.2, *),
               let activity = activity as? Activity<LockLyricsAttributes> else {
             activity = nil
             return

@@ -7,7 +7,7 @@ import Foundation
 /// 只依赖 ActivityKit/Foundation，别往里加 App 内部类型。
 /// 歌名/歌手也放 ContentState（不放 attributes），切歌只 update
 /// 不重起活动——后台切歌重起会被系统拦（not foreground）。
-@available(iOS 16.1, *)
+@available(iOS 16.2, *)
 struct LockLyricsAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         var title: String

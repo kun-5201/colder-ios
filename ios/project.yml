@@ -94,7 +94,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.colder.ColderLiveActivity
         PRODUCT_NAME: ColderLiveActivity
-        IPHONEOS_DEPLOYMENT_TARGET: "16.1"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.2"
     info:
       path: Sources/ColderLiveActivity/Info.plist
       properties:
