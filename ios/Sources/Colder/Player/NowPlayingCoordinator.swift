@@ -24,6 +24,8 @@ import UIKit
 final class NowPlayingCoordinator: ObservableObject {
     private weak var store: PlaybackStore?
     private var cancellables: Set<AnyCancellable> = []
+    /// 锁屏三行歌词卡（Live Activity，v1.0.15 照酷狗截图）。
+    private let lockLyrics = LockLyricsActivityManager()
 
     private var lastArtwork: MPMediaItemArtwork?
     /// lastArtwork 属于哪首歌：只挂归属本歌的那一张，新歌封面下载窗口里
@@ -56,6 +58,17 @@ final class NowPlayingCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
         store.$duration
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.writeNowPlaying() }
+            }
+            .store(in: &cancellables)
+        // 歌词行变 → 系统卡标题换当前行 + 下方三行卡同步（酷狗锁屏样式）。
+        store.$currentLyricIndex
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.writeNowPlaying() }
+            }
+            .store(in: &cancellables)
+        store.$lyrics
             .sink { [weak self] _ in
                 Task { @MainActor in self?.writeNowPlaying() }
             }
@@ -104,8 +117,12 @@ final class NowPlayingCoordinator: ObservableObject {
         guard let store, let track = store.currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             lastTrackId = nil
+            lockLyrics.end()
             return
         }
+        // 锁屏三行歌词卡同步（行没变时 manager 内部去重，不刷系统）。
+        lockLyrics.push(track: track, lyrics: store.lyrics,
+                        index: store.currentLyricIndex, isPlaying: store.isPlaying)
         reassertRemoteCommandsIfNeeded()
         let trackChanged = lastTrackId != track.id
         if trackChanged {
@@ -115,8 +132,16 @@ final class NowPlayingCoordinator: ObservableObject {
             lastCoverURL = nil
             coverFailedTrackId = nil
         }
+        // 酷狗锁屏样式（用户 2026-12-13 截图）：系统卡标题=当前歌词行，
+        // 副标题=歌名 - 歌手。没歌词/还没开唱时标题回落歌名、副标题歌手，
+        // 不编假词。注：控制中心/CarPlay 的标题跟着一起变（同一份
+        // Now Playing，iOS 不给分开设）。
+        let lyricLines = LockLyricsActivityManager.lines(
+            lyrics: store.lyrics, index: store.currentLyricIndex,
+            fallbackTitle: track.title)
+        let hasLyric = !store.lyrics.isEmpty
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyTitle: hasLyric ? lyricLines.current : track.title,
             MPNowPlayingInfoPropertyPlaybackRate: store.isPlaying ? 1.0 : 0.0,
             // CarPlay 正在播放页/锁屏按音频媒体识别（v1.0.6 补齐，
             // 不用任何权限）：媒体类型音频、非直播、默认速率 1。
@@ -124,7 +149,12 @@ final class NowPlayingCoordinator: ObservableObject {
             MPNowPlayingInfoPropertyIsLiveStream: false,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
-        if !track.artist.isEmpty { info[MPMediaItemPropertyArtist] = track.artist }
+        if hasLyric {
+            info[MPMediaItemPropertyArtist] = track.artist.isEmpty
+                ? track.title : "\(track.title) - \(track.artist)"
+        } else if !track.artist.isEmpty {
+            info[MPMediaItemPropertyArtist] = track.artist
+        }
         if !track.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = track.album }
         if store.duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = store.duration

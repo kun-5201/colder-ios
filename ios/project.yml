@@ -11,8 +11,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    MARKETING_VERSION: "1.0.14"
-    CURRENT_PROJECT_VERSION: "15"
+    MARKETING_VERSION: "1.0.15"
+    CURRENT_PROJECT_VERSION: "16"
 
 targets:
   Colder:
@@ -34,6 +34,13 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # CarPlay 音频权限（com.apple.developer.carplay-audio）。
         CODE_SIGN_ENTITLEMENTS: Colder.entitlements
+        # 锁屏歌词卡 Live Activity（v1.0.15）：主 App plist 必须有
+        # NSSupportsLiveActivities，Activity.request 才不抛错
+        # （lizikun r15 实测教训）；info.properties 里再写一遍双保险。
+        INFOPLIST_KEY_NSSupportsLiveActivities: "YES"
+        INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates: "YES"
+    dependencies:
+      - target: ColderLiveActivity
     info:
       # info.path 是 XcodeGen 必填项（缺了整个 spec 解码失败）——它不是
       # 「读磁盘上已有的 plist」，而是 XcodeGen 生成工程时把下面 properties
@@ -56,6 +63,8 @@ targets:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes:
           - audio
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
         # 状态栏全删（用户 2026-12-11 定）：启动即隐藏，配合根视图
         # .statusBar(hidden: true)，首页/播放器/各 tab 都不显示。
         UIStatusBarHidden: true
@@ -70,3 +79,27 @@ targets:
               - UISceneConfigurationName: CarPlay
                 UISceneClassName: CPTemplateApplicationScene
                 UISceneDelegateClassName: Colder.CarPlaySceneDelegate
+
+  # 锁屏三行歌词卡扩展（Live Activity，v1.0.15 照酷狗锁屏截图）。
+  # 配置照 lizi LiziLiveActivity：NSExtension 只写 info.properties，
+  # 绝不写 NSExtensionPrincipalClass。共享 attributes 文件与 App
+  # target 同一份（Sources/Colder/Player/LockLyricsAttributes.swift）。
+  ColderLiveActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Sources/ColderLiveActivity
+      - Sources/Colder/Player/LockLyricsAttributes.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.colder.ColderLiveActivity
+        PRODUCT_NAME: ColderLiveActivity
+        IPHONEOS_DEPLOYMENT_TARGET: "16.1"
+    info:
+      path: Sources/ColderLiveActivity/Info.plist
+      properties:
+        CFBundleDisplayName: colder 歌词
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
