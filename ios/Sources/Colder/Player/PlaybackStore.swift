@@ -559,7 +559,10 @@ final class PlaybackStore: ObservableObject {
                                     userInfo: [NSLocalizedDescriptionKey: "播放服务未接线，总协调待接线"])
             }
             if Task.isCancelled || gen != self.generation { return }
-            if info == nil, let cloud = self.cloudStreamResolver {
+            // QQ 云盘原文件（qqcloud:）无曲库链：不进云盘匹配/LX 循环，
+            // 直接报官方那句写清的原因，不误报登录失败。
+            let isQQCloudOriginal = track.sid.hasPrefix("qqcloud:")
+            if info == nil, !isQQCloudOriginal, let cloud = self.cloudStreamResolver {
                 do {
                     AppLog.info("取链-云盘", "官方失败，试云盘匹配（平台=\(track.platform.displayName)《\(track.title)》）")
                     let hit = try await cloud(track)
@@ -572,7 +575,7 @@ final class PlaybackStore: ObservableObject {
                 }
             }
             if Task.isCancelled || gen != self.generation { return }
-            if info == nil, let lx = self.lxStreamResolver {
+            if info == nil, !isQQCloudOriginal, let lx = self.lxStreamResolver {
                 do {
                     AppLog.info("取链", "调 LX 自定义源兜底（平台=\(track.platform.displayName)）")
                     info = try await lx(track)

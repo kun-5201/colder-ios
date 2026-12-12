@@ -245,30 +245,105 @@ final class QQMusicAPIService: PlatformService {
 
     // MARK: 取链
 
-    private func qqVkeyFilename(quality: String, mid: String, mediaMid: String) -> String {
+    private func qqVkeyPrefixExt(quality: String) -> (String, String) {
         switch quality {
-        case "m4a": return "C400\(mid)\(mediaMid).m4a"
-        case "320": return "M800\(mid)\(mediaMid).mp3"
-        case "ape": return "A000\(mid)\(mediaMid).ape"
-        case "flac": return "F000\(mid)\(mediaMid).flac"
-        case "master": return "AI00\(mid)\(mediaMid).flac"
-        case "atmos51": return "Q001\(mid)\(mediaMid).flac"
-        case "atmos20": return "Q000\(mid)\(mediaMid).flac"
-        case "hires": return "RS01\(mid)\(mediaMid).flac"
-        default: return "M500\(mid)\(mediaMid).mp3"
+        case "m4a": return ("C400", "m4a")
+        case "320": return ("M800", "mp3")
+        case "ape": return ("A000", "ape")
+        case "flac": return ("F000", "flac")
+        case "master": return ("AI00", "flac")
+        case "atmos51": return ("Q001", "flac")
+        case "atmos20": return ("Q000", "flac")
+        case "hires": return ("RS01", "flac")
+        default: return ("M500", "mp3")
         }
     }
 
-    private func vkeyRequest(mid: String, filename: String, guid: String) async throws -> [String: Any] {
+    /// 文件名四种形态一次全送（照 Coda 网页版流程）：prefix+songmid+media_mid、
+    /// prefix+media_mid、prefix+songmid+songmid、prefix+songmid。只送第一种时
+    /// 部分年代的歌 purl 恒空，看着像付费/登录问题，其实是文件名没对上。
+    private func qqVkeyFilenames(quality: String, mid: String, mediaMid: String) -> [String] {
+        let (prefix, ext) = qqVkeyPrefixExt(quality: quality)
+        var seen = Set<String>()
+        return ["\(prefix)\(mid)\(mediaMid).\(ext)",
+                "\(prefix)\(mediaMid).\(ext)",
+                "\(prefix)\(mid)\(mid).\(ext)",
+                "\(prefix)\(mid).\(ext)"].filter { seen.insert($0).inserted }
+    }
+
+    /// 网页版 CgiGetVkey（照 Coda 流程）：GET musicu，comm ct19+authst+g_tk
+    /// （匿名 ct24），整罐 Cookie，loginflag 按登录态。旧版登录走安卓
+    /// UrlGetVkey，网页扫码换的 musickey 在那条通道上 purl 全档为空，
+    /// 界面误报成登录/取链失败；网页通道与凭证来源一致，先走它。
+    private func vkeyWebRequest(mid: String, filenames: [String], guid: String) async throws -> [String: Any] {
+        var comm: [String: Any] = ["uin": Int(credentialMusicId()) ?? 0,
+                                   "format": "json",
+                                   "ct": isLoggedIn ? 19 : 24, "cv": 0,
+                                   "g_tk": qqGtk()]
+        if isLoggedIn { comm["authst"] = credential["musickey"] ?? "" }
+        let payload: [String: Any] = [
+            "comm": comm,
+            "req": ["module": "CDN.SrfCdnDispatchServer", "method": "GetCdnDispatch",
+                    "param": ["guid": guid, "calltype": 0, "userip": ""]],
+            "req_0": ["module": "vkey.GetVkeyServer", "method": "CgiGetVkey",
+                      "param": ["filename": filenames, "guid": guid,
+                                "songmid": Array(repeating: mid, count: filenames.count),
+                                "songtype": Array(repeating: 0, count: filenames.count),
+                                "uin": isLoggedIn ? credentialMusicId() : "0",
+                                "loginflag": isLoggedIn ? 1 : 0, "platform": "20"]],
+        ]
+        guard let dataJson = ColderHTTP.jsonData(payload),
+              let dataStr = String(data: dataJson, encoding: .utf8) else {
+            throw colderError("QQ vkey 请求构造失败")
+        }
+        var comps = URLComponents(string: Self.musicuURL)
+        comps?.queryItems = [URLQueryItem(name: "format", value: "json"),
+                             URLQueryItem(name: "data", value: dataStr)]
+        guard let url = comps?.url else { throw colderError("QQ vkey 请求构造失败") }
+        var headers = ["Referer": "https://y.qq.com/",
+                       "Origin": "https://y.qq.com",
+                       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:80.0) Gecko/20100101 Firefox/80.0"]
+        if isLoggedIn, let cookie = ColderCredentials.cookieHeader(for: .qq) {
+            headers["Cookie"] = cookie
+        } else {
+            headers["Cookie"] = "uin=0; qqmusic_fromtag=66"
+        }
+        let (respData, resp) = try await ColderHTTP.fetch(url: url, headers: headers, timeout: 15)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(respData),
+              let req0 = obj["req_0"] as? [String: Any],
+              let d = req0["data"] as? [String: Any] else {
+            throw colderError("QQ vkey 网页通道上游错误 HTTP \(resp.statusCode)")
+        }
+        if cdInt(req0, "code") != 0 {
+            AppLog.warn("取链-QQ", "vkey 网页通道 code=\(cdInt(req0, "code")) subcode=\(cdInt(req0, "subcode"))")
+        }
+        return d
+    }
+
+    private func vkeyRequest(mid: String, mediaMid: String, quality: String, guid: String) async throws -> [String: Any] {
+        let filenames = qqVkeyFilenames(quality: quality, mid: mid, mediaMid: mediaMid)
+        // 网页通道先试；回了 purl 就用，空/失败再退安卓 UrlGetVkey（登录）
+        // 或匿名 UCommon，两路都空才算这一档没链接。
+        do {
+            let data = try await vkeyWebRequest(mid: mid, filenames: filenames, guid: guid)
+            if urlFromVkey(data, mid: mid).purl != nil { return data }
+            AppLog.debug("取链-QQ", "档位 \(quality) 网页 vkey purl 空，退安卓通道")
+        } catch {
+            AppLog.warn("取链-QQ", "档位 \(quality) 网页 vkey 失败：\(AppLog.scrub(error.localizedDescription))，退安卓通道")
+        }
         if isLoggedIn {
             return try await musicuAuth(module: "music.vkey.GetVkey", method: "UrlGetVkey",
-                                        param: ["filename": [filename], "guid": guid, "songmid": [mid],
-                                                "songtype": [0], "uin": credentialMusicId(), "ctx": 0])
+                                        param: ["filename": filenames, "guid": guid,
+                                                "songmid": Array(repeating: mid, count: filenames.count),
+                                                "songtype": Array(repeating: 0, count: filenames.count),
+                                                "uin": credentialMusicId(), "ctx": 0])
         }
         let data: [String: Any] = [
             "req_0": ["module": "vkey.GetVkeyServer", "method": "CgiGetVkey",
-                      "param": ["filename": [filename], "guid": "1429839143", "songmid": [mid],
-                                "songtype": [0], "uin": "0", "loginflag": 1, "platform": "20"]],
+                      "param": ["filename": filenames, "guid": "1429839143",
+                                "songmid": Array(repeating: mid, count: filenames.count),
+                                "songtype": Array(repeating: 0, count: filenames.count),
+                                "uin": "0", "loginflag": 1, "platform": "20"]],
             "loginUin": "0",
             "comm": ["uin": "0", "format": "json", "ct": 24, "cv": 0],
         ]
@@ -279,8 +354,8 @@ final class QQMusicAPIService: PlatformService {
         guard let midurlinfo = data["midurlinfo"] as? [[String: Any]] else { return (nil, nil) }
         var purl: String?
         for info in midurlinfo where cdStr(info, "songmid") == mid {
-            purl = cdStr(info, "purl")
-            break
+            let candidate = cdStr(info, "purl")
+            if !candidate.isEmpty { purl = candidate; break }
         }
         if purl == nil || purl!.isEmpty {
             purl = midurlinfo.compactMap { cdStr($0, "purl") }.first(where: { !$0.isEmpty })
@@ -324,6 +399,13 @@ final class QQMusicAPIService: PlatformService {
     func streamURL(for track: Track) async throws -> StreamInfo {
         AppLog.info("取链-QQ", "开始取链 《\(track.title)》-\(track.artist) sid长度=\(track.sid.count) 请求档位=\(track.quality ?? "未指定") 已登录=\(isLoggedIn)")
         let mid = track.sid
+        // 云盘原文件（matched=2，未匹配曲库）：sid 是 file_id 不是 songmid，
+        // 走 vkey/详情只会 404+purl 空、误报登录失败。直接写清原因，
+        // 不进官方/云盘/LX 循环（播放层对 qqcloud: 前缀同样短路）。
+        if mid.hasPrefix("qqcloud:") {
+            AppLog.warn("取链-QQ", "云盘原文件未匹配曲库，无官方播放链 《\(track.title)》")
+            throw colderError("QQ 云盘原文件未匹配曲库，暂无播放链（不是登录问题）")
+        }
         let detail = await songDetail(mid: mid)
         AppLog.debug("取链-QQ", "单曲详情 \(detail == nil ? "未拿到" : "已拿到") media_mid与sid相同=\(cdStr(cdDict(detail ?? [:], "file"), "media_mid").isEmpty || cdStr(cdDict(detail ?? [:], "file"), "media_mid") == mid) size_flac=\(cdInt(cdDict(detail ?? [:], "file"), "size_flac")) size_320mp3=\(cdInt(cdDict(detail ?? [:], "file"), "size_320mp3"))")
         let file = cdDict(detail ?? [:], "file")
@@ -348,12 +430,11 @@ final class QQMusicAPIService: PlatformService {
         }
         let guid = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         var sawEmpty = false
-        AppLog.debug("取链-QQ", "档位 ladder 起点=\(ladder[start])（\(start)/\(ladder.count - 1)）通道=\(isLoggedIn ? "UrlGetVkey(登录)" : "CgiGetVkey(匿名)")")
+        AppLog.debug("取链-QQ", "档位 ladder 起点=\(ladder[start])（\(start)/\(ladder.count - 1)）通道=网页CgiGetVkey+安卓兜底 已登录=\(isLoggedIn)")
         for attemptQuality in ladder[start...] {
-            let filename = qqVkeyFilename(quality: attemptQuality, mid: mid, mediaMid: mediaMid)
-            AppLog.debug("取链-QQ", "尝试档位 \(attemptQuality) 文件名前缀=\(String(filename.prefix(4)))")
+            AppLog.debug("取链-QQ", "尝试档位 \(attemptQuality) 文件名前缀=\(qqVkeyPrefixExt(quality: attemptQuality).0)")
             do {
-                let data = try await vkeyRequest(mid: mid, filename: filename, guid: guid)
+                let data = try await vkeyRequest(mid: mid, mediaMid: mediaMid, quality: attemptQuality, guid: guid)
                 let (url, purl) = urlFromVkey(data, mid: mid)
                 if let url {
                     AppLog.info("取链-QQ", "取链成功 档位=\(attemptQuality) 归一档位=\(qualityLabel(attemptQuality)) 地址=\(AppLog.safeURLString(url)) 长度=\(url.count)")
@@ -374,16 +455,22 @@ final class QQMusicAPIService: PlatformService {
             } catch {
                 // 凭证被拒（1000/104400/104401）停链；其余业务错继续降档。
                 if let msg = (error as NSError).userInfo[NSLocalizedDescriptionKey] as? String,
-                   msg.contains("1000") || msg.contains("10440") {
-                    AppLog.error("取链-QQ", "档位 \(attemptQuality) 凭证被拒：\(AppLog.scrub(msg))，停链判登录失效")
-                    throw colderError("QQ 登录已失效，请重新登录")
+                   msg.contains("code=1000") || msg.contains("code=104400") || msg.contains("code=104401") {
+                    AppLog.error("取链-QQ", "档位 \(attemptQuality) 凭证被拒：\(AppLog.scrub(msg))，停链")
+                    throw colderError("QQ 登录校验被拒，请重新登录")
                 }
                 AppLog.warn("取链-QQ", "档位 \(attemptQuality) 失败：\(AppLog.scrub(error.localizedDescription))，降档继续")
                 continue
             }
         }
-        AppLog.error("取链-QQ", "全部档位取链失败 《\(track.title)》-\(track.artist) 曾回空链接=\(sawEmpty)")
-        _ = sawEmpty
+        AppLog.error("取链-QQ", "全部档位取链失败 《\(track.title)》-\(track.artist) 曾回空链接=\(sawEmpty) 已登录=\(isLoggedIn)")
+        // 全档 purl 空且接口正常回答 = 权益问题（非会员付费/版权），
+        // 不是登录失效，界面写清，不误报。
+        if sawEmpty {
+            throw colderError(isLoggedIn
+                ? "QQ 官方未给链接（非会员/付费或版权限制）"
+                : "QQ 官方未给链接（需会员/付费或版权限制）")
+        }
         throw colderError("QQ 取链失败")
     }
 
@@ -401,20 +488,72 @@ final class QQMusicAPIService: PlatformService {
     // MARK: 歌词（QRC 解密）
 
     func lyrics(for track: Track) async throws -> [LyricLine] {
-        guard let detail = await songDetail(mid: track.sid),
-              let t = qqTrack(detail, requireCover: false),
-              let songId = detail["id"] as? Int ?? (detail["id"] as? NSNumber)?.intValue,
-              songId > 0 else { return [] }
-        let name = t.title
-        let album = t.album
-        let artists = t.artist
-        let interval = Int(t.duration)
+        // 云盘原文件无曲库 mid，没有歌词接口可打，直接空，不误报。
+        if track.sid.hasPrefix("qqcloud:") { return [] }
+        // QRC 先试（逐字）；详情/id/解密任何一步空都退旧接口
+        // fcg_query_lyric_new（base64 LRC，只需 songmid，2026-12-13
+        // 本地实测《唉声叹气》回完整 LRC）。旧版 QRC 一空就 0 行。
+        if let detail = await songDetail(mid: track.sid),
+           let t = qqTrack(detail, requireCover: false),
+           let songId = detail["id"] as? Int ?? (detail["id"] as? NSNumber)?.intValue,
+           songId > 0 {
+            do {
+                let data = try await lyricMusicu(songId: songId, songName: t.title, albumName: t.album,
+                                                 singerName: t.artist, interval: Int(t.duration))
+                let hex = cdStr(data, "lyric")
+                if let qrc = Self.qrcDecryptHex(hex), !qrc.isEmpty {
+                    let lines = parseLRC(Self.qrcToLrc(qrc))
+                    AppLog.debug("歌词", "QQ QRC 密文长度=\(hex.count) 明文长度=\(qrc.count) 解析 \(lines.count) 行")
+                    if !lines.isEmpty { return lines }
+                } else {
+                    AppLog.warn("歌词", "QQ QRC 解密为空 密文长度=\(hex.count)，退旧歌词接口")
+                }
+            } catch {
+                AppLog.warn("歌词", "QQ QRC 接口失败：\(AppLog.scrub(error.localizedDescription))，退旧歌词接口")
+            }
+        } else {
+            AppLog.warn("歌词", "QQ 详情/id 未拿到，退旧歌词接口")
+        }
+        return await lyricLegacy(mid: track.sid)
+    }
+
+    /// 旧歌词接口：GET c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg，
+    /// 回 base64 LRC。匿名可读，只需 songmid。
+    private func lyricLegacy(mid: String) async -> [LyricLine] {
+        var comps = URLComponents(string: "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg")
+        comps?.queryItems = [
+            URLQueryItem(name: "songmid", value: mid),
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "inCharset", value: "utf8"),
+            URLQueryItem(name: "outCharset", value: "utf-8"),
+            URLQueryItem(name: "notice", value: "0"),
+            URLQueryItem(name: "platform", value: "yqq.json"),
+            URLQueryItem(name: "needNewCode", value: "0"),
+            URLQueryItem(name: "g_tk", value: String(qqGtk())),
+        ]
+        guard let url = comps?.url else { return [] }
         do {
-            let data = try await lyricMusicu(songId: songId, songName: name, albumName: album,
-                                             singerName: artists, interval: interval)
-            guard let qrc = Self.qrcDecryptHex(cdStr(data, "lyric")), !qrc.isEmpty else { return [] }
-            return parseLRC(Self.qrcToLrc(qrc))
+            let (data, resp) = try await ColderHTTP.fetch(
+                url: url,
+                headers: ["Referer": "https://y.qq.com/",
+                          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"],
+                timeout: 15)
+            guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data),
+                  cdInt(obj, "code") == 0 else {
+                AppLog.warn("歌词", "QQ 旧歌词接口上游错误 HTTP \(resp.statusCode)")
+                return []
+            }
+            let b64 = cdStr(obj, "lyric")
+            guard let raw = Data(base64Encoded: b64),
+                  let text = String(data: raw, encoding: .utf8) else {
+                AppLog.warn("歌词", "QQ 旧歌词接口回空 base64长度=\(b64.count)")
+                return []
+            }
+            let lines = parseLRC(text)
+            AppLog.debug("歌词", "QQ 旧歌词接口解析 \(lines.count) 行")
+            return lines
         } catch {
+            AppLog.warn("歌词", "QQ 旧歌词接口失败：\(AppLog.scrub(error.localizedDescription))")
             return []
         }
     }
@@ -1057,7 +1196,7 @@ final class QQMusicAPIService: PlatformService {
             guard !title.isEmpty else { return nil }
             let fileId = cdFirstStr(entry, "file_id", "fileId", "id")
             return Track(
-                sid: fileId.isEmpty ? "cloud:\(fileName)" : fileId,
+                sid: "qqcloud:\(fileId.isEmpty ? fileName : fileId)",
                 platform: .qq, title: title, artist: "云盘文件",
                 album: "", coverURL: nil, duration: 0)
         }
