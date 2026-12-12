@@ -2,35 +2,240 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-// MARK: - 动态壁纸视频服务（只用 2K/4K/8K）
+// MARK: - 动态壁纸视频服务（Looksets 全量调取，只用 2K/4K/8K）
+// 用户 2026-12-12 定：壁纸要调取全部。实测 Looksets 接口：
+//   横屏 kind=live&device=desktop&page=N（30 条/页，约 159 页、
+//   四千多条，more=false 为止）；竖屏 kind=live&device=phone 全站
+//   只有 3 条且都低于 2K（1080x1920/1130x2000），按 2K 下限不收，
+//   竖屏开幕用横屏池 aspectFill 裁切 + 内置竖屏种子。
+// 全量目录（slug/宽高/封面）分页拉完持久化到 Application Support；
+// 直链要逐条进详情页解析，后台分批增量解析入池并落盘，
+// 滑平台/切歌/启动从已解析池轮换，池子随后台解析长到全量。
 actor WallpaperService {
     static let shared = WallpaperService()
-    private var cached: [WallpaperVideo] = []
 
-    func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
-        let look = await looksetsVideos(landscape: true)
-        if !look.isEmpty {
-            let merged = look + Self.seedVideos(landscape: true).filter { seed in !look.contains { $0.url == seed.url } }
-            cached = merged
-            AppLog.info("壁纸", "宽屏池 在线\(look.count)条+种子合并共\(merged.count)条，最高 \(merged.map { max($0.width, $0.height) }.max() ?? 0)px")
-            return merged
-        }
-        AppLog.warn("壁纸", "壁纸池拉取失败，退缓存 \(cached.count) 条")
-        if !cached.isEmpty { return cached }
-        AppLog.warn("壁纸", "缓存为空，用内置种子池 \(Self.seedVideos(landscape: true).count) 条兜底")
-        return Self.seedVideos(landscape: true)
+    struct CatalogEntry: Codable {
+        var slug: String
+        var width: Int
+        var height: Int
+        var poster: String?
+        var landscape: Bool
+        var url: String?
+        var triedAt: Double = 0
     }
 
+    private var catalog: [String: CatalogEntry] = [:]
+    private var loaded = false
+    private var syncing = false
+    private static let lastSyncKey = "colder.wallpaper.lastFullSync"
+
+    private var catalogFile: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory,
+                                                  in: .userDomainMask).first else { return nil }
+        let dir = base.appendingPathComponent("colder", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("wallpaper-catalog.json")
+    }
+
+    private func loadIfNeeded() {
+        guard !loaded else { return }
+        loaded = true
+        guard let file = catalogFile,
+              let data = try? Data(contentsOf: file),
+              let entries = try? JSONDecoder().decode([CatalogEntry].self, from: data)
+        else { return }
+        for e in entries { catalog[e.slug] = e }
+        let resolved = entries.filter { $0.url != nil }.count
+        AppLog.info("壁纸", "全量目录缓存载入 总条数=\(entries.count) 已解析直链=\(resolved)")
+    }
+
+    private func persist() {
+        guard let file = catalogFile,
+              let data = try? JSONEncoder().encode(Array(catalog.values)) else { return }
+        try? data.write(to: file, options: .atomic)
+    }
+
+    private func resolvedVideos(landscape: Bool) -> [WallpaperVideo] {
+        let platforms = Platform.allCases
+        let entries = catalog.values
+            .filter { $0.landscape == landscape && $0.url != nil }
+            .sorted { $0.slug < $1.slug }
+        return entries.enumerated().compactMap { i, e in
+            guard let url = e.url.flatMap(URL.init(string:)) else { return nil }
+            return WallpaperVideo(
+                url: url,
+                posterURL: e.poster.flatMap { URL(string: "https://www.looksets.com" + $0) },
+                title: e.slug,
+                platform: platforms[i % platforms.count],
+                width: e.width, height: e.height,
+                rlevel: max(e.width, e.height) >= 7680 ? 8 : (max(e.width, e.height) >= 3840 ? 4 : 3))
+        }
+    }
+
+    /// 首页横幅池：已解析全量池 + 种子合并去重；后台全量同步。
+    func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
+        loadIfNeeded()
+        startSyncIfNeeded(force: forceRefresh)
+        let pool = resolvedVideos(landscape: true)
+        var seen = Set(pool.map { $0.url })
+        let merged = pool + Self.seedVideos(landscape: true).filter { seen.insert($0.url).inserted }
+        AppLog.info("壁纸", "横幅池 已解析=\(pool.count) 合并种子共\(merged.count)条 目录总条数=\(catalog.count)")
+        return merged
+    }
+
+    /// 开幕池：按方向取已解析池 + 种子；竖屏池无 2K 条目时
+    /// 用横屏池 aspectFill 裁切铺满。后台全量同步不卡启动。
     func fetchSplashVideos(landscape: Bool) async -> [WallpaperVideo] {
-        let look = await looksetsVideos(landscape: landscape)
-        AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")池 \(look.count) 条")
-        if !look.isEmpty { return look }
-        AppLog.warn("开幕", "拉取失败，用内置种子池兜底")
-        return Self.seedVideos(landscape: landscape)
+        loadIfNeeded()
+        startSyncIfNeeded(force: false)
+        var pool = resolvedVideos(landscape: landscape)
+        if pool.isEmpty && !landscape {
+            pool = resolvedVideos(landscape: true)
+            AppLog.info("开幕", "竖屏池无2K条目，用横屏池裁切铺满 \(pool.count) 条")
+        }
+        var seen = Set(pool.map { $0.url })
+        let merged = pool + Self.seedVideos(landscape: landscape).filter { seen.insert($0.url).inserted }
+        AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")池 \(merged.count) 条 目录总条数=\(catalog.count)")
+        return merged
+    }
+
+    private func startSyncIfNeeded(force: Bool) {
+        guard !syncing else { return }
+        syncing = true
+        Task { await self.syncAll(force: force) }
+    }
+
+    /// 全量同步：两池分页拉完目录（6 小时内拉过只增量查首页新条），
+    /// 然后后台分批解析未解析直链，边解析边落盘。
+    private func syncAll(force: Bool) async {
+        defer { syncing = false }
+        let last = UserDefaults.standard.double(forKey: Self.lastSyncKey)
+        let fresh = !force && last > 0 && Date().timeIntervalSince1970 - last < 6 * 3600
+        if fresh {
+            AppLog.info("壁纸", "全量目录 6 小时内已同步，增量查新条 目录总条数=\(catalog.count)")
+            _ = await fetchCatalog(landscape: true, maxPages: 1)
+            _ = await fetchCatalog(landscape: false, maxPages: 1)
+        } else {
+            let deskPages = await fetchCatalog(landscape: true, maxPages: 400)
+            let phonePages = await fetchCatalog(landscape: false, maxPages: 400)
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastSyncKey)
+            let desk = catalog.values.filter { $0.landscape }.count
+            let phone = catalog.values.filter { !$0.landscape }.count
+            AppLog.info("壁纸", "全量目录拉完 横屏\(deskPages)页/\(desk)条 竖屏\(phonePages)页/\(phone)条 总条数=\(catalog.count)（只收2K/4K/8K）")
+        }
+        persist()
+        await resolvePending()
+    }
+
+    /// 分页拉一池目录到 more=false/空页为止，返回拉的页数。
+    private func fetchCatalog(landscape: Bool, maxPages: Int) async -> Int {
+        var page = 1
+        var added = 0
+        while page <= maxPages {
+            let device = landscape ? "desktop" : "phone"
+            guard let (entries, more) = await Self.fetchFeedPage(
+                "https://www.looksets.com/api/feed?kind=live&device=\(device)&page=\(page)",
+                landscape: landscape) else {
+                AppLog.warn("壁纸", "\(device)池第\(page)页拉取失败，本轮停在目录总条数=\(catalog.count)")
+                break
+            }
+            if entries.isEmpty && !more { break }
+            for e in entries {
+                if var old = catalog[e.slug] {
+                    old.width = e.width; old.height = e.height
+                    old.poster = e.poster ?? old.poster
+                    catalog[e.slug] = old
+                } else {
+                    catalog[e.slug] = e
+                    added += 1
+                }
+            }
+            if page % 20 == 0 {
+                persist()
+                AppLog.info("壁纸", "\(device)池分页进度 第\(page)页 目录总条数=\(catalog.count)")
+            }
+            if !more { break }
+            page += 1
+        }
+        AppLog.info("壁纸", "\(landscape ? "desktop" : "phone")池目录 本轮新增\(added)条 目录总条数=\(catalog.count)")
+        return page
+    }
+
+    /// 后台分批解析直链：未解析条目打乱顺序，8 并发进详情页，
+    /// 每 64 条落盘，日志记进度；失败条目 24 小时内不重试。
+    private func resolvePending() async {
+        let now = Date().timeIntervalSince1970
+        var pending = catalog.values
+            .filter { $0.url == nil && now - $0.triedAt > 24 * 3600 }
+            .map { $0.slug }
+            .shuffled()
+        let total = catalog.count
+        var resolved = catalog.values.filter { $0.url != nil }.count
+        AppLog.info("壁纸", "直链解析开始 待解析=\(pending.count) 已解析=\(resolved) 目录总条数=\(total)")
+        var sincePersist = 0
+        while !pending.isEmpty {
+            let batch = Array(pending.prefix(8))
+            pending.removeFirst(batch.count)
+            let results = await withTaskGroup(of: (String, String?).self) { group in
+                for slug in batch {
+                    group.addTask {
+                        guard let detail = await Self.fetchText("https://www.looksets.com/wallpaper/\(slug)"),
+                              let path = Self.firstMatch(detail, #"(/media/dh/files/[^"]+\.mp4)"#)
+                        else { return (slug, nil) }
+                        return (slug, "https://www.looksets.com" + path)
+                    }
+                }
+                var out: [(String, String?)] = []
+                for await r in group { out.append(r) }
+                return out
+            }
+            for (slug, url) in results {
+                guard var e = catalog[slug] else { continue }
+                e.triedAt = Date().timeIntervalSince1970
+                if let url, e.url == nil { e.url = url; resolved += 1 }
+                catalog[slug] = e
+                sincePersist += 1
+            }
+            if sincePersist >= 64 {
+                persist()
+                sincePersist = 0
+                AppLog.info("壁纸", "直链解析进度 已解析=\(resolved)/\(total) 待解析=\(pending.count)")
+            }
+        }
+        persist()
+        AppLog.info("壁纸", "直链解析本轮完成 已解析=\(resolved) 目录总条数=\(total)")
+    }
+
+    /// 拉一页 feed：JSON 的 html 字段里是卡片，只收带预览（live）
+    /// 且长边 >=2560（2K/4K/8K）的条目。
+    private static func fetchFeedPage(_ urlString: String, landscape: Bool) async -> ([CatalogEntry], Bool)? {
+        guard let raw = await fetchText(urlString) else { return nil }
+        var html = raw
+        var more = false
+        if let data = raw.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            html = obj["html"] as? String ?? raw
+            more = obj["more"] as? Bool ?? false
+        }
+        var entries: [CatalogEntry] = []
+        var seen = Set<String>()
+        for card in html.components(separatedBy: "class=\"card\"") {
+            guard card.contains("data-preview"),
+                  let w = intAttr(card, "data-w"), let h = intAttr(card, "data-h"),
+                  max(w, h) >= 2560,
+                  let slug = firstMatch(card, #"/wallpaper/([a-z0-9-]+)"#),
+                  seen.insert(slug).inserted
+            else { continue }
+            entries.append(CatalogEntry(
+                slug: slug, width: w, height: h,
+                poster: firstMatch(card, #"src="(/media/w/[^"]+\.webp)""#),
+                landscape: landscape, url: nil))
+        }
+        return (entries, more)
     }
 
     /// 内置种子池：2026-12-12 本地实测可播的直链（横屏 3840x2160、
-    /// 竖屏 phone live），在线池拉取失败时兜底，横幅/开幕永不空。
+    /// 竖屏 phone live），全量池未解析完/拉取失败时兜底，永不空。
     static func seedVideos(landscape: Bool) -> [WallpaperVideo] {
         let wide: [(String, Int, Int)] = [
             ("/media/dh/files/1669906255-1669906255-mitsuri-kanroji-sakura-4k-live-wallpaper.mp4", 3840, 2160),
@@ -60,81 +265,10 @@ actor WallpaperService {
         let oriented = videos.filter { v in
             v.width == 0 || (landscape ? v.width >= v.height : v.height >= v.width)
         }
-        return (oriented.isEmpty ? videos : oriented).max { $0.rlevel < $1.rlevel }
-    }
-
-    /// Looksets（looksets.com）4K 动态壁纸：feed 卡片给 slug/宽高，
-    /// 详情页给 /media/dh/files/*.mp4 真直链（实测 3840x2160，Range 206；
-    /// preview 只有 960x540 不用）。竖屏 phone 列表里 live 条目详情同法。
-    /// 只收长边 >=2560（2K/4K/8K），低于 2K 不选。
-    func looksetsVideos(landscape: Bool) async -> [WallpaperVideo] {
-        var slugs: [(slug: String, w: Int, h: Int, poster: String?)] = []
-        if landscape {
-            guard let raw = await Self.fetchText("https://www.looksets.com/api/feed?device=desktop")
-            else { return [] }
-            // feed 回的是 JSON（{"html":"<div class=\"card\" ... https:\/\/..."})，
-            // 斜杠全转义，直接拿原文匹配 /wallpaper/ 永远匹配不到 slug，
-            // 池子恒空（2026-12-12 真机日志壁纸池拉取失败退缓存 0 条根因）。
-            // 先解 JSON 取 html 字段，解不出再退回反转义原文。
-            let html: String
-            if let data = raw.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let field = obj["html"] as? String {
-                html = field
-            } else {
-                html = raw.replacingOccurrences(of: "\\/", with: "/")
-                    .replacingOccurrences(of: "\\\"", with: "\"")
-            }
-            var seenSlugs = Set<String>()
-            for card in html.components(separatedBy: "class=\"card\"") {
-                guard card.contains("data-preview"),
-                      let w = Self.intAttr(card, "data-w"), let h = Self.intAttr(card, "data-h"),
-                      max(w, h) >= 2560,
-                      let slug = Self.firstMatch(card, #"/wallpaper/([a-z0-9-]+)"#)
-                else { continue }
-                guard seenSlugs.insert(slug).inserted else { continue }
-                slugs.append((slug, w, h, Self.firstMatch(card, #"src="(/media/w/[^"]+\.webp)""#)))
-                if slugs.count >= 24 { break }
-            }
-        } else {
-            guard let html = await Self.fetchText("https://www.looksets.com/phone-wallpapers")
-            else { return [] }
-            var seen = Set<String>()
-            for slug in Self.allMatches(html, #"/wallpaper/([a-z0-9-]*live[a-z0-9-]*)"#)
-            where seen.insert(slug).inserted {
-                slugs.append((slug, 2160, 3840, nil))
-                if slugs.count >= 24 { break }
-            }
-            if slugs.isEmpty {
-                // 竖屏 live 池空：宽屏 aspectFill 裁切铺满。
-                return await looksetsVideos(landscape: true)
-            }
-        }
-        // 详情页 6 并发拉直链，池扩到 24 条在线+种子合并去重，
-        // 平台页/切歌轮换不重复同一条。
-        let platforms = Platform.allCases
-        let fetched = await withTaskGroup(of: (Int, WallpaperVideo?).self) { group in
-            for (i, item) in slugs.enumerated() {
-                group.addTask {
-                    guard let detail = await Self.fetchText("https://www.looksets.com/wallpaper/\(item.slug)"),
-                          let path = Self.firstMatch(detail, #"(/media/dh/files/[^"]+\.mp4)"#),
-                          let url = URL(string: "https://www.looksets.com" + path)
-                    else { return (i, nil) }
-                    return (i, WallpaperVideo(
-                        url: url, posterURL: item.poster.flatMap { URL(string: "https://www.looksets.com" + $0) }, title: item.slug,
-                        platform: platforms[i % platforms.count],
-                        width: item.w, height: item.h,
-                        rlevel: max(item.w, item.h) >= 7680 ? 8 : (max(item.w, item.h) >= 3840 ? 4 : 3)))
-                }
-            }
-            var out: [(Int, WallpaperVideo?)] = []
-            for await r in group { out.append(r) }
-            return out.sorted { $0.0 < $1.0 }.compactMap { $0.1 }
-        }
-        var seenURLs = Set<URL>()
-        let videos = fetched.filter { seenURLs.insert($0.url).inserted }
-        AppLog.info("壁纸", "在线池拉取 slug\(slugs.count)条 直链命中\(videos.count)条（去重后）")
-        return videos
+        let pool = oriented.isEmpty ? videos : oriented
+        // 全量池里随机挑，不再恒选最高档同一条；每次启动换一条
+        // 由 SplashView 的上次地址排除保证。
+        return pool.randomElement()
     }
 
     private static func fetchText(_ urlString: String) async -> String? {
@@ -151,7 +285,6 @@ actor WallpaperService {
                 AppLog.warn("壁纸", "拉取失败 http=\(code) \(AppLog.safeURL(url))")
                 return nil
             }
-            AppLog.debug("壁纸", "拉取成功 字节=\(data.count) \(AppLog.safeURL(url))")
             return String(data: data, encoding: .utf8)
         } catch {
             AppLog.warn("壁纸", "拉取失败 \(error.localizedDescription) \(AppLog.safeURL(url))")
@@ -176,7 +309,6 @@ actor WallpaperService {
             return String(text[r])
         }
     }
-
 }
 
 // MARK: - 循环静音视频播放器（AVPlayerLayer，播完自动回到开头）
@@ -381,9 +513,21 @@ struct WallpaperBannerView: View {
             if !videos.isEmpty {
                 var seen = Set<URL>()
                 state.wallpapers = videos.filter { seen.insert($0.url).inserted }.shuffled()
-                AppLog.info("壁纸", "横幅池就绪 条数=\(videos.count) 首选=\(videos.first.map { AppLog.safeURL($0.url) } ?? "无")")
+                AppLog.info("壁纸", "横幅池就绪 条数=\(state.wallpapers.count)（全量目录后台解析中，池子持续长大）")
             } else {
                 AppLog.warn("壁纸", "壁纸列表为空，横幅走封面/渐变兜底")
+            }
+            // 全量直链后台分批解析：每 20 秒把新解析出的条目
+            // 打乱追加进轮换池（不打乱已有顺序，当前画面不跳）。
+            for _ in 0..<90 {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                let grown = await WallpaperService.shared.fetchVideos()
+                let known = Set(state.wallpapers.map { $0.url })
+                let fresh = grown.filter { !known.contains($0.url) }.shuffled()
+                if !fresh.isEmpty {
+                    state.wallpapers += fresh
+                    AppLog.info("壁纸", "横幅池增量追加 \(fresh.count) 条，现共 \(state.wallpapers.count) 条")
+                }
             }
         }
     }

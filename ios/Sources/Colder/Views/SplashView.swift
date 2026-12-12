@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// 开幕动画（用户 2026-12-12 定：再做一个开幕动画，接入的也是动态壁纸视频；
-/// 按屏幕比例选视频比例，都要 4K 或 2K）。
+/// 开幕动画（用户 2026-12-12 定：不要 colder 字母动画，只全屏播
+/// 每次启动换的动态壁纸视频，播完/淡出进首页；按屏幕比例选池，
+/// 只用 2K/4K/8K 全量池）。
 ///
 /// - 启动全屏播一条动态壁纸视频（和首页壁纸同一批源，静音自动播放、
 ///   resizeAspectFill 铺满不拉伸），约 2.5 秒淡出进首页，点任意处跳过。
@@ -17,7 +18,6 @@ struct SplashView: View {
     @State private var videoFailed = false
     @State private var dismissed = false
     @State private var opacity: Double = 1
-    @State private var lettersShown = false
 
     private static let cacheKey = "colder.splash.videoURL"
     private static let posterKey = "colder.splash.posterURL"
@@ -61,25 +61,6 @@ struct SplashView: View {
                     }
                 }
 
-                // colder 六字母逐个浮现升起叠加在开幕视频上（原生叠加层，
-                // 每字间隔约0.09s、单个约0.55s、白字斜体粗体、暗影压底，
-                // 不要斜线/雪粒）。开幕视频照旧每次启动轮换 Looksets。
-                HStack(spacing: 1) {
-                    ForEach(Array("colder".enumerated()), id: \.offset) { i, ch in
-                        Text(String(ch))
-                            .font(.system(size: 56, weight: .bold, design: .default).italic())
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.55), radius: 6, x: 0, y: 2)
-                            .opacity(lettersShown ? 1 : 0)
-                            .offset(y: lettersShown ? 0 : 22)
-                            .animation(.easeOut(duration: 0.55).delay(Double(i) * 0.09),
-                                       value: lettersShown)
-                    }
-                }
-                .onAppear {
-                    lettersShown = true
-                    AppLog.info("开幕", "colder 字母逐个浮现叠加（间隔0.09s/单个0.55s）")
-                }
             }
             .contentShape(Rectangle())
             .onTapGesture {
