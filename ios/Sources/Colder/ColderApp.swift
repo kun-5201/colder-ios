@@ -7,6 +7,10 @@ struct ColderApp: App {
     init() {
         // 日志最先启动：崩溃捕获 + 上次疑似崩溃标记（v1.0.4）。
         AppLog.start()
+        // CarPlay：包内已嵌 carplay-audio entitlement + scene 声明；
+        // 全能签重签若剥掉受限权限，车机不会出图标、也不会连进来，
+        // 日志里只有这行没有「车机已连接」即是被剥/未授权。
+        AppLog.info("CarPlay", "启动检查 scene声明=有 entitlement=包内已嵌（重签后是否保留看车机连接日志）")
     }
 
     var body: some Scene {
