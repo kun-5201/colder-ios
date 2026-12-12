@@ -135,14 +135,9 @@ private struct PlayerContentView: View {
             .accessibilityLabel("返回")
             Spacer()
             Button { showStagePage = true } label: {
-                ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: "list.bullet")
-                        .font(.system(size: 21, weight: .light))
-                    Image(systemName: "sparkle")
-                        .font(.system(size: 10))
-                        .offset(x: 7, y: 3)
-                }
-                    .foregroundStyle(.white)
+                Image(systemName: "tshirt.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(albumColor)
                     .frame(width: 44, height: 44, alignment: .trailing)
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
             }
@@ -306,7 +301,7 @@ private struct PlayerContentView: View {
         VStack(spacing: 2) {
             SlimSlider(value: Binding(get: { sliderValue },
                                       set: { scrubValue = $0 }),
-                       range: 0...max(engine.duration, 1),
+                       range: 0...max(engine.duration, 1), tint: albumColor,
                        onEditingChanged: { editing in
                            isScrubbing = editing
                            if editing { scrubValue = engine.currentTime }
@@ -468,7 +463,7 @@ private struct PlayerContentView: View {
                         }
                         SlimSlider(value: Binding(get: { sliderValue },
                                                   set: { scrubValue = $0 }),
-                                           range: 0...max(engine.duration, 1),
+                                           range: 0...max(engine.duration, 1), tint: albumColor,
                                            onEditingChanged: { editing in
                                                isScrubbing = editing
                                                if editing { scrubValue = engine.currentTime }
@@ -610,6 +605,7 @@ private struct SlimSlider: View {
     @Binding var value: Double
     var range: ClosedRange<Double>
     var onEditingChanged: ((Bool) -> Void)? = nil
+    var tint: Color = .white
     @State private var dragging = false
 
     private var fraction: Double {
@@ -625,7 +621,7 @@ private struct SlimSlider: View {
             let x = knob / 2 + (width - knob) * CGFloat(fraction)
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.28)).frame(height: 2)
-                Capsule().fill(Color.white).frame(width: max(2, x), height: 2)
+                Capsule().fill(tint).frame(width: max(2, x), height: 2)
                 Circle().fill(Color.white)
                     .frame(width: knob, height: knob)
                     .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
