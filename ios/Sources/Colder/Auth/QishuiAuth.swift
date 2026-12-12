@@ -469,7 +469,18 @@ throw AuthError.invalidResponse("没有汽水登录凭证")
 }
 return try await Self.fetchWebProfile(cookieHeader: cookie)
 }
-let data = try await platform(path: "/me/info/", credential: cred)
+let data: [String: Any]
+do {
+data = try await platform(path: "/me/info/", credential: cred)
+} catch {
+// ticket 画像被拒（28003048 用户未登录）：有网页 cookie 退
+// /luna/pc/me（Coda 同流程），没有才报失效。
+if let cookie = cred.webCookie, !cookie.isEmpty {
+AppLog.warn("登录-汽水", "/me/info/ 失败退 /luna/pc/me：\(AppLog.scrub(error.localizedDescription))")
+return try await Self.fetchWebProfile(cookieHeader: cookie)
+}
+throw error
+}
 guard let info = jsonDict(data["my_info"]) as [String: Any]?,
 !jsonStr(info, "id").isEmpty else {
 AppLog.warn("登录-汽水", "画像 /me/info/ 回包缺 my_info.id data键=\(data.keys.sorted().joined(separator: ","))")

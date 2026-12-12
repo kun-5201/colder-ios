@@ -45,7 +45,7 @@ final class QishuiAPIService: PlatformService {
     private static let qsPrefix = "/api/luna/v1/platform"
     private static let qsPlatformBase = "https://open.douyin.com/api/luna/v1/platform"
     private static let qsPublicBase = "https://open.qishui.com/api/luna/v1/platform"
-    private static let authCodes: Set<Int> = [28001003, 28001007, 28001008, 10007]
+    private static let authCodes: Set<Int> = [28001003, 28001007, 28001008, 28003048, 10007]
     private static let retryableReads: Set<String> = ["/search/", "/playlist/detail/", "/media/mget/",
                                                        "/media/mcheck/", "/artist/detail/", "/artist/tracks/",
                                                        "/feed/mode/", "/feed/song-tab/"]
@@ -126,7 +126,7 @@ final class QishuiAPIService: PlatformService {
             // 28001008 是 token 失效：platform() 里清 token 重试一次，
             // 所以这里必须把码留在文案里，不能直接判成登录失效。
             if code == 28001008 { throw colderError(msg.isEmpty ? "汽水会话过期（28001008）" : "\(msg)（28001008）") }
-            if Self.authCodes.contains(code) { throw colderError("汽水登录已失效，请重新登录") }
+            if Self.authCodes.contains(code) { throw colderError("汽水登录已失效（业务码 \(code)），请重新登录") }
             throw colderError(msg.isEmpty ? "汽水接口失败（\(code)）" : msg)
         }
         return obj
@@ -610,6 +610,7 @@ final class QishuiAPIService: PlatformService {
                     guard hasMore, !next.isEmpty, next != cursor, !rows.isEmpty else { break }
                     cursor = next
                 } catch {
+                    AppLog.warn("歌单", "汽水我的歌单 \(path) 失败：\(error.localizedDescription) 登录态=ticket\(isLoggedIn ? "有" : "无")/网页cookie\(hasWebSession ? "有" : "无")")
                     break
                 }
             }
@@ -636,7 +637,13 @@ final class QishuiAPIService: PlatformService {
             let tracks = await qishuiPlaylistTracks(playlist, type: type, ownerId: owner)
             if !tracks.isEmpty { return tracks }
         }
-        AppLog.error("歌单", "汽水歌单详情全组合无歌 sid长度=\(playlist.sid.count) type=\(playlist.qishuiType) owner长度=\(playlist.ownerId.count)")
+        // Coda 汽水走 luna/pc 网页接口（bff-pc/api.qishui.com + 网页
+        // cookie）；ticket 详情被拒（28003048 等）时退 pc 详情。
+        if hasWebSession {
+            let pc = await qishuiPlaylistTracksPC(playlist)
+            if !pc.isEmpty { return pc }
+        }
+        AppLog.error("歌单", "汽水歌单详情全组合无歌 sid长度=\(playlist.sid.count) type=\(playlist.qishuiType) owner长度=\(playlist.ownerId.count) 网页cookie=\(hasWebSession ? "有" : "无")")
         return []
     }
 
@@ -670,6 +677,59 @@ final class QishuiAPIService: PlatformService {
                 cursor = next
             } catch {
                 AppLog.error("歌单", "汽水歌单详情失败 type=\(type.map(String.init) ?? "null") owner长度=\(ownerId.count) 页=\(page) 错误=\(error.localizedDescription)")
+                break
+            }
+        }
+        return tracks
+    }
+    /// luna/pc 歌单详情兜底（Coda 同路径 /luna/pc/playlist/detail，
+    /// 网页 cookie 会话）：GET api.qishui.com，playlist_id + 分页，
+    /// 行形态多兜底走 qishuiTrack（不强制封面），业务码记日志。
+    private func qishuiPlaylistTracksPC(_ playlist: Playlist) async -> [Track] {
+        var tracks: [Track] = []
+        var seen = Set<String>()
+        var cursor = "0"
+        for page in 0..<20 {
+            var comps = URLComponents(string: "https://api.qishui.com/luna/pc/playlist/detail")
+            comps?.queryItems = [
+                URLQueryItem(name: "aid", value: "386088"),
+                URLQueryItem(name: "app_name", value: "luna_pc"),
+                URLQueryItem(name: "playlist_id", value: playlist.sid),
+                URLQueryItem(name: "count", value: "100"),
+                URLQueryItem(name: "cursor", value: cursor),
+            ]
+            guard let url = comps?.url else { break }
+            do {
+                let (data, resp) = try await ColderHTTP.fetch(url: url, headers: [
+                    "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+                    "cookie": webCookie,
+                    "referer": "https://www.qishui.com/",
+                    "origin": "https://www.qishui.com",
+                    "accept": "application/json",
+                ], timeout: 25)
+                guard let obj = ColderHTTP.jsonObject(data) else {
+                    AppLog.warn("歌单", "汽水 pc 详情回包无法解析 HTTP=\(resp.statusCode) 页=\(page)")
+                    break
+                }
+                let statusCode = cdInt(obj, "status_code")
+                let d = cdDict(obj, "data")
+                var rows = cdArr(d, "media_entities")
+                if rows.isEmpty { rows = cdArr(d, "media_list") }
+                if rows.isEmpty { rows = cdArr(d, "tracks") }
+                if rows.isEmpty { rows = cdArr(cdDict(d, "playlist"), "media_entities") }
+                var parsed = 0
+                for row in rows {
+                    if let t = qishuiTrack(row, requireCover: false), !seen.contains(t.id) {
+                        seen.insert(t.id); tracks.append(t); parsed += 1
+                    }
+                }
+                AppLog.info("歌单", "汽水 pc 详情 status_code=\(statusCode) 页=\(page) data键=\(d.keys.sorted().joined(separator: ",")) 行数=\(rows.count) 解析=\(parsed) 累计=\(tracks.count)")
+                let hasMore = (d["has_more"] as? NSNumber)?.boolValue == true
+                let next = cdStr(d, "next_cursor")
+                guard statusCode == 0, hasMore, !next.isEmpty, next != cursor, !rows.isEmpty else { break }
+                cursor = next
+            } catch {
+                AppLog.warn("歌单", "汽水 pc 详情失败 页=\(page)：\(error.localizedDescription)")
                 break
             }
         }
