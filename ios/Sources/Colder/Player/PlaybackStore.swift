@@ -47,8 +47,8 @@ enum RepeatMode: String, CaseIterable {
 /// 取不到停住并把原因写进 `errorMessage`，不编假地址、不静默跳歌。
 ///
 /// 切歌换壁纸：手动下一首、手动上一首、歌自然播完三条路都先调
-/// `onTrackChanged`（state 接上后换壁纸视频）再切歌；上一首进度 >3 秒
-/// 是重播本首、顺序到底停住，都不算切歌、不换壁纸。
+/// `onTrackChanged`（state 接上后换壁纸视频）再切歌；上一首点一次
+/// 直接切上一首（不先重播本首），顺序到底停住不算切歌、不换壁纸。
 @MainActor
 final class PlaybackStore: ObservableObject {
     @Published private(set) var currentTrack: Track?
@@ -307,11 +307,7 @@ final class PlaybackStore: ObservableObject {
 
     func previous() {
         guard !queue.isEmpty else { return }
-        if currentTime > 3 {
-            // 播了 3 秒以上按上一首是重播本首，不是切歌，不换壁纸。
-            seek(to: 0)
-            return
-        }
+        // 用户 2026-12-13 定：点一次直接上一首，不再先重播本首要点第二次。
         var target: Int?
         if isShuffled, queue.count > 1 {
             var idx = queueIndex
