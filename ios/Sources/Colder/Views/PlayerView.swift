@@ -27,6 +27,7 @@ private struct PlayerContentView: View {
     @State private var routeIsBluetooth = false
     @State private var downloadState = 0 // 0 未下 1 下载中 2 已下载
     @AppStorage("colder.player.liked") private var likedIDs = ""
+    @State private var audioQuality = AudioQuality.current
 
     private var track: Track? { engine.currentTrack }
     private var liked: Bool {
@@ -38,17 +39,21 @@ private struct PlayerContentView: View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
             ZStack {
-                coverBackground
-                VStack(spacing: 0) {
-                    topRow
-                    Spacer(minLength: landscape ? 4 : 24)
-                    lyricBlock(compact: landscape)
-                    Spacer(minLength: landscape ? 6 : 28)
-                    bottomBlock(compact: landscape)
+                if landscape {
+                    landscapeLayout(width: geo.size.width, height: geo.size.height)
+                } else {
+                    coverBackground
+                    VStack(spacing: 0) {
+                        topRow
+                        Spacer(minLength: 24)
+                        lyricBlock(compact: false)
+                        Spacer(minLength: 28)
+                        bottomBlock(compact: false)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 14)
+                    .padding(.bottom, 26)
                 }
-                .padding(.horizontal, landscape ? 36 : 24)
-                .padding(.top, landscape ? 10 : 14)
-                .padding(.bottom, landscape ? 12 : 30)
                 if showQueue {
                     QueuePanelView(engine: engine) { showQueue = false }
                         .padding(.horizontal, 16)
@@ -64,6 +69,7 @@ private struct PlayerContentView: View {
         .navigationBarHidden(true)
         .statusBarHidden(true)
         .onAppear {
+            audioQuality = AudioQuality.current
             bridge.attach(engine: engine)
             bridge.onSpaceKey = { engine.toggle() }
             updateRoute()
@@ -120,7 +126,7 @@ private struct PlayerContentView: View {
     private var topRow: some View {
         HStack {
             Button { dismiss() } label: {
-                Image(systemName: "chevron.down")
+                Image(systemName: "chevron.left")
                     .font(.system(size: 24, weight: .light))
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44, alignment: .leading)
@@ -129,8 +135,13 @@ private struct PlayerContentView: View {
             .accessibilityLabel("返回")
             Spacer()
             Button { showStagePage = true } label: {
-                Image(systemName: "wand.and.stars")
-                    .font(.system(size: 21))
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 21, weight: .light))
+                    Image(systemName: "sparkle")
+                        .font(.system(size: 10))
+                        .offset(x: 7, y: 3)
+                }
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44, alignment: .trailing)
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
@@ -153,8 +164,8 @@ private struct PlayerContentView: View {
                     .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
                 Text(current + 1 < engine.lyrics.count
                      ? engine.lyrics[current + 1].text : " ")
-                    .font(.custom("Kun2017-Regular", size: compact ? 15 : 17))
-                    .foregroundStyle(Color.white.opacity(0.45))
+                    .font(.custom("Kun2017-Regular", size: compact ? 15 : 20))
+                    .foregroundStyle(albumColor.opacity(0.72))
                     .multilineTextAlignment(.center)
                     .lineLimit(1)
                     .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
@@ -194,12 +205,12 @@ private struct PlayerContentView: View {
         VStack(alignment: .leading, spacing: compact ? 8 : 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(track?.title ?? "未在播放")
-                    .font(.custom("Kun2017-Regular", size: compact ? 24 : 29))
+                    .font(.custom("Kun2017-Regular", size: compact ? 24 : 22))
                     .foregroundStyle(.white)
                     .lineLimit(1).minimumScaleFactor(0.5)
                 Text(track?.artist.isEmpty == false ? track!.artist : "—")
-                    .font(.custom("Kun2017-Regular", size: compact ? 15 : 17))
-                    .foregroundStyle(Color.white.opacity(0.65))
+                    .font(.custom("Kun2017-Regular", size: compact ? 15 : 20))
+                    .foregroundStyle(Color.white.opacity(0.85))
                     .lineLimit(1)
             }
             if let error = engine.errorMessage {
@@ -223,32 +234,63 @@ private struct PlayerContentView: View {
                 downloadState = 1
                 engine.downloadCurrent { ok in downloadState = ok ? 2 : 0 }
             } label: {
-                Image(systemName: downloadState == 2 ? "checkmark.circle"
-                      : downloadState == 1 ? "arrow.down.circle"
-                      : "arrow.down.to.line")
-                    .font(.system(size: 23, weight: .light))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                VStack(spacing: 5) {
+                    Image(systemName: downloadState == 2 ? "checkmark.circle"
+                          : downloadState == 1 ? "arrow.down.circle"
+                          : "arrow.down.to.line")
+                        .font(.system(size: 23, weight: .light))
+                    Text("下载").font(.custom("Kun2017-Regular", size: 13))
+                }
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(maxWidth: .infinity, minHeight: 40)
             }
             .accessibilityLabel("下载")
             .disabled(track == nil)
             Button { toggleLike() } label: {
-                Image(systemName: liked ? "heart.fill" : "heart")
-                    .font(.system(size: 24, weight: .light))
-                    .foregroundStyle(liked ? Color(red: 1, green: 0.3, blue: 0.38)
-                                           : .white.opacity(0.9))
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                VStack(spacing: 5) {
+                    Image(systemName: liked ? "heart.fill" : "heart")
+                        .font(.system(size: 24, weight: .light))
+                    Text("喜欢").font(.custom("Kun2017-Regular", size: 13))
+                }
+                .foregroundStyle(liked ? Color(red: 1, green: 0.45, blue: 0.42)
+                                       : .white.opacity(0.9))
+                .frame(maxWidth: .infinity, minHeight: 40)
             }
             .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
             .disabled(track == nil)
             Button { showComments = true } label: {
-                Image(systemName: "text.bubble")
-                    .font(.system(size: 23, weight: .light))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                VStack(spacing: 5) {
+                    Image(systemName: "text.bubble")
+                        .font(.system(size: 23, weight: .light))
+                    Text("评论").font(.custom("Kun2017-Regular", size: 13))
+                }
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(maxWidth: .infinity, minHeight: 40)
             }
             .accessibilityLabel("评论")
             .disabled(track == nil)
+            Menu {
+                Picker("音质", selection: Binding(
+                    get: { audioQuality },
+                    set: { q in
+                        audioQuality = q
+                        AudioQuality.select(q, source: "播放器菜单")
+                        engine.reloadCurrentForQualityChange()
+                    })) {
+                    ForEach(AudioQuality.allCases) { q in
+                        Text(q.displayName).tag(q)
+                    }
+                }
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 20, weight: .light))
+                    Text("更多").font(.custom("Kun2017-Regular", size: 13))
+                }
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .accessibilityLabel("更多")
         }
     }
 
@@ -295,42 +337,203 @@ private struct PlayerContentView: View {
     private func controlRow(compact: Bool) -> some View {
         HStack(spacing: 0) {
             Button { cycleMode() } label: {
-                Image(systemName: engine.isShuffled ? "shuffle"
-                      : engine.repeatMode.iconName)
-                    .font(.system(size: 21, weight: .light))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(maxWidth: .infinity, minHeight: 52)
+                VStack(spacing: 5) {
+                    Image(systemName: engine.isShuffled ? "shuffle"
+                          : engine.repeatMode.iconName)
+                        .font(.system(size: 21, weight: .light))
+                    Text(engine.isShuffled ? "随机"
+                         : engine.repeatMode == .one ? "单曲" : "循环")
+                        .font(.custom("Kun2017-Regular", size: 13))
+                }
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(maxWidth: .infinity, minHeight: 56)
             }
             .accessibilityLabel("播放模式")
             Button { engine.previous() } label: {
-                Image(systemName: "backward.fill")
-                    .font(.system(size: compact ? 26 : 30))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 52)
+                VStack(spacing: 5) {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 24))
+                    Text("上一首").font(.custom("Kun2017-Regular", size: 13))
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 56)
             }
             .accessibilityLabel("上一首").disabled(track == nil)
             Button { engine.toggle() } label: {
                 Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: compact ? 38 : 46))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .font(.system(size: 30))
+                    .foregroundStyle(.black)
+                    .offset(x: engine.isPlaying ? 0 : 3)
+                    .frame(width: 76, height: 76)
+                    .background(Circle().fill(Color.white))
+                    .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
+            .disabled(track == nil)
+            Button { engine.next() } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 24))
+                    Text("下一首").font(.custom("Kun2017-Regular", size: 13))
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 56)
+            }
+            .accessibilityLabel("下一首").disabled(track == nil)
+            Button { showQueue.toggle() } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 21, weight: .light))
+                    Text("播放列表").font(.custom("Kun2017-Regular", size: 13))
+                }
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(maxWidth: .infinity, minHeight: 56)
+            }
+            .accessibilityLabel("播放队列")
+        }
+    }
+
+    // MARK: - 横屏：左封面，右歌名歌手词曲进度控制（无会员条无假按钮）
+
+    /// 横屏顶栏：左返回，右上最右边只留皮肤（舞台）图标。
+    private var landscapeTopRow: some View {
+        HStack {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(albumColor)
+                    .frame(width: 44, height: 44, alignment: .leading)
+            }
+            .accessibilityLabel("返回")
+            Spacer()
+            Button { showStagePage = true } label: {
+                Image(systemName: "tshirt.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(albumColor)
+                    .frame(width: 44, height: 44, alignment: .trailing)
+            }
+            .accessibilityLabel("打开舞台页")
+        }
+    }
+
+    private func landscapeLayout(width: CGFloat, height: CGFloat) -> some View {
+        let cover = min(height * 0.78, width * 0.36)
+        return ZStack {
+            LinearGradient(colors: [Color(red: 0.01, green: 0.10, blue: 0.13),
+                                    Color(red: 0.0, green: 0.05, blue: 0.07)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                landscapeTopRow
+                HStack(alignment: .center, spacing: 36) {
+                    Group {
+                        if let url = track?.coverURL {
+                            AsyncImage(url: url) { phase in
+                                if case .success(let image) = phase {
+                                    image.resizable().scaledToFill()
+                                } else { Color.white.opacity(0.08) }
+                            }
+                        } else { Color.white.opacity(0.08) }
+                    }
+                    .frame(width: cover, height: cover)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(track.map { "\($0.title) - \($0.artist)" } ?? "未在播放")
+                            .font(.custom("Kun2017-Regular", size: 25))
+                            .foregroundStyle(albumColor)
+                            .lineLimit(1).minimumScaleFactor(0.5)
+                        Text("演唱：\(track?.artist.isEmpty == false ? track!.artist : "—")")
+                            .font(.custom("Kun2017-Regular", size: 21))
+                            .foregroundStyle(Color.white.opacity(0.75))
+                            .lineLimit(1)
+                        if let lyricist = credit(prefixes: ["作词", "词"]) {
+                            Text("作词：\(lyricist)")
+                                .font(.custom("Kun2017-Regular", size: 19))
+                                .foregroundStyle(Color.white.opacity(0.6))
+                                .lineLimit(1)
+                        }
+                        if let composer = credit(prefixes: ["作曲", "曲"]) {
+                            Text("作曲：\(composer)")
+                                .font(.custom("Kun2017-Regular", size: 19))
+                                .foregroundStyle(Color.white.opacity(0.45))
+                                .lineLimit(1)
+                        }
+                        if let error = engine.errorMessage {
+                            Button { engine.retry() } label: {
+                                Text(error).font(.custom("Kun2017-Regular", size: 13))
+                                    .foregroundStyle(.red).lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                        }
+                        SlimSlider(value: Binding(get: { sliderValue },
+                                                  set: { scrubValue = $0 }),
+                                           range: 0...max(engine.duration, 1),
+                                           onEditingChanged: { editing in
+                                               isScrubbing = editing
+                                               if editing { scrubValue = engine.currentTime }
+                                               else { engine.seek(to: scrubValue) }
+                                           })
+                                    .disabled(engine.duration <= 0)
+                                    .accessibilityLabel("播放进度")
+                                    .padding(.top, 6)
+                        landscapeControls
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .padding(.horizontal, 36)
+            .padding(.top, 10)
+            .padding(.bottom, 16)
+        }
+    }
+
+    /// 词曲只从歌词头真实署名行取，没有就不显示，不编。
+    private func credit(prefixes: [String]) -> String? {
+        for line in engine.lyrics.prefix(8) {
+            let text = line.text.trimmingCharacters(in: .whitespaces)
+            for prefix in prefixes {
+                for sep in ["：", ":"] where text.hasPrefix(prefix + sep) {
+                    let name = String(text.dropFirst(prefix.count + 1))
+                        .trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty { return name }
+                }
+            }
+        }
+        return nil
+    }
+
+    private var landscapeControls: some View {
+        HStack(spacing: 0) {
+            Button { toggleLike() } label: {
+                Image(systemName: liked ? "heart.fill" : "heart")
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(liked ? Color(red: 1, green: 0.45, blue: 0.42)
+                                           : albumColor)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
+            .disabled(track == nil)
+            Button { engine.previous() } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 26)).foregroundStyle(albumColor)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .accessibilityLabel("上一首").disabled(track == nil)
+            Button { engine.toggle() } label: {
+                Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 32)).foregroundStyle(albumColor)
+                    .frame(maxWidth: .infinity, minHeight: 48)
             }
             .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
             .disabled(track == nil)
             Button { engine.next() } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: compact ? 26 : 30))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .font(.system(size: 26)).foregroundStyle(albumColor)
+                    .frame(maxWidth: .infinity, minHeight: 48)
             }
             .accessibilityLabel("下一首").disabled(track == nil)
-            Button { showQueue.toggle() } label: {
-                Image(systemName: "list.bullet")
-                    .font(.system(size: 21, weight: .light))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(maxWidth: .infinity, minHeight: 52)
-            }
-            .accessibilityLabel("播放队列")
         }
     }
 
