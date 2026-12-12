@@ -543,7 +543,9 @@ req.setValue("application/json", forHTTPHeaderField: "content-type")
 for (k, v) in try Self.guardHeaders(credential: credential, path: path) {
 req.setValue(v, forHTTPHeaderField: k)
 }
-let body: [String: Any] = ["common_params": credential.userId.isEmpty ? [:] as [String: Any] : ["user_id": credential.userId]]
+var commonParams: [String: Any] = [:]
+if !credential.userId.isEmpty { commonParams["user_id"] = credential.userId }
+let body: [String: Any] = ["common_params": commonParams]
 req.httpBody = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
 let (data, _) = try await AuthHTTP.session.data(for: req)
 guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
