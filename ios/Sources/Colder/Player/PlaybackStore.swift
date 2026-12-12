@@ -386,6 +386,28 @@ final class PlaybackStore: ObservableObject {
         loadCurrent()
     }
 
+    /// 播放页下载：当前直链整首落盘到歌曲缓存（显式下载打开缓存开关）。
+    func downloadCurrent(completion: @escaping (Bool) -> Void) {
+        guard let track = currentTrack, let src = currentDirectURL,
+              src.scheme == "http" || src.scheme == "https" else {
+            completion(false); return
+        }
+        ColderDiskCache.setEnabled(true)
+        let key = ColderDiskCache.audioKey(platform: track.platform.rawValue,
+                                           id: track.sid,
+                                           quality: AudioQuality.current.rawValue)
+        if ColderDiskCache.cachedAudioFile(key: key) != nil { completion(true); return }
+        Task.detached(priority: .userInitiated) {
+            var ok = false
+            if let (tmp, resp) = try? await URLSession.shared.download(from: src),
+               (resp as? HTTPURLResponse)?.statusCode == 200 {
+                ColderDiskCache.storeFile(at: tmp, kind: .audio, key: key)
+                ok = ColderDiskCache.cachedAudioFile(key: key) != nil
+            }
+            await MainActor.run { completion(ok) }
+        }
+    }
+
     func removeFromQueue(at index: Int) {
         guard queue.indices.contains(index) else { return }
         let removedCurrent = index == queueIndex
