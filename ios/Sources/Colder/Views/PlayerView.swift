@@ -34,9 +34,12 @@ private struct PlayerContentView: View {
     /// 所选音质档（与“我的-默认音质”同一 UserDefaults，默认高品质；
     /// 实际播出的档看 engine.streamQuality，歌手行下小字显示）。
     @State private var audioQuality = AudioQuality.current
-    /// 只保留新版播放器（封面流款）；传统全屏封面款与顶栏切换已删
-    /// （用户 2026-12-12 定）。舞台独立：顶栏一个舞台入口进单独舞台页，
-    /// 播放页背景用封面模糊铺满，不叠舞台（504 白底会遮横屏控制）。
+    /// 传统/新版双模式（用户 2026-12-12 定）：传统横竖屏一比一移植
+    /// lizikun（竖屏顶栏→封面流→歌名→歌词→歌手→底部坞；横屏左大
+    /// 封面+右列歌名/歌手/当前句/下一句/进度/时间/五键，比例照
+    /// lizikun r44 大稿 874×402 基准换算）。舞台独立进单独舞台页，
+    /// 504 已发送一比一 lizikun 原文件，仅删时间戳、宿主藏状态栏件。
+    @AppStorage("colder.player.traditional") private var traditionalMode = false
 
     private var track: Track? { engine.currentTrack }
 
@@ -65,13 +68,19 @@ private struct PlayerContentView: View {
                 }
 
                 VStack(spacing: 0) {
-                    if isLandscape {
+                    if traditionalMode && isLandscape {
+                        traditionalLandscape(width: width, height: geo.size.height)
+                    } else if isLandscape {
                         landscapeContent(width: width, height: geo.size.height)
                     } else {
                     topBar
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
-                    newPortrait(width: width, itemSize: itemSize)
+                    if traditionalMode {
+                        traditionalPortrait(width: width, itemSize: itemSize)
+                    } else {
+                        newPortrait(width: width, itemSize: itemSize)
+                    }
                     }
                 }
                 .frame(width: width, height: geo.size.height, alignment: .topLeading)
@@ -100,6 +109,186 @@ private struct PlayerContentView: View {
         }
     }
 
+    private var modeToggleButton: some View {
+        Button { traditionalMode.toggle() } label: {
+            Text(traditionalMode ? "新版" : "传统")
+                .font(.custom("Kun2017-Regular", size: 14))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(height: 40)
+                .colderGlassCircle(dark: true)
+        }
+        .accessibilityLabel(traditionalMode ? "切换到新版播放器" : "切换到传统播放器")
+    }
+
+    // MARK: - 传统播放器（一比一 lizikun）
+
+    /// 竖屏传统：顶栏→3D封面流→歌名（点开队列）→弹性歌词区→歌手→
+    /// 底部坞（进度+时间→随机/上一首/播放/下一首/循环→音量），
+    /// 无新版的黑色卡片底，段顺序照 lizikun portraitLayout。
+    private func traditionalPortrait(width: CGFloat, itemSize: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            CoverFlowView(engine: engine, itemSize: itemSize)
+                .frame(width: width).padding(.top, 6)
+            titleBlock.padding(.top, 8)
+            if let error = engine.errorMessage {
+                Button { engine.retry() } label: {
+                    Text(error).font(.custom("Kun2017-Regular", size: 13)).foregroundStyle(.red)
+                        .lineLimit(2).multilineTextAlignment(.center).padding(.horizontal, 24)
+                }.padding(.top, 4)
+            }
+            ZStack {
+                LyricsPanelView(engine: engine)
+                if showQueue {
+                    QueuePanelView(engine: engine) { showQueue = false }
+                        .padding(.horizontal, 12).padding(.vertical, 4)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(.top, 4)
+            artistBlock
+            bottomDock(width: width - 32)
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 16)
+        }
+    }
+
+    /// 横屏传统（lizikun r44 大稿比例）：裸返回左上、齿轮圆钮右上；
+    /// 左封面 min(0.343屏宽,0.746屏高) 左50/874顶51/402、滑动切歌；
+    /// 右列宽465/874：歌名60/402粗、歌手30、当前句40粗、下一句36、
+    /// 进度条、两端时间26、五键（队列/上一首/播放/下一首/模式，
+    /// 中心距80/874屏宽、行高48/402屏高）。无时间/电池/状态栏元素。
+    private func traditionalLandscape(width: CGFloat, height: CGFloat) -> some View {
+        let coverSize = min(0.343 * width, 0.746 * height)
+        let h = height
+        let current = engine.lyrics.isEmpty ? -1
+            : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
+        return ZStack(alignment: .topLeading) {
+            HStack(spacing: 12) {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.custom("Kun2017-Regular", size: 36 / 402 * h))
+                        .foregroundStyle(.white)
+                }.accessibilityLabel("返回")
+                Spacer()
+                modeToggleButton
+                Button { showStagePage = true } label: {
+                    Image(systemName: "gearshape")
+                        .font(.custom("Kun2017-Regular", size: 0.034375 * width * 0.47))
+                        .foregroundStyle(.white)
+                        .frame(width: 0.034375 * width, height: 0.034375 * width)
+                        .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                }.accessibilityLabel("控制舞台")
+            }
+            .padding(.leading, 0.0375 * width)
+            .padding(.trailing, 16)
+            .padding(.top, 0.0667 * h - 0.034375 * width / 2)
+
+            HStack(alignment: .top, spacing: 40 / 874 * width) {
+                Group {
+                    if let track {
+                        CoverImageView(track: track, cornerRadius: coverSize * 18 / 400)
+                    } else {
+                        RoundedRectangle(cornerRadius: coverSize * 18 / 400)
+                            .fill(Color.white.opacity(0.08))
+                            .overlay { Image(systemName: "music.note").foregroundStyle(.white.opacity(0.5)) }
+                    }
+                }
+                .frame(width: coverSize, height: coverSize)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 8).onEnded { v in
+                    guard abs(v.translation.width) > coverSize * 0.3 else { return }
+                    if v.translation.width < 0 { engine.previous() } else { engine.next() }
+                })
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(track?.title ?? "未在播放")
+                        .font(.custom("Kun2017-Regular", size: 60 / 402 * h))
+                        .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.5)
+                        .padding(.top, 9 / 402 * h)
+                    Text(track?.artist.isEmpty == false ? track!.artist : (track?.platform.displayName ?? "—"))
+                        .font(.custom("Kun2017-Regular", size: 30 / 402 * h))
+                        .foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                        .padding(.top, 3 / 402 * h)
+                    Text(current >= 0 ? engine.lyrics[current].text : " ")
+                        .font(.custom("Kun2017-Regular", size: 40 / 402 * h))
+                        .foregroundStyle(.white).lineLimit(1)
+                        .padding(.top, 8 / 402 * h)
+                    Text(current >= 0 && current + 1 < engine.lyrics.count ? engine.lyrics[current + 1].text : " ")
+                        .font(.custom("Kun2017-Regular", size: 36 / 402 * h))
+                        .foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                        .padding(.top, 5 / 402 * h)
+                    if showQueue {
+                        QueuePanelView(engine: engine) { showQueue = false }
+                            .frame(maxHeight: 120)
+                    }
+                    SlimSlider(value: Binding(get: { sliderValue }, set: { scrubValue = $0 }),
+                               range: 0...max(engine.duration, 1),
+                               onEditingChanged: { editing in
+                                   isScrubbing = editing
+                                   if !editing { engine.seek(to: scrubValue) } else { scrubValue = engine.currentTime }
+                               })
+                        .disabled(engine.duration <= 0)
+                        .padding(.top, 5 / 402 * h)
+                    HStack {
+                        Text(landscapeTimeText(sliderValue)); Spacer()
+                        Text(landscapeTimeText(engine.duration))
+                    }
+                    .font(.custom("Kun2017-Regular", size: 26 / 402 * h))
+                    .foregroundStyle(.white.opacity(0.65)).monospacedDigit()
+                    .padding(.top, 5 / 402 * h)
+                    traditionalControlRow(width: width, height: h)
+                        .padding(.top, 1 / 402 * h)
+                }
+                .frame(width: 465 / 874 * width, alignment: .leading)
+            }
+            .padding(.leading, 50 / 874 * width)
+            .padding(.top, 51 / 402 * h)
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+    }
+
+    private func landscapeTimeText(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "00:00" }
+        let t = Int(seconds)
+        return String(format: "%02d:%02d", t / 60, t % 60)
+    }
+
+    private func traditionalControlRow(width: CGFloat, height: CGFloat) -> some View {
+        let pitch = 80 / 874 * width
+        let icon = 28 / 402 * height
+        return HStack(spacing: 0) {
+            Button { showQueue.toggle() } label: {
+                Image(systemName: "list.bullet").font(.custom("Kun2017-Regular", size: icon)).foregroundStyle(.white)
+            }.frame(width: pitch, height: 48 / 402 * height).accessibilityLabel("播放队列")
+            Button { engine.previous() } label: {
+                Image(systemName: "backward.fill").font(.custom("Kun2017-Regular", size: icon)).foregroundStyle(.white)
+            }.frame(width: pitch, height: 48 / 402 * height).accessibilityLabel("上一首")
+            Button { engine.toggle() } label: {
+                Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.custom("Kun2017-Regular", size: icon)).foregroundStyle(.white)
+            }.frame(width: pitch, height: 48 / 402 * height).accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
+            Button { engine.next() } label: {
+                Image(systemName: "forward.fill").font(.custom("Kun2017-Regular", size: icon)).foregroundStyle(.white)
+            }.frame(width: pitch, height: 48 / 402 * height).accessibilityLabel("下一首")
+            Button { cycleTraditionalMode() } label: {
+                Image(systemName: engine.isShuffled ? "shuffle" : engine.repeatMode.iconName)
+                    .font(.custom("Kun2017-Regular", size: icon)).foregroundStyle(.white)
+            }.frame(width: pitch, height: 48 / 402 * height).accessibilityLabel("播放模式")
+        }
+        .disabled(track == nil)
+    }
+
+    /// 模式三态一键（lizikun 同款）：循环→单曲→随机→循环。
+    private func cycleTraditionalMode() {
+        if engine.isShuffled {
+            engine.setShuffled(false)
+            if engine.repeatMode == .one { engine.cycleRepeatMode(); engine.cycleRepeatMode() }
+            else if engine.repeatMode == .off { engine.cycleRepeatMode() }
+        } else if engine.repeatMode == .one {
+            engine.setShuffled(true)
+        } else {
+            engine.cycleRepeatMode()
+        }
+    }
+
     // MARK: - 横屏布局（Apple Music 横屏样式）
     //
     // 左栏：大方形封面 → 歌名（大）/歌手（小半透明）+ …更多菜单
@@ -123,6 +312,7 @@ private struct PlayerContentView: View {
                 }
                 .accessibilityLabel("关闭播放器")
                 Spacer()
+                modeToggleButton
                 Button { showStagePage = true } label: {
                     Image(systemName: "gearshape")
                         .font(.custom("Kun2017-Regular", size: 18))
@@ -486,6 +676,7 @@ private struct PlayerContentView: View {
             }
             .accessibilityLabel("关闭播放器")
             Spacer()
+            modeToggleButton
             Button { showStagePage = true } label: {
                 Image(systemName: "gearshape")
                     .font(.custom("Kun2017-Regular", size: 18))
