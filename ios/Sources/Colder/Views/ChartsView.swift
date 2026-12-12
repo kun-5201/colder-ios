@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 排行榜页（2026-12-12 用户定：tab「最近」换「排行榜」）。
-/// 点进来直接是各平台音乐排行榜：顶部切平台（网易/QQ/酷狗/汽水/波点），
+/// 点进来直接是各平台音乐排行榜：顶部切平台（网易/QQ/酷狗），
 /// 列该平台榜单（热歌榜/新歌榜/飙升榜等以接口实际为准），点榜单进去
 /// 歌曲卡片式排版（竖屏 3 列、横屏 6 列，封面+歌名+歌手+名次），
 /// 点歌播放。没有官方接口的平台如实显示，不编数据。
@@ -13,7 +13,7 @@ struct ChartsView: View {
     @State private var isLoading = true
     @State private var loadError: String?
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian]
+    private let platforms: [Platform] = [.netease, .qq, .kugou]
     private var columnCount: Int { verticalSizeClass == .compact ? 6 : 3 }
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
