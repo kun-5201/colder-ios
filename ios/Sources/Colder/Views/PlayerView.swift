@@ -152,7 +152,14 @@ private struct PlayerContentView: View {
                     }
                     .padding(.horizontal, 26).padding(.top, 18)
                     // 波形进度条 + 时间
-                    waveformProgress.padding(.horizontal, 22).padding(.top, 14)
+                    SlimSlider(value: Binding(get: { sliderValue }, set: { scrubValue = $0 }),
+                               range: 0...max(engine.duration, 1),
+                               onEditingChanged: { editing in
+                                   isScrubbing = editing
+                                   if !editing { engine.seek(to: scrubValue) } else { scrubValue = engine.currentTime }
+                               })
+                    .disabled(engine.duration <= 0)
+                    .padding(.horizontal, 22).padding(.top, 14)
                     HStack {
                         Text(formatTime(sliderValue))
                         Spacer()
@@ -639,17 +646,13 @@ private struct PlayerContentView: View {
                     .colderGlass(cornerRadius: 18, dark: true)
             }.accessibilityLabel("切换传统/新版播放器")
             Button { showStagePage = true } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "square.grid.2x2")
-                    Text(stageEnabled ? bridge.currentForm.name : "舞台：关")
-                        .font(.system(size: 13, weight: .medium))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .colderGlass(cornerRadius: 18, dark: true)
+                Image(systemName: "gearshape")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .colderGlassCircle(dark: true)
             }
-            .accessibilityLabel("打开独立舞台页")
+            .accessibilityLabel("控制舞台")
             // 单独舞台页入口（照 lizikun 舞台页：齿轮控制器+九宫格选特效
             // 都在舞台页顶行；这里静雪按钮选特效、这个按钮进舞台页，
             // 两个单独入口）。竖屏横屏顶栏同一套，都有入口。
