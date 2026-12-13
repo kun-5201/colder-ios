@@ -119,6 +119,21 @@ final class QQMusicAPIService: PlatformService {
         return try await musicu(comm: androidComm(), module: module, method: method, param: param, headers: h)
     }
 
+    /// 网页 comm（ct24）登录态 musicu：歌单写/最近播放这类网页版
+    /// 接口用安卓 comm（ct11）真机回 code=1101/500003（2026-12-13
+    /// 日志 QQ 喜欢四连 1101、听歌时长 500003），网页通道优先试。
+    private func musicuWebAuth(module: String, method: String, param: [String: Any]) async throws -> [String: Any] {
+        let comm: [String: Any] = ["ct": 24, "cv": 0, "uin": credentialMusicId(),
+                                   "qq": credentialMusicId(),
+                                   "authst": credential["musickey"] ?? "",
+                                   "tmeLoginType": qqLoginType, "g_tk": qqGtk(),
+                                   "format": "json"]
+        var h: [String: String] = ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                                   "Referer": "https://y.qq.com/"]
+        if let cookie = ColderCredentials.cookieHeader(for: .qq) { h["Cookie"] = cookie }
+        return try await musicu(comm: comm, module: module, method: method, param: param, headers: h)
+    }
+
     private func musicuAnon(module: String, method: String, param: [String: Any]) async throws -> [String: Any] {
         try await musicu(comm: ["ct": 24, "cv": 0], module: module, method: method, param: param, headers: [:])
     }
@@ -1412,29 +1427,32 @@ extension QQMusicAPIService {
 
     func reportListening(track: Track, seconds: Int) async throws {
         guard isLoggedIn else { throw colderError("QQ 未登录，听歌时长不上报") }
-        // 最近播放上报（musicu）：带实际收听秒数；上游回码记日志核对。
-        let comm: [String: Any] = ["ct": 24, "cv": 0, "uin": credentialMusicId(),
-            "qq": credentialMusicId(), "authst": credential["musickey"] ?? "",
-            "tmeLoginType": qqLoginType, "g_tk": qqGtk()]
-        let body: [String: Any] = ["comm": comm, "req_1": [
-            "module": "music.recentPlay.RecentPlay", "method": "ReportRecentPlay",
-            "param": ["songmid": track.sid, "play_time": seconds,
-                      "duration": Int(track.duration), "source": 1] as [String: Any]]]
-        guard let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg"),
-              let bodyData = ColderHTTP.jsonData(body) else {
-            throw colderError("QQ 听歌时长上报构造失败")
+        // 最近播放上报：旧构造网页 comm + req_1 真机回 code=500003
+        // （2026-12-13 日志），改网页/安卓两路 req_0 依次试，逐路记码。
+        var songId = Int(track.sid) ?? 0
+        if songId == 0, let detail = await songDetail(mid: track.sid) {
+            songId = cdInt(detail, "id")
         }
-        var headers = ["Referer": "https://y.qq.com/", "User-Agent": "Mozilla/5.0",
-                       "Content-Type": "application/json"]
-        if let cookie = ColderCredentials.cookieHeader(for: .qq) { headers["Cookie"] = cookie }
-        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers,
-                                                      method: "POST", body: bodyData, timeout: 15)
-        let obj = ColderHTTP.jsonObject(data) ?? [:]
-        let code = cdInt(cdDict(obj, "req_1"), "code")
-        AppLog.info("QQ", "听歌时长上报 \(seconds)s http=\(resp.statusCode) code=\(code)")
-        guard resp.statusCode == 200, code == 0 else {
-            throw colderError("QQ 听歌时长上报失败（http \(resp.statusCode) code \(code)）")
+        let param: [String: Any] = ["songmid": track.sid, "song_id": songId,
+                      "play_time": seconds, "duration": Int(track.duration),
+                      "source": 1]
+        var lastError: Error?
+        for (name, attempt) in [
+            ("网页comm", { try await self.musicuWebAuth(
+                module: "music.recentPlay.RecentPlay", method: "ReportRecentPlay", param: param) }),
+            ("安卓comm", { try await self.musicuAuth(
+                module: "music.recentPlay.RecentPlay", method: "ReportRecentPlay", param: param) }),
+        ] as [(String, () async throws -> [String: Any])] {
+            do {
+                let data = try await attempt()
+                AppLog.info("QQ", "听歌时长上报 \(seconds)s \(name) 成功 键=\(data.keys.sorted().joined(separator: ","))")
+                return
+            } catch {
+                lastError = error
+                AppLog.warn("QQ", "听歌时长上报 \(name) 失败：\(error.localizedDescription)")
+            }
         }
+        throw lastError ?? colderError("QQ 听歌时长上报失败")
     }
 
     func setLiked(track: Track, liked: Bool) async throws {
@@ -1445,14 +1463,34 @@ extension QQMusicAPIService {
             songId = cdInt(detail, "id"); songType = cdInt(detail, "type")
         }
         guard songId > 0 else { throw colderError("QQ 喜欢同步：没拿到歌曲数字 id") }
-        // 「我喜欢」dirId=201，PlaylistDetailWrite Add/DelSonglist
-        let data = try await musicuAuth(
-            module: "music.musicasset.PlaylistDetailWrite",
-            method: liked ? "AddSonglist" : "DelSonglist",
-            param: ["dirId": 201, "tid": 0,
-                    "v_songPair": [["songId": songId, "songType": songType]]])
-        let ret = cdInt(data, "retCode")
-        AppLog.info("QQ", "喜欢同步 liked=\(liked) retCode=\(ret) 键=\(data.keys.sorted().joined(separator: ","))")
-        guard ret == 0 else { throw colderError("QQ 喜欢同步失败（retCode \(ret)）") }
+        // 「我喜欢」dirId=201。旧构造安卓 comm 真机四连 code=1101
+        // （2026-12-13 日志）：网页 comm 优先、安卓兜底，songType
+        // 原值/0/1 依次试（加歌幂等，重复加不产生重复行）。
+        let method = liked ? "AddSonglist" : "DelSonglist"
+        var types: [Int] = []
+        for t in [songType, 0, 1] where !types.contains(t) { types.append(t) }
+        var lastError: Error?
+        for type in types {
+            let param: [String: Any] = ["dirId": 201, "tid": 0,
+                    "v_songPair": [["songId": songId, "songType": type]]]
+            for (name, attempt) in [
+                ("网页comm", { try await self.musicuWebAuth(
+                    module: "music.musicasset.PlaylistDetailWrite", method: method, param: param) }),
+                ("安卓comm", { try await self.musicuAuth(
+                    module: "music.musicasset.PlaylistDetailWrite", method: method, param: param) }),
+            ] as [(String, () async throws -> [String: Any])] {
+                do {
+                    let data = try await attempt()
+                    let ret = cdInt(data, "retCode")
+                    AppLog.info("QQ", "喜欢同步 liked=\(liked) \(name) songType=\(type) retCode=\(ret) 键=\(data.keys.sorted().joined(separator: ","))")
+                    if ret == 0 { return }
+                    lastError = colderError("QQ 喜欢同步失败（retCode \(ret)）")
+                } catch {
+                    lastError = error
+                    AppLog.warn("QQ", "喜欢同步 \(name) songType=\(type) 失败：\(error.localizedDescription)")
+                }
+            }
+        }
+        throw lastError ?? colderError("QQ 喜欢同步失败")
     }
 }

@@ -335,24 +335,46 @@ private actor PlaylistCoverLoader {
             AppLog.debug("缓存", "歌单封面缓存命中 \(AppLog.safeURL(url))")
             return img
         }
-        for attempt in 0..<3 {
-            if attempt > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000)
+        // img1.kwcdn.kuwo.cn 证书无效真机整片封面失败（2026-12-13
+        // 日志）：原址失败后试 http 与 kuwo.cn 直域；滑动取消
+        // （URLError.cancelled）直接停，不重试刷日志。
+        var candidates = [url]
+        if var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            if comps.scheme == "https" {
+                var http = comps; http.scheme = "http"
+                if let u = http.url { candidates.append(u) }
             }
-            do {
-                var req = URLRequest(url: url)
-                req.timeoutInterval = 15
-                let (data, response) = try await URLSession.shared.data(for: req)
-                let http = (response as? HTTPURLResponse)?.statusCode ?? 0
-                if http == 200, let img = UIImage(data: data) {
-                    cache.setObject(img, forKey: url as NSURL)
-                    ColderDiskCache.store(data, kind: .cover, key: ColderDiskCache.coverKey(for: url))
-                    return img
+            if let host = comps.host, host.contains("kwcdn.") {
+                comps.host = host.replacingOccurrences(of: "kwcdn.", with: "")
+                if let u = comps.url { candidates.append(u) }
+                comps.scheme = "http"
+                if let u = comps.url { candidates.append(u) }
+            }
+        }
+        var seen = Set<URL>()
+        candidates = candidates.filter { seen.insert($0).inserted }
+        for candidate in candidates {
+            for attempt in 0..<2 {
+                if attempt > 0 {
+                    try? await Task.sleep(nanoseconds: 600_000_000)
                 }
-                AppLog.warn("封面", "歌单封面加载失败 host=\(url.host ?? "?") http=\(http) 第\(attempt + 1)次")
-            } catch {
-                if error is CancellationError { return nil }
-                AppLog.warn("封面", "歌单封面请求失败 host=\(url.host ?? "?") 第\(attempt + 1)次：\(error.localizedDescription)")
+                do {
+                    var req = URLRequest(url: candidate)
+                    req.timeoutInterval = 15
+                    let (data, response) = try await URLSession.shared.data(for: req)
+                    let http = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    if http == 200, let img = UIImage(data: data) {
+                        cache.setObject(img, forKey: url as NSURL)
+                        ColderDiskCache.store(data, kind: .cover, key: key)
+                        return img
+                    }
+                    AppLog.warn("封面", "歌单封面加载失败 host=\(candidate.host ?? "?") http=\(http) 第\(attempt + 1)次")
+                } catch {
+                    if error is CancellationError
+                        || (error as? URLError)?.code == .cancelled { return nil }
+                    AppLog.warn("封面", "歌单封面请求失败 host=\(candidate.host ?? "?") 第\(attempt + 1)次：\(error.localizedDescription)")
+                    break // 证书/网络类错误同址重试无用，换候选址
+                }
             }
         }
         return nil

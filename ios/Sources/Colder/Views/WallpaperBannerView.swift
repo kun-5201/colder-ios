@@ -63,7 +63,9 @@ actor WallpaperService {
             .filter { $0.landscape == landscape && $0.url != nil }
             .sorted { $0.slug < $1.slug }
         return entries.enumerated().compactMap { i, e in
-            guard let url = e.url.flatMap(URL.init(string:)) else { return nil }
+            // 直链含空格（Death Note 等）须百分号编码再建 URL，
+            // 裸空格 AVPlayer 加载会一直不就绪（2026-12-13 日志）。
+            guard let url = e.url.flatMap({ URL(string: $0.replacingOccurrences(of: " ", with: "%20")) }) else { return nil }
             return WallpaperVideo(
                 url: url,
                 posterURL: e.poster.flatMap { URL(string: "https://www.looksets.com" + $0) },
@@ -514,10 +516,10 @@ struct LoopingVideoView: UIViewRepresentable {
         }
         player.play()
         coordinator.currentURL = url
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak coordinator] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak coordinator] in
             guard let coordinator, coordinator.currentURL == videoURL,
                   coordinator.player?.currentItem?.status != .readyToPlay else { return }
-            AppLog.error("壁纸", "视频10秒未就绪 status=\(String(describing: coordinator.player?.currentItem?.status)) 错误=\(coordinator.player?.currentItem?.error.map { AppLog.scrub("\($0)") } ?? "无") url=\(AppLog.safeURL(videoURL))，换下一条")
+            AppLog.error("壁纸", "视频8秒未就绪 status=\(String(describing: coordinator.player?.currentItem?.status)) 错误=\(coordinator.player?.currentItem?.error.map { AppLog.scrub("\($0)") } ?? "无") url=\(AppLog.safeURL(videoURL))，换下一条")
             coordinator.onFailed?()
         }
     }
@@ -624,7 +626,13 @@ struct WallpaperBannerView: View {
             let videos = await WallpaperService.shared.fetchVideos()
             if !videos.isEmpty {
                 var seen = Set<URL>()
-                state.wallpapers = videos.filter { seen.insert($0.url).inserted }.shuffled()
+                let dedup = videos.filter { seen.insert($0.url).inserted }
+                // 哲风优先：整池打乱会把哲风 36 条淹没在 Looksets
+                // 3000+ 条里，4K 大文件真机连败 18 条（2026-12-13
+                // 日志）。哲风段打乱排前，Looksets 段打乱在后。
+                let hao = dedup.filter { $0.url.host?.contains("haowallpaper") == true }
+                let rest = dedup.filter { $0.url.host?.contains("haowallpaper") != true }
+                state.wallpapers = hao.shuffled() + rest.shuffled()
                 AppLog.info("壁纸", "横幅池就绪 条数=\(state.wallpapers.count)（全量目录后台解析中，池子持续长大）")
             } else {
                 AppLog.warn("壁纸", "壁纸列表为空，横幅走封面/渐变兜底")

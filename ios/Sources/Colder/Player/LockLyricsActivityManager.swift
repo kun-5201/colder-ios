@@ -3,6 +3,7 @@ import Combine
 import Foundation
 import UIKit
 import CoreImage
+import ImageIO
 
 /// 锁屏三行歌词卡的驱动（Live Activity）。
 ///
@@ -150,6 +151,14 @@ final class LockLyricsActivityManager {
             // 先用封面磁盘缓存（播放器已下过的图），没有再下并存缓存。
             var data = ColderDiskCache.data(kind: .cover, key: ColderDiskCache.coverKey(for: url))
             var http = 0
+            // 缓存里躺着非图片数据时旧逻辑拿它重试 3 次全失败、封面
+            // 永远不出（2026-12-13 日志字节=368648 三连失败）：解不开
+            // 就删缓存重下。
+            if let cached = data, UIImage(data: cached) == nil {
+                AppLog.warn("锁屏", "封面缓存非图片 字节=\(cached.count)，删缓存重下")
+                ColderDiskCache.remove(kind: .cover, key: ColderDiskCache.coverKey(for: url))
+                data = nil
+            }
             if data == nil {
                 if let (d, resp) = try? await URLSession.shared.data(from: url) {
                     data = d; http = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -196,7 +205,7 @@ final class LockLyricsActivityManager {
 
     /// 72px 起步压 JPEG，超 1200 字节逐级降尺寸/质量（状态总限 4KB）。
     static func makeThumb(_ image: UIImage) -> String? {
-        for side in [72.0, 60.0, 48.0, 40.0, 32.0, 24.0, 20.0] {
+        for side in [72.0, 60.0, 48.0, 40.0, 32.0, 24.0, 20.0, 16.0] {
             // 必须 scale=1：默认按屏幕 3x 渲染，72pt 实际 216px，
             // JPEG 怎么压都超 1200 字节上限，缩略图永远生成失败
             // （真机日志 2026-12-13 http=0 字节有值仍失败）。
@@ -207,7 +216,7 @@ final class LockLyricsActivityManager {
             let scaled = renderer.image { _ in
                 image.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
             }
-            for quality in [0.55, 0.4, 0.3, 0.2, 0.12] {
+            for quality in [0.55, 0.4, 0.3, 0.2, 0.12, 0.08] {
                 if let data = scaled.jpegData(compressionQuality: quality), data.count <= 1200 {
                     return data.base64EncodedString()
                 }

@@ -147,7 +147,16 @@ enum CloudDiskResolver {
         var kugouIDs: [String: (albumAudioId: Int, audioId: Int)] = [:]
         var seen = Set<String>()
         for page in 1...10 {
-            let batch = try await service.cloudSongs(page: page, pagesize: 50)
+            let batch: [KugouCloudSong]
+            do {
+                batch = try await service.cloudSongs(page: page, pagesize: 50)
+            } catch {
+                // 已拉到的保留（照网易）：切歌取消/中途失败不整单丢弃
+                // 重拉，云盘腿先拿已拉部分匹配。
+                if tracks.isEmpty { throw error }
+                AppLog.warn("云盘", "酷狗云盘第\(page)页失败，保留已拉 \(tracks.count) 首：\(error.localizedDescription)")
+                break
+            }
             for song in batch {
                 kugouIDs[song.track.sid.uppercased()] = (song.albumAudioId, song.audioId)
                 if !seen.contains(song.track.id) {

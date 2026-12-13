@@ -1315,10 +1315,17 @@ extension KugouAPIService {
         // 云盘双族依次试：扫码 token 发行 appid 与云盘族别真机未定
         // （标准族曾 20010、概念族 20017），两族都试并日志记业务码，
         // 任一成功即用；都失败报最后一族错误码。
-        let families: [(appid: String, clientver: String, salt: String, name: String)] = [
+        var families: [(appid: String, clientver: String, salt: String, name: String)] = [
             ("1005", "20489", "OIlwieks28dk2k092lksi2UIkp", "标准"),
             ("3116", "11440", Self.androidLiteSalt, "概念"),
         ]
+        // 记住上次成功族别优先试：旧逻辑每页先打错族（20010）再打
+        // 对族，云盘 423 首翻页请求翻倍、取链等云盘等到被切歌取消
+        // （2026-12-13 日志）。
+        if let good = UserDefaults.standard.string(forKey: "colder.kugou.cloudFamily"),
+           let idx = families.firstIndex(where: { $0.name == good }), idx > 0 {
+            families.swapAt(0, idx)
+        }
         var plain: [String: Any] = [:]
         var lastErr = 0
         for fam in families {
@@ -1348,7 +1355,10 @@ extension KugouAPIService {
             AppLog.info("云盘", "酷狗云盘\(fam.name)族 status=\(st) error_code=\(ec) dfid=\(device.dfid == "-" ? "未注册" : "已注册") token长度=\(login.token.count)")
             plain = cand
             lastErr = ec
-            if st == 1 { break }
+            if st == 1 {
+                UserDefaults.standard.set(fam.name, forKey: "colder.kugou.cloudFamily")
+                break
+            }
         }
         guard Self.upstreamStatus(plain) == 1 else {
             throw colderError("酷狗云盘加载失败（error_code=\(lastErr)，登录可能已过期，请重新扫码）")
@@ -1527,38 +1537,61 @@ extension KugouAPIService {
 
     func setLiked(track: Track, liked: Bool) async throws {
         guard isLoggedIn else { throw colderError("酷狗未登录，喜欢同步不了，先登录") }
-        // 先找「我喜欢」歌单 listid，再加/删歌；找不到退收藏上报。
+        // 先找「我喜欢」歌单 listid；旧路径 /cloudlist/v1/add_song
+        // 真机 http=404（2026-12-13 日志）。cloudlist 服务正确前缀
+        // 是 /cloudlist.service/v5/（add_list 同款），多路径依次试，
+        // 逐路记 http/status/err；全灭时喜欢走收藏上报兜底。
         var listId = ""
         if let mine = try? await myPlaylists() {
             listId = mine.first { $0.name.contains("我喜欢") }?.sid ?? ""
         }
+        var lastErr = 0
         if !listId.isEmpty {
-            let path = liked ? "/cloudlist/v1/add_song" : "/cloudlist/v1/del_song"
-            let res = try await gateway(path: path, method: "POST", params: [:],
-                body: .o([("listid", .s(listId)), ("userid", .s(login.userid)),
-                          ("token", .s(login.token)),
-                          ("data", .a([.o([("hash", .s(track.sid)),
-                                           ("mixsongid", .s(track.extraId ?? "")),
-                                           ("name", .s("\(track.artist) - \(track.title)"))])]))]),
-                xRouter: "cloudlist.service.kugou.com")
+            let verb = liked ? "add_song" : "del_song"
+            let paths = ["/cloudlist.service/v5/\(verb)",
+                         "/cloudlist.service/v1/\(verb)",
+                         "/v5/\(verb)"]
+            let song: JVal = .o([("hash", .s(track.sid)),
+                                 ("mixsongid", .i(Int(track.extraId ?? "") ?? 0)),
+                                 ("name", .s("\(track.artist) - \(track.title)")),
+                                 ("album_id", .i(0))])
+            for path in paths {
+                let body: JVal = .o([("userid", .i(Int(login.userid) ?? 0)),
+                                     ("token", .s(login.token)),
+                                     ("total_ver", .i(0)),
+                                     ("listid", .i(Int(listId) ?? 0)),
+                                     ("list_id", .i(Int(listId) ?? 0)),
+                                     ("data", .a([song]))])
+                do {
+                    let res = try await gateway(path: path, method: "POST",
+                        params: ["last_time": String(Int(Date().timeIntervalSince1970)),
+                                 "last_area": "gztx",
+                                 "userid": login.userid, "token": login.token],
+                        body: body, xRouter: "cloudlist.service.kugou.com")
+                    let status = Self.upstreamStatus(res.json)
+                    lastErr = Self.upstreamErrorCode(res.json)
+                    AppLog.info("酷狗", "喜欢同步 \(path) liked=\(liked) http=\(res.httpStatus) status=\(status) err=\(lastErr)")
+                    if res.httpStatus == 200, status == 1 { return }
+                } catch {
+                    AppLog.warn("酷狗", "喜欢同步 \(path) 请求失败：\(error.localizedDescription)")
+                }
+            }
+        }
+        if liked {
+            // 收藏上报 A=1 f|=32（我喜欢标记）兜底
+            let res = try await gateway(path: "/persnfm/v1/report_history", method: "POST",
+                params: [:],
+                body: .o([("clienttime", .i(Int(Date().timeIntervalSince1970))),
+                          ("userid", .s(login.userid)), ("token", .s(login.token)),
+                          ("client_playlist", .a([.o([
+                              ("A", .i(1)), ("h", .s(track.sid)),
+                              ("m", .s(track.extraId ?? "")), ("f", .i(32))])]))]),
+                xRouter: "gateway.kugou.com")
             let status = Self.upstreamStatus(res.json)
-            AppLog.info("酷狗", "喜欢同步 liked=\(liked) http=\(res.httpStatus) status=\(status) err=\(Self.upstreamErrorCode(res.json))")
+            AppLog.info("酷狗", "喜欢收藏上报 http=\(res.httpStatus) status=\(status) err=\(Self.upstreamErrorCode(res.json))")
             if res.httpStatus == 200, status == 1 { return }
-            throw colderError("酷狗喜欢同步失败（err \(Self.upstreamErrorCode(res.json))）")
+            lastErr = Self.upstreamErrorCode(res.json)
         }
-        // 收藏上报 A=1 f|=32（我喜欢标记）
-        let res = try await gateway(path: "/persnfm/v1/report_history", method: "POST",
-            params: [:],
-            body: .o([("clienttime", .i(Int(Date().timeIntervalSince1970))),
-                      ("userid", .s(login.userid)), ("token", .s(login.token)),
-                      ("client_playlist", .a([.o([
-                          ("A", .i(1)), ("h", .s(track.sid)),
-                          ("m", .s(track.extraId ?? "")), ("f", .i(32))])]))]),
-            xRouter: "gateway.kugou.com")
-        let status = Self.upstreamStatus(res.json)
-        AppLog.info("酷狗", "喜欢收藏上报 http=\(res.httpStatus) status=\(status) err=\(Self.upstreamErrorCode(res.json))")
-        guard res.httpStatus == 200, status == 1 else {
-            throw colderError("酷狗喜欢同步失败（err \(Self.upstreamErrorCode(res.json))）")
-        }
+        throw colderError("酷狗喜欢同步失败（err \(lastErr)）")
     }
 }

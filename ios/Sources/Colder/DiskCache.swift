@@ -158,6 +158,11 @@ enum ColderDiskCache {
         return nil
     }
 
+    static func remove(kind: Kind, key: String) {
+        lock.lock(); defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: fileURL(kind: kind, key: key))
+    }
+
     static func removeAudio(key: String) {
         lock.lock(); defer { lock.unlock() }
         for ext in ["", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".wav"] {
