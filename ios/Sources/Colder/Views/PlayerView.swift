@@ -521,7 +521,7 @@ private struct PlayerContentView: View {
                     .offset(x: engine.isPlaying ? 0 : 3)
                     .frame(width: 76, height: 76)
                     .background(Circle().fill(Color.white))
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
+                    .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
             }
             .frame(maxWidth: .infinity)
             .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")

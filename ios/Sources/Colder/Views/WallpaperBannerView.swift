@@ -835,11 +835,11 @@ struct WallpaperBannerView: View {
                 state.player.toggle()
             } label: {
                 Image(systemName: musicPlaying ? "pause.fill" : "play.fill")
-                    .font(.custom("Kun2017-Regular", size: 18))
-                    .foregroundStyle(Color(white: 0.13))
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 5, y: 1)
                     .frame(width: 48, height: 48)
-                    .colderGlassCircle()
-                    .contentShape(Circle())
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(musicPlaying ? "暂停音乐" : "播放音乐")

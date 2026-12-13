@@ -39,7 +39,6 @@ struct MiniPlayerBar: View {
                         .font(.custom("Kun2017-Regular", size: 18))
                         .foregroundStyle(.primary)
                         .frame(width: 40, height: 40)
-                        .overlay(Circle().stroke(Color.primary.opacity(0.35), lineWidth: 1.5))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(state.player.isPlaying ? "暂停" : "播放")
