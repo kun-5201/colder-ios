@@ -64,7 +64,10 @@ final class ColderCredentialBridge: ColderCredentialProvider {
         case .bodian:
             guard let c: BodianAuth.Credential = ColderKeychain.load(BodianAuth.Credential.self, for: .bodian) else { return [:] }
             return ["uid": c.uid, "token": c.token]
-        case .apple, .lx:
+        case .apple:
+            // Apple Music token 只在 AppleMusicAuth 内部用，不经桥外发。
+            return [:]
+        case .lx:
             return [:]
         }
     }
@@ -95,6 +98,12 @@ final class ColderCredentialBridge: ColderCredentialProvider {
             auth.setAccount(.init(platform: .bodian, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: nil))
             restored.append(Platform.bodian.displayName)
         }
+        if AppleMusicAuth.shared.isLoggedIn {
+            auth.setAccount(.init(platform: .apple, nickname: "Apple Music",
+                                  avatarURL: nil, vipLabel: "订阅未确认"))
+            restored.append(Platform.apple.displayName)
+            Task { await AppleMusicAuth.shared.verifySubscription() }
+        }
         if restored.isEmpty {
             AppLog.info("登录", "启动恢复：Keychain 无已存账号（五平台均未登录或凭证为空）")
         } else {
@@ -112,7 +121,10 @@ final class ColderCredentialBridge: ColderCredentialProvider {
         case .kugou: KugouAuth().logout(auth: auth)
         case .qishui: QishuiAuth().logout(auth: auth)
         case .bodian: BodianAuth().logout(auth: auth)
-        case .apple, .lx: break
+        case .apple:
+            AppleMusicAuth.shared.signOut()
+            auth.logout(.apple)
+        case .lx: break
         }
     }
 }

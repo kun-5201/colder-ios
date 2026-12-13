@@ -48,6 +48,8 @@ struct LoginSheet: View {
                         .foregroundColor(.secondary)
                     Button("关闭") { dismiss() }
                         .buttonStyle(.borderedProminent)
+                } else if platform == .apple {
+                    AppleMusicLoginSection()
                 } else if platform == .lx {
                     // 落雪自定义源无需登录（用户自己加源）
                     Text("落雪自定义源无需登录")
@@ -214,7 +216,7 @@ struct LoginSheet: View {
             AppLog.warn("登录", "已登录却打开登录页，拦截不取码 平台=\(platform.displayName) 走向=已登录提示")
             return
         }
-        guard platform != .lx else {
+        guard platform != .lx, platform != .apple else {
             AppLog.info("登录", "落雪自定义源无需登录，不取码")
             return
         }
@@ -338,5 +340,72 @@ struct LoginSheet: View {
         pollTask?.cancel()
         pollTask = nil
         flow?.cancel()
+    }
+}
+
+
+/// Apple Music 登录区：StoreKit 系统授权（不扫码），公开网页 token
+/// 自动现抠，用户自贴开发者 token 可选且优先（只存本机钥匙串）。
+@MainActor
+private struct AppleMusicLoginSection: View {
+    @EnvironmentObject private var state: ColderState
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var appleAuth = AppleMusicAuth.shared
+    @State private var busy = false
+    @State private var message: String?
+    @State private var pastedToken = ""
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("用设备 Apple ID 授权登录，订阅有效即可整首播放；资料库、官方歌词、喜欢同步也走这个登录。")
+                .font(.caption).foregroundColor(.secondary)
+                .multilineTextAlignment(.center).padding(.horizontal)
+            Text("状态：\(appleAuth.isLoggedIn ? "已登录" : "未登录") · \(appleAuth.subscriptionText)\(appleAuth.storefrontText.isEmpty ? "" : " · 地区 \(appleAuth.storefrontText)")")
+                .font(.caption).foregroundColor(.secondary)
+            if let message {
+                Text(message).font(.caption).foregroundColor(.secondary)
+                    .multilineTextAlignment(.center).padding(.horizontal)
+            }
+            Button(busy ? "授权中…" : "用 Apple ID 授权登录") {
+                busy = true; message = nil
+                Task { @MainActor in
+                    let result = await appleAuth.signIn()
+                    busy = false
+                    message = result.message
+                    if result.success {
+                        state.auth.setAccount(.init(
+                            platform: .apple, nickname: "Apple Music",
+                            avatarURL: nil,
+                            vipLabel: result.subscriptionValid ? "订阅有效" : "订阅未确认"))
+                        MembershipStore.shared.refresh(platform: .apple, force: true)
+                        dismiss()
+                    }
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(busy)
+            Divider().padding(.horizontal)
+            Text(appleAuth.hasPastedDevToken
+                 ? "已保存自贴开发者 token（优先使用）"
+                 : "开发者 token 默认用公开网页 token 自动现抠；有自己的可粘贴（优先使用，只存本机）")
+                .font(.caption).foregroundColor(.secondary)
+                .multilineTextAlignment(.center).padding(.horizontal)
+            SecureField("粘贴开发者 token（可选）", text: $pastedToken)
+                .textFieldStyle(.roundedBorder).padding(.horizontal)
+            HStack(spacing: 12) {
+                Button("保存 token") {
+                    appleAuth.savePastedDevToken(pastedToken)
+                    pastedToken = ""
+                    message = "已保存到本机钥匙串"
+                }.buttonStyle(.bordered)
+                if appleAuth.hasPastedDevToken {
+                    Button("清除自贴 token", role: .destructive) {
+                        appleAuth.savePastedDevToken("")
+                        message = "已清除，改用公开网页 token"
+                    }.buttonStyle(.bordered)
+                }
+            }
+        }
+        .task { _ = await appleAuth.deviceStorefrontCode() }
     }
 }

@@ -23,9 +23,9 @@ struct MeView: View {
     @State private var cacheLimitMB = ColderDiskCache.limitMB()
     @State private var cacheBytes: Int64 = 0
 
-    /// 账号登录只算五平台（落雪不用登录，不算进平台数）。
+    /// 账号登录六平台（落雪不用登录，不算进平台数；Apple Music 走系统授权）。
     private var loginPlatforms: [Platform] {
-        Platform.allCases.filter { $0 != .lx && $0 != .apple }
+        Platform.allCases.filter { $0 != .lx }
     }
 
     private var loggedInCount: Int {

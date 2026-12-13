@@ -11,8 +11,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    MARKETING_VERSION: "1.0.29"
-    CURRENT_PROJECT_VERSION: "30"
+    MARKETING_VERSION: "1.0.30"
+    CURRENT_PROJECT_VERSION: "31"
 
 targets:
   Colder:
@@ -63,6 +63,9 @@ targets:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes:
           - audio
+        # Apple Music 系统授权/整首播放（StoreKit + applicationMusicPlayer）：
+        # 缺这个 key 时授权弹框前系统会直接杀进程（Lizi r31 教训）。
+        NSAppleMusicUsageDescription: colder 需要访问你的 Apple Music 资料库来整首播放、显示资料库歌单与官方歌词
         NSSupportsLiveActivities: true
         NSSupportsLiveActivitiesFrequentUpdates: true
         # 状态栏全删（用户 2026-12-11 定）：启动即隐藏，配合根视图

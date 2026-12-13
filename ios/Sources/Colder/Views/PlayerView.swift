@@ -289,7 +289,14 @@ private struct PlayerContentView: View {
             Button {
                 guard downloadState == 0 else { return }
                 downloadState = 1
-                engine.downloadCurrent { ok in downloadState = ok ? 2 : 0 }
+                if track?.platform == .apple {
+                    // DRM 整首不能下载，如实说明，不假装下载中。
+                    downloadState = 0
+                    likeError = "Apple Music 整首是 DRM，不能下载"
+                    AppLog.warn("下载", "Apple Music DRM 不能下载")
+                } else {
+                    engine.downloadCurrent { ok in downloadState = ok ? 2 : 0 }
+                }
             } label: {
                 VStack(spacing: 5) {
                     Image(systemName: downloadState == 2 ? "checkmark.circle"

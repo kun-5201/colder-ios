@@ -19,7 +19,7 @@ enum RepeatMode: String, CaseIterable {
 /// 播放系统（用户 2026-12-12 定：播放系统就用 lizikun 的）。
 ///
 /// 照搬 lizikun `PlaybackStore` 的核心架构与行为，适配 colder 接口；
-/// lizikun 与 Lizi 模型深度耦合的部分不搬（Apple Music 整首引擎、云盘/
+/// lizikun 与 Lizi 模型深度耦合的部分不搬（云盘/
 /// 质量阶梯/降档重试、喜欢、睡眠定时、待播下一首、启动恢复上次曲目）。
 /// 锁屏/远程命令拆到 `NowPlayingCoordinator`，直链失败的代理重试拆到
 /// `AudioProxyLoader`，与 lizikun 三文件分工一致。旧 `PlayerEngine` 已删，
@@ -133,6 +133,12 @@ final class PlaybackStore: ObservableObject {
     private var isFromCloud = false
     /// 已处理过失败的 item（status failed 与 failedToEnd 可能双发，只处理一次）。
     private var lastFailedItemID: ObjectIdentifier?
+    /// Apple Music 整首引擎（applicationMusicPlayer，懒创建：非 AM
+    /// 点播全程不碰 MediaPlayer）。usingAppleMusicPlayer=true 时
+    /// 播放/暂停/进度/seek 都走它，AVPlayer 停着，绝不同时出声。
+    private var appleMusicPlayer: AppleMusicPlayer?
+    private var usingAppleMusicPlayer = false
+    private var amPreviewChecked = false
     private var audioSessionActivated = false
     private var wasPlayingBeforeInterruption = false
 
@@ -249,6 +255,16 @@ final class PlaybackStore: ObservableObject {
     private func handleDidBecomeActive() {
         guard isPlaying else { return }
         ensureAudioSessionActive()
+        if usingAppleMusicPlayer {
+            // 系统引擎回前台：只同步进度，不重播；真被停了才原地续播。
+            if let am = appleMusicPlayer {
+                currentTime = am.currentPlaybackTime
+                updateLyricIndex()
+                if !am.isPlaying { am.resume() }
+            }
+            nowPlaying.writeNowPlaying()
+            return
+        }
         // 切后台再回来绝不重播：player 还在播就什么都不做，只同步进度；
         // 真被系统停了（rate=0）才原地续播，item 还在不重新取链。
         let t = player.currentTime().seconds
@@ -296,6 +312,17 @@ final class PlaybackStore: ObservableObject {
     func resume() {
         guard currentTrack != nil else { return }
         ensureAudioSessionActive()
+        if usingAppleMusicPlayer {
+            if appleMusicPlayer?.nowPlayingStoreID == nil {
+                // 系统队列已播完：重新整首起播，不假装续播。
+                loadCurrent()
+            } else {
+                appleMusicPlayer?.resume()
+                isPlaying = true
+                nowPlaying.writeNowPlaying()
+            }
+            return
+        }
         // errorMessage 里有「官方失败已转自定义源」这类在播提示，不是
         // 致命错误——旧代码见 errorMessage 就 loadCurrent() 从头重播，
         // 切后台回前台必重播（2026-12-13 真机）。只有 item 没了/真
@@ -314,7 +341,7 @@ final class PlaybackStore: ObservableObject {
 
     func pause() {
         flushListening()
-        player.pause()
+        if usingAppleMusicPlayer { appleMusicPlayer?.pause() } else { player.pause() }
         isPlaying = false
         nowPlaying.writeNowPlaying()
     }
@@ -367,6 +394,15 @@ final class PlaybackStore: ObservableObject {
     }
 
     func seek(to time: TimeInterval) {
+        if usingAppleMusicPlayer {
+            guard duration > 0 else { return }
+            let t = max(0, min(duration, time))
+            appleMusicPlayer?.seek(to: t)
+            currentTime = t
+            updateLyricIndex()
+            nowPlaying.writeNowPlaying()
+            return
+        }
         guard player.currentItem != nil, duration > 0 else { return }
         let t = max(0, min(duration, time))
         player.seek(to: CMTime(seconds: t, preferredTimescale: 600),
@@ -391,6 +427,7 @@ final class PlaybackStore: ObservableObject {
         case .one: repeatMode = .off
         }
         UserDefaults.standard.set(repeatMode.rawValue, forKey: Self.repeatModeKey)
+        rebuildAppleMusicQueueIfNeeded()
     }
 
     func toggleShuffle() {
@@ -401,6 +438,13 @@ final class PlaybackStore: ObservableObject {
     func setShuffled(_ on: Bool) {
         isShuffled = on
         UserDefaults.standard.set(on, forKey: Self.shuffleKey)
+        rebuildAppleMusicQueueIfNeeded()
+    }
+
+    /// 随机/循环变了，系统引擎的队列段要按新规则重拼（保进度重起）。
+    private func rebuildAppleMusicQueueIfNeeded() {
+        guard usingAppleMusicPlayer, currentTrack?.platform == .apple else { return }
+        loadCurrent(resumeAt: currentTime)
     }
 
     func setVolume(_ value: Double) {
@@ -421,6 +465,13 @@ final class PlaybackStore: ObservableObject {
     /// Referer/UA 下载；逐路记日志。
     func downloadCurrent(completion: @escaping (Bool) -> Void) {
         guard let track = currentTrack else { completion(false); return }
+        if track.platform == .apple {
+            // Apple Music 整首是 DRM，系统播放器播的不能当普通文件下载，
+            // 30 秒试听也不冒充整首下载。如实失败，界面显示原因。
+            AppLog.warn("下载", "Apple Music 整首是 DRM，不能下载为文件 《\(track.title)》")
+            errorMessage = "Apple Music 整首是 DRM，不能下载"
+            completion(false); return
+        }
         ColderDiskCache.setEnabled(true)
         let key = ColderDiskCache.audioKey(platform: track.platform.rawValue,
                                            id: track.sid,
@@ -485,6 +536,8 @@ final class PlaybackStore: ObservableObject {
         } else if index < queueIndex {
             queueIndex -= 1
         }
+        // 系统引擎队列段里可能还含刚删的歌，重拼保进度。
+        if !removedCurrent { rebuildAppleMusicQueueIfNeeded() }
     }
 
     func clearQueue() {
@@ -495,6 +548,8 @@ final class PlaybackStore: ObservableObject {
     /// 再停 player、释放代理映射、清状态、清锁屏信息。
     private func stop() {
         advanceGeneration()
+        flushListening()
+        stopAppleMusicEngine()
         player.pause()
         player.replaceCurrentItem(with: nil)
         clearItemObservers()
@@ -561,6 +616,10 @@ final class PlaybackStore: ObservableObject {
     /// 切档后当前歌按新档重新取链，保持进度（音质 UI 调）。
     func reloadCurrentForQualityChange() {
         guard currentTrack != nil else { return }
+        if currentTrack?.platform == .apple {
+            AppLog.info("音质", "Apple Music 音质由系统按订阅决定，不重取链")
+            return
+        }
         AppLog.info("音质", "切档重取链 档位=\(AudioQuality.current.displayName) 进度=\(Int(currentTime))s")
         loadCurrent(resumeAt: currentTime)
     }
@@ -573,6 +632,13 @@ final class PlaybackStore: ObservableObject {
         let track = qualityTrack(queue[queueIndex])
         AppLog.info("播放", "开始取链 \(track.platform.displayName)《\(track.title)》- \(track.artist) sid长度=\(track.sid.count) 选档=\(AudioQuality.current.displayName) 请求音质=\(track.quality ?? "默认")")
         if currentTrack?.id != track.id { flushListening() }
+        // 切歌先停另一个引擎，绝不同时出声：非 AM 停系统引擎；
+        // AM 先暂停旧段，等新段起播/回落试听时再正式停。
+        if usingAppleMusicPlayer, track.platform != .apple {
+            stopAppleMusicEngine()
+        } else if usingAppleMusicPlayer {
+            appleMusicPlayer?.pause()
+        }
         let gen = advanceGeneration()
         currentTrack = track
         currentTime = resumeAt
@@ -590,26 +656,51 @@ final class PlaybackStore: ObservableObject {
         lastFailedItemID = nil
         nowPlaying.writeNowPlaying()
 
-        // 歌词与取链并行：歌词慢/挂不能挡播放。失败只留空。
-        if let resolver = lyricsResolver {
-            lyricsTask = Task { [weak self] in
-                AppLog.debug("歌词", "开始取歌词 \(track.platform.displayName)《\(track.title)》")
-                let lines: [LyricLine]
-                do {
-                    lines = try await resolver(track)
-                    AppLog.debug("歌词", "歌词取到 \(lines.count) 行")
-                } catch {
-                    AppLog.warn("歌词", "歌词取失败：\(error.localizedDescription)")
-                    lines = []
-                }
-                guard let self, gen == self.generation, self.currentTrack?.id == track.id else { return }
-                self.lyrics = lines
-                self.updateLyricIndex()
-            }
-        }
+        fetchLyrics(track: track, gen: gen)
 
         loadTask = Task { [weak self] in
             guard let self else { return }
+            if track.platform == .apple {
+                // Apple Music 先走系统整首引擎；失败/地区无曲才回落试听，
+                // 原因写进界面，不假装整首。落雪不兜底 Apple Music。
+                if let reason = await self.startAppleMusicTrack(
+                    track: track, gen: gen, resumeAt: resumeAt) {
+                    guard gen == self.generation, self.currentTrack?.id == track.id else { return }
+                    AppLog.warn("AppleMusic", "整首起播未成：\(reason)，回落 30 秒试听")
+                    await self.loadViaStream(track: track, gen: gen, resumeAt: 0)
+                    if gen == self.generation, self.isPlaying {
+                        self.errorMessage = "\(reason)，已回落 30 秒试听"
+                    }
+                }
+                return
+            }
+            await self.loadViaStream(track: track, gen: gen, resumeAt: resumeAt)
+        }
+    }
+
+    /// 歌词与播放并行拉（系统引擎自动切歌时也走这里）。
+    private func fetchLyrics(track: Track, gen: Int) {
+        guard let resolver = lyricsResolver else { return }
+        lyricsTask?.cancel()
+        lyricsTask = Task { [weak self] in
+            AppLog.debug("歌词", "开始取歌词 \(track.platform.displayName)《\(track.title)》")
+            let lines: [LyricLine]
+            do {
+                lines = try await resolver(track)
+                AppLog.debug("歌词", "歌词取到 \(lines.count) 行")
+            } catch {
+                AppLog.warn("歌词", "歌词取失败：\(error.localizedDescription)")
+                lines = []
+            }
+            guard let self, gen == self.generation, self.currentTrack?.id == track.id else { return }
+            self.lyrics = lines
+            self.updateLyricIndex()
+            self.nowPlaying.writeNowPlaying()
+        }
+    }
+
+    /// 取链编排：官方 → 云盘匹配 → 落雪兜底（Apple Music 只走官方试听）。
+    private func loadViaStream(track: Track, gen: Int, resumeAt: Double) async {
             // 取链编排：官方 → 云盘匹配 → 落雪兜底。
             var info: StreamInfo?
             var viaCloud = false
@@ -622,7 +713,7 @@ final class PlaybackStore: ObservableObject {
             if ColderDiskCache.isEnabled,
                let file = ColderDiskCache.cachedAudioFile(key: cacheKey) {
                 AppLog.info("缓存", "歌曲音频缓存命中 《\(track.title)》 直接播本地")
-                self.streamQuality = "缓存"
+                self.streamQuality = track.platform == .apple ? "试听30秒（缓存）" : "缓存"
                 self.isFromLX = false
                 self.isFromCloud = false
                 self.startPlayback(url: file, track: track, gen: gen, resumeAt: resumeAt)
@@ -647,7 +738,7 @@ final class PlaybackStore: ObservableObject {
             if Task.isCancelled || gen != self.generation { return }
             // QQ 云盘原文件（qqcloud:）无曲库链：不进云盘匹配/LX 循环，
             // 直接报官方那句写清的原因，不误报登录失败。
-            let isQQCloudOriginal = track.sid.hasPrefix("qqcloud:")
+            let isQQCloudOriginal = track.sid.hasPrefix("qqcloud:") || track.platform == .apple
             if info == nil, !isQQCloudOriginal, let cloud = self.cloudStreamResolver {
                 do {
                     AppLog.info("取链-云盘", "官方失败，试云盘匹配（平台=\(track.platform.displayName)《\(track.title)》）")
@@ -692,7 +783,7 @@ final class PlaybackStore: ObservableObject {
             }
             // 播过的自动缓存：后台下载整首落盘（开关开才下），
             // 下次同歌同档直接命中；超限按 lizikun LRU 清理。
-            if ColderDiskCache.isEnabled,
+            if track.platform != .apple, ColderDiskCache.isEnabled,
                info.url.scheme == "http" || info.url.scheme == "https" {
                 let src = info.url
                 Task.detached(priority: .background) {
@@ -706,7 +797,6 @@ final class PlaybackStore: ObservableObject {
                     }
                 }
             }
-        }
     }
 
     /// 把地址交给 AVPlayer 并起播。非 http/https/代理 scheme 的地址直接
@@ -882,10 +972,11 @@ final class PlaybackStore: ObservableObject {
         guard currentTrack != nil else { return }
         AppLog.info("播放", "一首播完《\(currentTrack?.title ?? "")》，切歌来源=播完，换壁纸")
         onTrackChanged?()
+        flushListening()
         if repeatMode == .one {
             seek(to: 0)
             ensureAudioSessionActive()
-            player.play()
+            if usingAppleMusicPlayer { appleMusicPlayer?.resume() } else { player.play() }
             isPlaying = true
             nowPlaying.writeNowPlaying()
             return
@@ -895,8 +986,155 @@ final class PlaybackStore: ObservableObject {
         } else {
             // 最后一首播完停住。
             isPlaying = false
-            player.pause()
+            if usingAppleMusicPlayer { stopAppleMusicEngine() } else { player.pause() }
             nowPlaying.writeNowPlaying()
+        }
+    }
+
+    // MARK: - Apple Music 整首引擎
+
+    private func stopAppleMusicEngine() {
+        appleMusicPlayer?.stop()
+        usingAppleMusicPlayer = false
+        AppleMusicPlaybackState.systemEngineActive = false
+    }
+
+    /// 系统整首起播：成功回 nil，失败回原因（调用方回落试听并说明）。
+    /// 不预查订阅、不要求登录：整首还是试听由系统按设备订阅决定；
+    /// 地区曲库明确无此曲时跳过注定失败的尝试，直接回落。
+    private func startAppleMusicTrack(track: Track, gen: Int, resumeAt: Double) async -> String? {
+        let storeID = track.sid
+        guard !storeID.isEmpty else { return "这首歌没有 Apple Music store id" }
+        let service = AppleMusicAPIService()
+        if let available = await service.availability(storeID: storeID), !available {
+            let sf = await AppleMusicAuth.shared.deviceStorefrontCode() ?? "未知"
+            return "这首歌不在你账号地区（\(sf)）曲库，整首播不了"
+        }
+        guard gen == generation, currentTrack?.id == track.id else { return "已切歌" }
+        // 队列段：顺序播放时拼连续 Apple Music 段让系统自动进下一首；
+        // 随机/单曲循环只给单首，切歌逻辑仍归 colder 队列管。
+        var ids = [storeID]
+        if !isShuffled, repeatMode != .one {
+            ids = []
+            for item in queue.dropFirst(queueIndex) {
+                guard item.platform == .apple, !item.sid.isEmpty else { break }
+                ids.append(item.sid)
+            }
+            if ids.isEmpty || ids[0] != storeID { ids = [storeID] }
+        }
+        // 切引擎先停 AVPlayer，绝不同时出声。
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        clearItemObservers()
+        if appleMusicPlayer == nil { appleMusicPlayer = AppleMusicPlayer() }
+        guard let am = appleMusicPlayer else { return "系统播放器创建失败" }
+        wireAppleMusicCallbacks(gen: gen)
+        let sf = await AppleMusicAuth.shared.storefront()
+        AppLog.info("AppleMusic", "applicationMusicPlayer 整首起播 storeID=\(storeID) 店面=\(sf) 队列段=\(ids.count) 首")
+        let ok = await am.play(storeIDs: ids)
+        guard gen == generation, currentTrack?.id == track.id else {
+            am.stop()
+            return "已切歌"
+        }
+        guard ok else {
+            usingAppleMusicPlayer = false
+            AppleMusicPlaybackState.systemEngineActive = false
+            return "系统播放器起播失败（无订阅或地区曲库不符）"
+        }
+        usingAppleMusicPlayer = true
+        AppleMusicPlaybackState.systemEngineActive = true
+        amPreviewChecked = false
+        streamQuality = "Apple Music 整首"
+        isFromLX = false
+        isFromCloud = false
+        errorMessage = nil
+        ensureAudioSessionActive()
+        if resumeAt > 1 { am.seek(to: resumeAt) }
+        isPlaying = true
+        nowPlaying.writeNowPlaying()
+        AppLog.info("AppleMusic", "整首已起播 《\(track.title)》 系统状态=\(am.playbackStateText)")
+        return nil
+    }
+
+    private func wireAppleMusicCallbacks(gen: Int) {
+        guard let am = appleMusicPlayer else { return }
+        am.onProgress = { [weak self] time, dur in
+            guard let self else { return }
+            Task { @MainActor in
+                guard self.usingAppleMusicPlayer, gen == self.generation else { return }
+                guard time.isFinite else { return }
+                self.currentTime = time
+                if dur.isFinite, dur > 0 { self.duration = dur }
+                self.noteListeningTick(seconds: time)
+                self.updateLyricIndex()
+                // 试听判定：本应 60 秒以上的歌系统只报 ≤35 秒时长，
+                // 说明系统只给了试听（无订阅/地区不符），如实标注。
+                if !self.amPreviewChecked, dur.isFinite, dur > 0 {
+                    self.amPreviewChecked = true
+                    let expected = self.currentTrack?.duration ?? 0
+                    AppLog.info("AppleMusic", "系统报时长=\(Int(dur))s 曲目时长=\(Int(expected))s storeID=\(self.currentTrack?.sid ?? "-")")
+                    if expected > 60, dur <= 35 {
+                        self.streamQuality = "试听30秒"
+                        AppleMusicPlaybackState.systemEngineActive = false
+                        self.errorMessage = "系统只给了 30 秒试听（无订阅或地区曲库不符）"
+                        AppLog.warn("AppleMusic", "疑似只播试听 系统时长=\(Int(dur))s")
+                    }
+                }
+            }
+        }
+        am.onNowPlayingItemChanged = { [weak self] storeID in
+            guard let self else { return }
+            Task { @MainActor in
+                guard self.usingAppleMusicPlayer, gen == self.generation,
+                      let storeID, !storeID.isEmpty,
+                      let current = self.currentTrack, current.sid != storeID,
+                      let idx = self.queue.indices.first(where: {
+                          $0 > self.queueIndex && self.queue[$0].platform == .apple
+                              && self.queue[$0].sid == storeID
+                      }) else { return }
+                // 系统自动进下一首：同步 colder 队列/歌词/壁纸/时长结算。
+                self.flushListening()
+                self.onTrackChanged?()
+                self.queueIndex = idx
+                let track = self.qualityTrack(self.queue[idx])
+                self.currentTrack = track
+                self.currentTime = 0
+                self.duration = track.duration > 0 ? track.duration : 0
+                self.lyrics = []
+                self.currentLyricIndex = -1
+                self.errorMessage = nil
+                self.streamQuality = "Apple Music 整首"
+                self.amPreviewChecked = false
+                AppleMusicPlaybackState.systemEngineActive = true
+                self.isPlaying = true
+                AppLog.info("AppleMusic", "系统自动切歌 《\(track.title)》 storeID=\(storeID)")
+                self.fetchLyrics(track: track, gen: gen)
+                self.nowPlaying.writeNowPlaying()
+            }
+        }
+        am.onPlaybackEnded = { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in
+                guard self.usingAppleMusicPlayer, gen == self.generation else { return }
+                AppLog.info("AppleMusic", "系统队列段播完，按 colder 队列继续")
+                self.handleTrackEnded()
+            }
+        }
+    }
+
+    /// 实际收听秒数累计（AVPlayer 与系统引擎共用；拖进度不虚增）。
+    private func noteListeningTick(seconds: Double) {
+        if isPlaying, let track = currentTrack {
+            if listenedTrack?.id != track.id {
+                listenedTrack = track; listenedSeconds = 0; lastTickTime = nil
+            }
+            if let last = lastTickTime {
+                let delta = seconds - last
+                if delta > 0, delta < 2 { listenedSeconds += delta }
+            }
+            lastTickTime = seconds
+        } else {
+            lastTickTime = nil
         }
     }
 
@@ -932,18 +1170,7 @@ final class PlaybackStore: ObservableObject {
         guard let item = player.currentItem, item.status == .readyToPlay else { return }
         let seconds = time.seconds
         guard seconds.isFinite else { return }
-        if isPlaying, let track = currentTrack {
-            if listenedTrack?.id != track.id {
-                listenedTrack = track; listenedSeconds = 0; lastTickTime = nil
-            }
-            if let last = lastTickTime {
-                let delta = seconds - last
-                if delta > 0, delta < 2 { listenedSeconds += delta }
-            }
-            lastTickTime = seconds
-        } else {
-            lastTickTime = nil
-        }
+        noteListeningTick(seconds: seconds)
         currentTime = seconds
         if duration <= 0 {
             let d = item.duration.seconds

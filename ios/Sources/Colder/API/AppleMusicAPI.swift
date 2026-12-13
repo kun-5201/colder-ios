@@ -1,14 +1,106 @@
 import Foundation
 
-/// Apple Music（2026-12-13 用户定：落雪页改成 Apple Music）。
-/// 走 Apple 官方公开接口：iTunes Search API 搜索/歌手歌曲、
-/// Apple Marketing Tools RSS 中国区最热歌曲作推荐与排行榜。
-/// 整首播放要 MusicKit 权限（App ID 须开 MusicKit、全能签重签
-/// 会剥掉），当前签名拿不到；官方公开接口只给 30 秒试听链，
-/// 如实标注「试听30秒」，不假装整首。歌词/评论/喜欢/时长
-/// 公开接口没有，抛错如实说明。
+/// Apple Music（照以前 Lizi 的接入方式）：
+/// - 整首播放不在这里取链：PlaybackStore 用 applicationMusicPlayer
+///   按 store id 播（见 AppleMusicPlayer.swift）；这里的 streamURL
+///   只是系统起播失败/地区无曲时的 30 秒试听回落。
+/// - 数据走 api.music.apple.com catalog：开发者 token 三路
+///   （用户自贴 > 缓存公开网页 token > 现抠 AMPWebPlay），带 Origin；
+///   登录后带 Music-User-Token，资料库/歌词/喜欢才可用。
+/// - 地区：设备店面优先，再 cn/tw/hk/us 逐个试；sid 是哪个店面的
+///   就记日志，地区无曲不误报签名问题。
+/// - Apple Music 没有公开评论接口，如实抛错，不编假评论；
+///   DRM 整首不能当普通文件下载（PlaybackStore 下载处说明）。
 final class AppleMusicAPIService: PlatformService {
     var platform: Platform { .apple }
+
+    private var auth: AppleMusicAuth { AppleMusicAuth.shared }
+
+    // MARK: - catalog 请求
+
+    /// catalog GET：自贴 token 被 401/403 拒时改公开网页 token 再试一次。
+    private func catalog(_ path: String, method: String = "GET",
+                         body: Data? = nil, userTokenRequired: Bool = false)
+        async -> (obj: [String: Any]?, status: Int) {
+        for attempt in 0..<2 {
+            let devToken = await auth.developerToken(skipPasted: attempt == 1)
+            guard !devToken.isEmpty else { return (nil, 0) }
+            if attempt == 1, !auth.hasPastedDevToken { return (nil, 401) }
+            var headers = ["Authorization": "Bearer \(devToken)",
+                           "Origin": "https://music.apple.com"]
+            let userToken = auth.userToken
+            if !userToken.isEmpty { headers["Music-User-Token"] = userToken }
+            if userTokenRequired, userToken.isEmpty { return (nil, 401) }
+            if body != nil { headers["Content-Type"] = "application/json" }
+            guard let url = URL(string: "https://api.music.apple.com\(path)"),
+                  let (data, resp) = try? await ColderHTTP.fetch(
+                      url: url, headers: headers, method: method, body: body, timeout: 20)
+            else { return (nil, 0) }
+            if (resp.statusCode == 401 || resp.statusCode == 403), attempt == 0,
+               auth.hasPastedDevToken {
+                AppLog.warn("AppleMusic", "自贴开发者 token 被拒 HTTP=\(resp.statusCode)，改公开网页 token 重试")
+                continue
+            }
+            return (ColderHTTP.jsonObject(data), resp.statusCode)
+        }
+        return (nil, 0)
+    }
+
+    private func storefrontsToTry() async -> [String] {
+        var out: [String] = []
+        for sf in [await auth.deviceStorefrontCode(), "cn", "tw", "hk", "us"] {
+            if let sf, !sf.isEmpty, !out.contains(sf) { out.append(sf) }
+        }
+        return out
+    }
+
+    private func enc(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+    }
+
+    private func artwork(_ attrs: [String: Any], size: Int = 600) -> URL? {
+        let raw = cdStr(cdDict(attrs, "artwork"), "url")
+        guard !raw.isEmpty else { return nil }
+        let url = raw.replacingOccurrences(of: "{w}", with: String(size))
+            .replacingOccurrences(of: "{h}", with: String(size))
+            .replacingOccurrences(of: "{c}", with: "")
+            .replacingOccurrences(of: "{f}", with: "jpg")
+        return URL(string: url)
+    }
+
+    private func catalogTrack(_ d: [String: Any]) -> Track? {
+        let attrs = cdDict(d, "attributes")
+        let sid = cdStr(d, "id")
+        let title = cdStr(attrs, "name")
+        guard !sid.isEmpty, !title.isEmpty else { return nil }
+        var t = Track(sid: sid, platform: .apple, title: title,
+                      artist: cdStr(attrs, "artistName"),
+                      album: cdStr(attrs, "albumName"),
+                      coverURL: artwork(attrs),
+                      duration: TimeInterval(cdInt(attrs, "durationInMillis")) / 1000)
+        // 歌手 id（写真用）：include=artists 时 relationships 里有。
+        let rel = cdDict(d, "relationships")
+        if let artists = cdArr(cdDict(rel, "artists"), "data").first {
+            t.extraId = cdStr(artists, "id")
+        }
+        return t
+    }
+
+    private func itunesTrack(_ it: [String: Any]) -> Track? {
+        let sid = cdStrOrNum(it, "trackId")
+        let title = cdStr(it, "trackName")
+        guard !sid.isEmpty, !title.isEmpty else { return nil }
+        var cover = cdStr(it, "artworkUrl100")
+        if !cover.isEmpty { cover = cover.replacingOccurrences(of: "100x100", with: "600x600") }
+        var t = Track(sid: sid, platform: .apple, title: title,
+                      artist: cdStr(it, "artistName"),
+                      album: cdStr(it, "collectionName"),
+                      coverURL: URL(string: cover),
+                      duration: TimeInterval(cdInt(it, "trackTimeMillis")) / 1000)
+        let artistId = cdStrOrNum(it, "artistId")
+        if !artistId.isEmpty { t.extraId = artistId }
+        return t
+    }
 
     private func fetchJSON(_ urlString: String) async throws -> [String: Any] {
         guard let url = URL(string: urlString) else {
@@ -23,69 +115,389 @@ final class AppleMusicAPIService: PlatformService {
         return obj
     }
 
-    private func track(_ it: [String: Any]) -> Track? {
-        let sid = cdStrOrNum(it, "trackId")
-        let title = cdStr(it, "trackName")
-        guard !sid.isEmpty, !title.isEmpty else { return nil }
-        var cover = cdStr(it, "artworkUrl100")
-        if !cover.isEmpty {
-            cover = cover.replacingOccurrences(of: "100x100", with: "600x600")
-        }
-        return Track(sid: sid, platform: .apple, title: title,
-                     artist: cdStr(it, "artistName"),
-                     album: cdStr(it, "collectionName"),
-                     coverURL: URL(string: cover),
-                     duration: TimeInterval(cdInt(it, "trackTimeMillis")) / 1000,
-                     quality: "试听30秒")
-    }
+    // MARK: - 推荐 / 排行榜（catalog charts，RSS 兜底）
 
     func recommend() async throws -> [Track] {
-        // 中国区最热歌曲 RSS（官方公开榜）。
+        for sf in await storefrontsToTry() {
+            let (obj, status) = await catalog("/v1/catalog/\(sf)/charts?types=songs&limit=50")
+            guard status == 200, let obj else { continue }
+            let charts = cdArr(cdDict(obj, "results"), "songs")
+            let tracks = charts.first.map { cdArr($0, "data").compactMap { catalogTrack($0) } } ?? []
+            if !tracks.isEmpty {
+                AppLog.info("AppleMusic", "推荐 charts 店面=\(sf) 取到 \(tracks.count) 首")
+                return tracks
+            }
+        }
+        // RSS 兜底（中国区最热）+ lookup 补时长。
         let obj = try await fetchJSON(
             "https://rss.applemarketingtools.com/api/v2/cn/music/most-played/50/songs.json")
-        let feed = cdDict(obj, "feed")
-        let results = cdArr(feed, "results")
-        var tracks: [Track] = []
-        for it in results {
+        let results = cdArr(cdDict(obj, "feed"), "results")
+        var tracks: [Track] = results.compactMap { it in
             let sid = cdStr(it, "id")
-            guard !sid.isEmpty else { continue }
-            tracks.append(Track(
-                sid: sid, platform: .apple, title: cdStr(it, "name"),
-                artist: cdStr(it, "artistName"),
-                coverURL: URL(string: cdStr(it, "artworkUrl100")
-                    .replacingOccurrences(of: "100x100", with: "600x600")),
-                quality: "试听30秒"))
+            guard !sid.isEmpty else { return nil }
+            return Track(sid: sid, platform: .apple, title: cdStr(it, "name"),
+                         artist: cdStr(it, "artistName"),
+                         coverURL: URL(string: cdStr(it, "artworkUrl100")
+                             .replacingOccurrences(of: "100x100", with: "600x600")))
         }
-        AppLog.info("AppleMusic", "推荐（中国区最热）取到 \(tracks.count) 首")
+        if !tracks.isEmpty {
+            let ids = tracks.map(\.sid).joined(separator: ",")
+            if let looked = try? await fetchJSON(
+                "https://itunes.apple.com/lookup?id=\(ids)&entity=song&country=cn") {
+                var byId: [String: Track] = [:]
+                for it in cdArr(looked, "results") {
+                    if let t = itunesTrack(it) { byId[t.sid] = t }
+                }
+                tracks = tracks.map { byId[$0.sid] ?? $0 }
+            }
+        }
+        AppLog.info("AppleMusic", "推荐 RSS 兜底取到 \(tracks.count) 首")
         if tracks.isEmpty { throw colderError("Apple Music 推荐返回空") }
         return tracks
     }
 
+    // MARK: - 搜索（catalog 优先，iTunes 兜底）
+
     func search(_ query: String) async throws -> [Track] {
-        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        let obj = try await fetchJSON(
-            "https://itunes.apple.com/search?term=\(q)&country=CN&media=music&entity=song&limit=50")
-        let tracks = cdArr(obj, "results").compactMap { track($0) }
-        AppLog.info("AppleMusic", "搜索取到 \(tracks.count) 首")
-        return tracks
+        let q = enc(query)
+        for sf in await storefrontsToTry() {
+            let (obj, status) = await catalog(
+                "/v1/catalog/\(sf)/search?types=songs&include=artists&term=\(q)&limit=50")
+            guard status == 200, let obj else { continue }
+            let tracks = cdArr(cdDict(cdDict(obj, "results"), "songs"), "data")
+                .compactMap { catalogTrack($0) }
+            if !tracks.isEmpty {
+                AppLog.info("AppleMusic", "搜索 catalog 店面=\(sf) 取到 \(tracks.count) 首")
+                return tracks
+            }
+        }
+        for cc in ["CN", "TW", "HK", "US"] {
+            if let obj = try? await fetchJSON(
+                "https://itunes.apple.com/search?term=\(q)&country=\(cc)&media=music&entity=song&limit=50") {
+                let tracks = cdArr(obj, "results").compactMap { itunesTrack($0) }
+                if !tracks.isEmpty {
+                    AppLog.info("AppleMusic", "搜索 iTunes 店面=\(cc) 取到 \(tracks.count) 首")
+                    return tracks
+                }
+            }
+        }
+        AppLog.warn("AppleMusic", "搜索无结果 《\(query)》")
+        return []
     }
 
-    func streamURL(for track: Track) async throws -> StreamInfo {
+    // MARK: - 歌单（推荐歌单 / 我的资料库）
+
+    func recommendedPlaylists() async throws -> [Playlist] {
+        for sf in await storefrontsToTry() {
+            let (obj, status) = await catalog("/v1/catalog/\(sf)/charts?types=playlists&limit=30")
+            guard status == 200, let obj else { continue }
+            let charts = cdArr(cdDict(obj, "results"), "playlists")
+            let lists: [Playlist] = (charts.first.map { cdArr($0, "data") } ?? []).compactMap { d in
+                let attrs = cdDict(d, "attributes")
+                let sid = cdStr(d, "id")
+                guard !sid.isEmpty else { return nil }
+                return Playlist(sid: sid, platform: .apple, name: cdStr(attrs, "name"),
+                                coverURL: artwork(attrs),
+                                trackCount: cdInt(cdDict(attrs, "trackCount"), "total"),
+                                creator: cdStr(attrs, "curatorName"))
+            }
+            if !lists.isEmpty {
+                AppLog.info("AppleMusic", "推荐歌单 charts 店面=\(sf) 取到 \(lists.count) 张")
+                return lists
+            }
+        }
         let obj = try await fetchJSON(
-            "https://itunes.apple.com/lookup?id=\(track.sid)&country=CN")
-        for it in cdArr(obj, "results") {
-            let preview = cdStr(it, "previewUrl")
-            if let url = URL(string: preview), !preview.isEmpty {
-                AppLog.info("AppleMusic", "试听链取到（整首需 MusicKit 权限签名）")
+            "https://rss.applemarketingtools.com/api/v2/cn/music/most-played/30/playlists.json")
+        let lists: [Playlist] = cdArr(cdDict(obj, "feed"), "results").compactMap { it in
+            let sid = cdStr(it, "id")
+            guard !sid.isEmpty else { return nil }
+            return Playlist(sid: sid, platform: .apple, name: cdStr(it, "name"),
+                            coverURL: URL(string: cdStr(it, "artworkUrl100")
+                                .replacingOccurrences(of: "100x100", with: "600x600")))
+        }
+        AppLog.info("AppleMusic", "推荐歌单 RSS 兜底取到 \(lists.count) 张")
+        return lists
+    }
+
+    func myPlaylists() async throws -> [Playlist] {
+        guard !auth.userToken.isEmpty else {
+            ColderLoadErrors.record("先在「我的」登录 Apple Music 后看资料库歌单",
+                                    platform: .apple, kind: .myPlaylists)
+            return []
+        }
+        var lists: [Playlist] = [
+            Playlist(sid: "library-songs", platform: .apple, name: "资料库歌曲",
+                     creator: "Apple Music"),
+            Playlist(sid: "recent-played", platform: .apple, name: "最近播放",
+                     creator: "Apple Music"),
+        ]
+        let (obj, status) = await catalog("/v1/me/library/playlists?limit=100",
+                                          userTokenRequired: true)
+        if status == 200, let obj {
+            for d in cdArr(obj, "data") {
+                let attrs = cdDict(d, "attributes")
+                let sid = cdStr(d, "id")
+                guard !sid.isEmpty else { continue }
+                lists.append(Playlist(sid: "lib:\(sid)", platform: .apple,
+                                      name: cdStr(attrs, "name"),
+                                      coverURL: artwork(attrs),
+                                      creator: "Apple Music"))
+            }
+            ColderLoadErrors.clear(platform: .apple, kind: .myPlaylists)
+        } else {
+            ColderLoadErrors.record("Apple Music 资料库歌单拉取失败 HTTP \(status)（登录可能过期）",
+                                    platform: .apple, kind: .myPlaylists)
+            AppLog.warn("AppleMusic", "资料库歌单 HTTP=\(status)")
+        }
+        AppLog.info("AppleMusic", "我的歌单取到 \(lists.count) 张（含资料库/最近播放）")
+        return lists
+    }
+
+    func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
+        if playlist.sid == "library-songs" || playlist.sid == "recent-played" {
+            let path = playlist.sid == "library-songs"
+                ? "/v1/me/library/songs?limit=100"
+                : "/v1/me/recent/played/tracks?limit=50"
+            let (obj, status) = await catalog(path, userTokenRequired: true)
+            guard status == 200, let obj else {
+                throw colderError("Apple Music \(playlist.name)拉取失败 HTTP \(status)（先登录 Apple Music）")
+            }
+            let tracks: [Track] = cdArr(obj, "data").compactMap { d in
+                // library song 的可播 store id 在 playParams.catalogId；
+                // recent played 直接是 catalog song，id 即 store id。
+                let attrs = cdDict(d, "attributes")
+                let playParams = cdDict(attrs, "playParams")
+                let catalogId = cdStr(playParams, "catalogId")
+                var row = d
+                if !catalogId.isEmpty { row["id"] = catalogId }
+                return catalogTrack(row)
+            }
+            AppLog.info("AppleMusic", "\(playlist.name)取到 \(tracks.count) 首")
+            return tracks
+        }
+        if playlist.sid.hasPrefix("lib:") {
+            let id = String(playlist.sid.dropFirst(4))
+            let (obj, status) = await catalog(
+                "/v1/me/library/playlists/\(enc(id))/tracks?limit=100",
+                userTokenRequired: true)
+            guard status == 200, let obj else {
+                throw colderError("Apple Music 歌单歌曲拉取失败 HTTP \(status)")
+            }
+            return cdArr(obj, "data").compactMap { d in
+                let attrs = cdDict(d, "attributes")
+                let catalogId = cdStr(cdDict(attrs, "playParams"), "catalogId")
+                var row = d
+                if !catalogId.isEmpty { row["id"] = catalogId }
+                return catalogTrack(row)
+            }
+        }
+        // catalog 歌单（pl.xxx）走 catalog tracks；纯数字走 iTunes lookup。
+        if playlist.sid.hasPrefix("pl.") {
+            for sf in await storefrontsToTry() {
+                let (obj, status) = await catalog(
+                    "/v1/catalog/\(sf)/playlists/\(enc(playlist.sid))/tracks?limit=100")
+                guard status == 200, let obj else { continue }
+                let tracks = cdArr(obj, "data").compactMap { catalogTrack($0) }
+                if !tracks.isEmpty {
+                    AppLog.info("AppleMusic", "歌单《\(playlist.name)》店面=\(sf) 取到 \(tracks.count) 首")
+                    return tracks
+                }
+            }
+            throw colderError("Apple Music 歌单《\(playlist.name)》歌曲拉不到（地区曲库可能没有）")
+        }
+        for cc in ["CN", "TW", "HK", "US"] {
+            if let obj = try? await fetchJSON(
+                "https://itunes.apple.com/lookup?id=\(enc(playlist.sid))&entity=song&country=\(cc)") {
+                let tracks = cdArr(obj, "results").dropFirst().compactMap { itunesTrack($0) }
+                if !tracks.isEmpty { return tracks }
+            }
+        }
+        throw colderError("Apple Music 歌单《\(playlist.name)》歌曲拉不到")
+    }
+
+    // MARK: - 地区可得性 / 试听回落
+
+    /// 这首歌在不在设备地区曲库：true 在、false 明确不在（404）、
+    /// nil 查不到（按未知处理，不拦整首尝试）。
+    func availability(storeID: String) async -> Bool? {
+        guard let sf = await auth.deviceStorefrontCode() else { return nil }
+        let (obj, status) = await catalog("/v1/catalog/\(sf)/songs/\(enc(storeID))")
+        if status == 404 {
+            AppLog.warn("AppleMusic", "地区曲库无此曲 storeID=\(storeID) 店面=\(sf)")
+            return false
+        }
+        guard status == 200, let obj, !cdArr(obj, "data").isEmpty else { return nil }
+        return true
+    }
+
+    /// 30 秒试听回落（系统整首起播失败/地区无曲时才走这里）。
+    func streamURL(for track: Track) async throws -> StreamInfo {
+        for sf in await storefrontsToTry() {
+            let (obj, status) = await catalog("/v1/catalog/\(sf)/songs/\(enc(track.sid))")
+            guard status == 200, let obj,
+                  let first = cdArr(obj, "data").first else { continue }
+            let previews = cdArr(cdDict(first, "attributes"), "previews")
+            if let p = previews.first, let url = URL(string: cdStr(p, "url")),
+               !cdStr(p, "url").isEmpty {
+                AppLog.info("AppleMusic", "试听链取到 店面=\(sf) storeID=\(track.sid)")
                 return StreamInfo(url: url, quality: "试听30秒", fromLX: false)
             }
         }
-        throw colderError("Apple Music 这首歌没有试听链（整首播放需 MusicKit 权限签名）")
+        for cc in ["CN", "TW", "HK", "US"] {
+            if let obj = try? await fetchJSON(
+                "https://itunes.apple.com/lookup?id=\(enc(track.sid))&country=\(cc)") {
+                for it in cdArr(obj, "results") {
+                    let preview = cdStr(it, "previewUrl")
+                    if !preview.isEmpty, let url = URL(string: preview) {
+                        AppLog.info("AppleMusic", "试听链取到 iTunes 店面=\(cc) storeID=\(track.sid)")
+                        return StreamInfo(url: url, quality: "试听30秒", fromLX: false)
+                    }
+                }
+            }
+        }
+        throw colderError("Apple Music 这首歌没有试听链（地区曲库可能没有这首歌）")
     }
+
+    // MARK: - 官方歌词（syllable-lyrics 逐字优先，行级回落；要登录）
 
     func lyrics(for track: Track) async throws -> [LyricLine] {
-        throw colderError("Apple Music 公开接口暂无歌词")
+        guard !auth.userToken.isEmpty else {
+            throw colderError("Apple Music 官方歌词要先在「我的」登录 Apple Music")
+        }
+        for kind in ["syllable-lyrics", "lyrics"] {
+            for sf in await storefrontsToTry() {
+                let (obj, status) = await catalog(
+                    "/v1/catalog/\(sf)/songs/\(enc(track.sid))/\(kind)",
+                    userTokenRequired: true)
+                guard status == 200, let obj,
+                      let first = cdArr(obj, "data").first else { continue }
+                let ttml = cdStr(cdDict(first, "attributes"), "ttml")
+                guard !ttml.isEmpty else { continue }
+                let lines = Self.parseTTML(ttml)
+                if !lines.isEmpty {
+                    AppLog.info("AppleMusic", "官方歌词取到 \(lines.count) 行 种类=\(kind) 店面=\(sf)")
+                    return lines
+                }
+            }
+        }
+        throw colderError("Apple Music 这首歌没有官方歌词（或地区曲库无此曲）")
     }
 
-    func artistPhoto(for track: Track) async -> URL? { track.coverURL }
+    /// TTML 行级解析：<p begin="mm:ss.mmm">文本<span>逐字</span></p>，
+    /// colder 歌词模型是行级，逐字时间折叠成整行文本，行起点保留。
+    static func parseTTML(_ ttml: String) -> [LyricLine] {
+        let parser = TTMLLineParser()
+        let xml = XMLParser(data: Data(ttml.utf8))
+        xml.delegate = parser
+        _ = xml.parse()
+        return parser.lines.sorted { $0.time < $1.time }
+    }
+
+    private final class TTMLLineParser: NSObject, XMLParserDelegate {
+        var lines: [LyricLine] = []
+        private var curBegin: Double?
+        private var curText = ""
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String,
+                    namespaceURI: String?, qualifiedName qName: String?,
+                    attributes attributeDict: [String: String] = [:]) {
+            if elementName == "p" {
+                curBegin = Self.ttmlSeconds(attributeDict["begin"])
+                curText = ""
+            } else if elementName == "br", curBegin != nil {
+                curText += " "
+            }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            if curBegin != nil { curText += string }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String,
+                    namespaceURI: String?, qualifiedName qName: String?) {
+            guard elementName == "p", let begin = curBegin else { return }
+            let text = curText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { lines.append(LyricLine(time: begin, text: text)) }
+            curBegin = nil
+            curText = ""
+        }
+
+        static func ttmlSeconds(_ raw: String?) -> Double? {
+            guard let raw, !raw.isEmpty else { return nil }
+            if raw.hasSuffix("s"), let v = Double(raw.dropLast()) { return v }
+            let parts = raw.split(separator: ":").map(String.init)
+            var total = 0.0
+            for p in parts {
+                guard let v = Double(p) else { return nil }
+                total = total * 60 + v
+            }
+            return total
+        }
+    }
+
+    // MARK: - 歌手写真 / 喜欢 / 时长 / 评论
+
+    func artistPhoto(for track: Track) async -> URL? {
+        // 有歌手 id 先按 id 取 catalog artist artwork（写真大图）。
+        if let artistId = track.extraId, !artistId.isEmpty {
+            for sf in await storefrontsToTry() {
+                let (obj, status) = await catalog("/v1/catalog/\(sf)/artists/\(enc(artistId))")
+                guard status == 200, let obj,
+                      let first = cdArr(obj, "data").first,
+                      let url = artwork(cdDict(first, "attributes"), size: 1000) else { continue }
+                AppLog.info("AppleMusic", "歌手写真取到 《\(track.artist)》 店面=\(sf)")
+                return url
+            }
+        }
+        let name = track.artist.components(separatedBy: " / ").first ?? track.artist
+        guard !name.isEmpty else { return track.coverURL }
+        for sf in await storefrontsToTry() {
+            let (obj, status) = await catalog(
+                "/v1/catalog/\(sf)/search?types=artists&term=\(enc(name))&limit=5")
+            guard status == 200, let obj else { continue }
+            let artists = cdArr(cdDict(cdDict(obj, "results"), "artists"), "data")
+            let hit = artists.first { cdStr(cdDict($0, "attributes"), "name") == name } ?? artists.first
+            if let hit, let url = artwork(cdDict(hit, "attributes"), size: 1000) {
+                AppLog.info("AppleMusic", "歌手写真取到 《\(name)》 店面=\(sf)")
+                return url
+            }
+        }
+        return track.coverURL
+    }
+
+    /// 喜欢同步：Apple Music ratings 接口（PUT 喜欢 / DELETE 取消），
+    /// 要登录；失败抛错带状态码，不假装同步。
+    func setLiked(track: Track, liked: Bool) async throws {
+        guard !auth.userToken.isEmpty else {
+            throw colderError("先在「我的」登录 Apple Music 后才能同步喜欢")
+        }
+        let body = liked
+            ? ColderHTTP.jsonData(["type": "rating", "attributes": ["value": 1]])
+            : nil
+        let (_, status) = await catalog("/v1/me/ratings/songs/\(enc(track.sid))",
+                                        method: liked ? "PUT" : "DELETE",
+                                        body: body, userTokenRequired: true)
+        AppLog.info("AppleMusic", "喜欢同步 liked=\(liked) HTTP=\(status) storeID=\(track.sid)")
+        guard [200, 201, 204].contains(status) else {
+            throw colderError("Apple Music 喜欢同步失败 HTTP \(status)（登录可能过期）")
+        }
+    }
+
+    /// 听歌时长：系统播放器播的整首由 Apple Music 自己计入账号，
+    /// 没有公开上报接口可再报一份；试听播放不计入，如实抛错。
+    func reportListening(track: Track, seconds: Int) async throws {
+        if AppleMusicPlaybackState.systemEngineActive {
+            AppLog.info("AppleMusic", "听歌时长 \(seconds)s 已由系统播放器计入 Apple Music")
+            return
+        }
+        throw colderError("试听播放不计入 Apple Music 听歌时长（整首播放才计入）")
+    }
+
+    func comments(for track: Track) async throws -> [SongComment] {
+        throw colderError("Apple Music 没有公开评论接口")
+    }
+
+    func postComment(for track: Track, content: String) async throws {
+        throw colderError("Apple Music 没有公开评论接口，不能发评论")
+    }
 }
