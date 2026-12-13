@@ -344,6 +344,22 @@ final class QishuiAPIService: PlatformService {
         return try await search("周杰伦")
     }
 
+    func createPlaylist(name: String) async throws {
+        let data = try await platform(path: "/luna/pc/me/playlist",
+                                      body: ["name": name, "is_private": false])
+        let code = cdInt(data, "status_code")
+        AppLog.info("歌单", "汽水新建歌单《\(name)》status_code=\(code) 键=\(data.keys.sorted().joined(separator: ","))")
+        guard code == 0 else { throw colderError("汽水新建歌单失败 status_code=\(code)") }
+    }
+
+    func deletePlaylist(_ playlist: Playlist) async throws {
+        let data = try await platform(path: "/luna/pc/me/playlist/delete",
+                                      body: ["playlist_ids": [playlist.sid]])
+        let code = cdInt(data, "status_code")
+        AppLog.info("歌单", "汽水删除歌单《\(playlist.name)》status_code=\(code)")
+        guard code == 0 else { throw colderError("汽水删除歌单失败 status_code=\(code)") }
+    }
+
     func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
 
     func search(_ query: String, page: Int) async throws -> [Track] {

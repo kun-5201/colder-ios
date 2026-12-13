@@ -19,6 +19,11 @@ struct PlaylistsView: View {
     /// 有原因时界面显示原因，不再只说「暂无歌单」。
     @State private var myError: String?
     @State private var recommendedError: String?
+    @State private var showCreate = false
+    @State private var newName = ""
+    @State private var deleteTarget: Playlist?
+    @State private var crudMessage: String?
+    @State private var crudBusy = false
 
     private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
 
@@ -50,8 +55,31 @@ struct PlaylistsView: View {
                     }
                     .padding(.top, 16)
 
-                    // 我的歌单
-                    sectionTitle("我的歌单")
+                    // 我的歌单 + 新建
+                    HStack {
+                        sectionTitle("我的歌单")
+                        Spacer()
+                        Button { newName = ""; showCreate = true } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus")
+                                Text("新建歌单")
+                                    .font(.custom("Kun2017-Regular", size: 14))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .colderGlass(cornerRadius: 16)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 20)
+                        .padding(.top, 16)
+                    }
+                    if let crudMessage {
+                        Text(crudMessage)
+                            .font(.custom("Kun2017-Regular", size: 13))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 4)
+                    }
                     myPlaylistsSection
 
                     // 推荐歌单
@@ -82,6 +110,57 @@ struct PlaylistsView: View {
         .task(id: platform) {
             await reload()
         }
+        .alert("新建歌单", isPresented: $showCreate) {
+            TextField("歌单名称", text: $newName)
+            Button("取消", role: .cancel) {}
+            Button("创建") { Task { await createPlaylist() } }
+        } message: {
+            Text("在\(platform.displayName)新建一个歌单")
+        }
+        .alert("删除歌单", isPresented: Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } })) {
+            Button("取消", role: .cancel) { deleteTarget = nil }
+            Button("删除", role: .destructive) {
+                if let target = deleteTarget { Task { await deletePlaylist(target) } }
+                deleteTarget = nil
+            }
+        } message: {
+            Text("确定删除《\(deleteTarget?.name ?? "")》？删了不能恢复")
+        }
+    }
+
+    private func createPlaylist() async {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !crudBusy else { return }
+        guard state.auth.isLoggedIn(platform) else {
+            crudMessage = "先登录\(platform.displayName)再新建歌单，去“我”页登录"
+            return
+        }
+        crudBusy = true
+        defer { crudBusy = false }
+        do {
+            try await PlatformRegistry.shared.createPlaylist(name: name, platform: platform)
+            crudMessage = "已新建歌单《\(name)》"
+            await reload(force: true)
+        } catch {
+            crudMessage = error.localizedDescription
+            AppLog.warn("歌单", "新建失败 \(platform.displayName) \(error.localizedDescription)")
+        }
+    }
+
+    private func deletePlaylist(_ playlist: Playlist) async {
+        guard !crudBusy else { return }
+        crudBusy = true
+        defer { crudBusy = false }
+        do {
+            try await PlatformRegistry.shared.deletePlaylist(playlist)
+            crudMessage = "已删除歌单《\(playlist.name)》"
+            await reload(force: true)
+        } catch {
+            crudMessage = error.localizedDescription
+            AppLog.warn("歌单", "删除失败 \(playlist.platform.displayName) \(error.localizedDescription)")
+        }
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -104,7 +183,7 @@ struct PlaylistsView: View {
         } else if myPlaylists.isEmpty {
             hintRow(icon: "music.note.list", text: "暂无歌单")
         } else {
-            playlistRows(myPlaylists)
+            playlistRows(myPlaylists, deletable: true)
         }
     }
 
@@ -139,7 +218,7 @@ struct PlaylistsView: View {
         }
     }
 
-    private func playlistRows(_ playlists: [Playlist]) -> some View {
+    private func playlistRows(_ playlists: [Playlist], deletable: Bool = false) -> some View {
         VStack(spacing: 0) {
             ForEach(playlists) { playlist in
                 NavigationLink {
@@ -150,6 +229,13 @@ struct PlaylistsView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
+                .contextMenu {
+                    if deletable {
+                        Button(role: .destructive) { deleteTarget = playlist } label: {
+                            Label("删除歌单", systemImage: "trash")
+                        }
+                    }
+                }
                 Divider().padding(.leading, 88)
             }
         }

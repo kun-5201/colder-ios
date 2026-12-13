@@ -374,6 +374,23 @@ final class NeteaseAPIService: PlatformService {
         return try await search("周杰伦")
     }
 
+    func createPlaylist(name: String) async throws {
+        let data = try await eapiRequest("/playlist/create",
+            ["name": name, "privacy": 0, "type": "NORMAL"])
+        guard cdInt(data, "code") == 200 else {
+            throw colderError("网易新建歌单失败 code=\(cdInt(data, "code"))")
+        }
+        AppLog.info("歌单", "网易新建歌单《\(name)》成功")
+    }
+
+    func deletePlaylist(_ playlist: Playlist) async throws {
+        let data = try await eapiRequest("/playlist/remove", ["ids": "[\(playlist.sid)]"])
+        guard cdInt(data, "code") == 200 else {
+            throw colderError("网易删除歌单失败 code=\(cdInt(data, "code"))")
+        }
+        AppLog.info("歌单", "网易删除歌单《\(playlist.name)》成功")
+    }
+
     func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
 
     func search(_ query: String, page: Int) async throws -> [Track] {

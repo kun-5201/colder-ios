@@ -556,6 +556,56 @@ final class KugouAPIService: PlatformService {
         (try? await anonymousSearch(keyword: query, pagesize: 5)) ?? []
     }
 
+    func createPlaylist(name: String) async throws {
+        guard isLoggedIn else { throw colderError("酷狗未登录，先登录") }
+        if device.dfid == "-" { _ = await registerDevice() }
+        let body: JVal = .o([("userid", .i(Int(login.userid) ?? 0)),
+                             ("token", .s(login.token)), ("total_ver", .i(0)),
+                             ("name", .s(name)), ("type", .i(0)), ("source", .i(1)),
+                             ("is_pri", .i(0)), ("from_shupinmv", .i(0)),
+                             ("list_create_userid", .s(login.userid)),
+                             ("list_create_listid", .s("0")), ("list_create_gid", .s(""))])
+        let res = try await gateway(path: "/cloudlist.service/v5/add_list", method: "POST",
+                                    params: ["last_time": String(Int(Date().timeIntervalSince1970)),
+                                             "last_area": "gztx"],
+                                    body: body, xRouter: "cloudlist.service.kugou.com")
+        let status = cdInt(res.json, "status")
+        AppLog.info("歌单", "酷狗新建歌单《\(name)》status=\(status) err=\(cdInt(res.json, "error_code"))")
+        guard status == 1 else {
+            throw colderError("酷狗新建歌单失败 status=\(status) err=\(cdInt(res.json, "error_code"))")
+        }
+    }
+
+    func deletePlaylist(_ playlist: Playlist) async throws {
+        guard isLoggedIn else { throw colderError("酷狗未登录，先登录") }
+        if device.dfid == "-" { _ = await registerDevice() }
+        var listId = playlist.kugouListId
+        if listId.isEmpty || listId == "0" {
+            let parts = playlist.sid.split(separator: "_")
+            if parts.count >= 4 { listId = String(parts[3]) }
+        }
+        guard let lid = Int(listId), lid > 0 else {
+            throw colderError("酷狗歌单缺 listid，刷新我的歌单后再删")
+        }
+        let body: JVal = .o([("userid", .i(Int(login.userid) ?? 0)),
+                             ("token", .s(login.token)),
+                             ("listid", .i(lid)), ("total_ver", .i(0)), ("type", .i(0))])
+        var lastErr = ""
+        for path in ["/cloudlist.service/v2/delete_list", "/v2/delete_list"] {
+            do {
+                let res = try await gateway(path: path, method: "POST",
+                                            params: ["last_time": String(Int(Date().timeIntervalSince1970)),
+                                                     "last_area": "gztx"],
+                                            body: body, xRouter: "cloudlist.service.kugou.com")
+                let status = cdInt(res.json, "status")
+                AppLog.info("歌单", "酷狗删除歌单《\(playlist.name)》\(path) status=\(status) err=\(cdInt(res.json, "error_code"))")
+                if status == 1 { return }
+                lastErr = "status=\(status) err=\(cdInt(res.json, "error_code"))"
+            } catch { lastErr = error.localizedDescription }
+        }
+        throw colderError("酷狗删除歌单失败 \(lastErr)")
+    }
+
     func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
 
     func search(_ query: String, page: Int) async throws -> [Track] {

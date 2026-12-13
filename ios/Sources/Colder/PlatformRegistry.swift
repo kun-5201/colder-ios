@@ -130,6 +130,17 @@ final class PlatformRegistry {
         }
     }
 
+    func createPlaylist(name: String, platform: Platform) async throws {
+        try await service(for: platform).createPlaylist(name: name)
+        ListDiskCache.invalidate(prefix: "my-playlists-\(platform.rawValue)")
+    }
+
+    func deletePlaylist(_ playlist: Playlist) async throws {
+        try await service(for: playlist.platform).deletePlaylist(playlist)
+        ListDiskCache.invalidate(prefix: "my-playlists-\(playlist.platform.rawValue)")
+        ListDiskCache.invalidate(prefix: "playlist-\(playlist.platform.rawValue)-\(playlist.sid)")
+    }
+
     /// 歌词来源（用户定选平台跨平台取词）：跟随当前平台，或指定
     /// 平台按歌名+歌手+时长匹配同一首取其官方歌词；匹配不到/
     /// 无词回当前平台并记日志说明。

@@ -260,6 +260,27 @@ final class AppleMusicAPIService: PlatformService {
 
     // MARK: - 搜索（catalog 优先，iTunes 兜底）
 
+    func createPlaylist(name: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject:
+            ["attributes": ["name": name]])
+        let (_, status) = await catalog("/v1/me/library/playlists",
+                                        method: "POST", body: body,
+                                        userTokenRequired: true)
+        AppLog.info("歌单", "Apple Music 新建歌单《\(name)》HTTP=\(status)")
+        guard status == 200 || status == 201 else {
+            throw colderError("Apple Music 新建歌单失败 HTTP=\(status)（先在我的页授权登录）")
+        }
+    }
+
+    func deletePlaylist(_ playlist: Playlist) async throws {
+        let (_, status) = await catalog("/v1/me/library/playlists/\(playlist.sid)",
+                                        method: "DELETE", userTokenRequired: true)
+        AppLog.info("歌单", "Apple Music 删除歌单《\(playlist.name)》HTTP=\(status)")
+        guard status == 200 || status == 204 else {
+            throw colderError("Apple Music 删除歌单失败 HTTP=\(status)（官方接口可能不支持删除）")
+        }
+    }
+
     func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
 
     func search(_ query: String, page: Int) async throws -> [Track] {

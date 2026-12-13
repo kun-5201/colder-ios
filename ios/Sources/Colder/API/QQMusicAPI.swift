@@ -228,6 +228,47 @@ final class QQMusicAPIService: PlatformService {
         return try await search("周杰伦")
     }
 
+    func createPlaylist(name: String) async throws {
+        guard isLoggedIn else { throw colderError("QQ 未登录，先登录") }
+        var last: Error?
+        for web in [true, false] {
+            do {
+                let data = web
+                    ? try await musicuWebAuth(module: "music.musicasset.PlaylistBaseWrite",
+                                              method: "AddPlaylist", param: ["dirName": name])
+                    : try await musicuAuth(module: "music.musicasset.PlaylistBaseWrite",
+                                           method: "AddPlaylist", param: ["dirName": name])
+                let ret = cdInt(data, "retCode")
+                AppLog.info("歌单", "QQ新建歌单《\(name)》\(web ? "网页" : "安卓")comm retCode=\(ret)")
+                if ret == 0 { return }
+                last = colderError("QQ 新建歌单失败 retCode=\(ret)")
+            } catch { last = error }
+        }
+        throw last ?? colderError("QQ 新建歌单失败")
+    }
+
+    func deletePlaylist(_ playlist: Playlist) async throws {
+        guard isLoggedIn else { throw colderError("QQ 未登录，先登录") }
+        guard let dirId = Int(playlist.ownerId), dirId > 0 else {
+            throw colderError("QQ 歌单缺 dirId，刷新我的歌单后再删")
+        }
+        var last: Error?
+        for web in [true, false] {
+            do {
+                let data = web
+                    ? try await musicuWebAuth(module: "music.musicasset.PlaylistBaseWrite",
+                                              method: "DelPlaylist", param: ["dirId": dirId])
+                    : try await musicuAuth(module: "music.musicasset.PlaylistBaseWrite",
+                                           method: "DelPlaylist", param: ["dirId": dirId])
+                let ret = cdInt(data, "retCode")
+                AppLog.info("歌单", "QQ删除歌单《\(playlist.name)》\(web ? "网页" : "安卓")comm retCode=\(ret)")
+                if ret == 0 { return }
+                last = colderError("QQ 删除歌单失败 retCode=\(ret)")
+            } catch { last = error }
+        }
+        throw last ?? colderError("QQ 删除歌单失败")
+    }
+
     func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
 
     func search(_ query: String, page: Int) async throws -> [Track] {
