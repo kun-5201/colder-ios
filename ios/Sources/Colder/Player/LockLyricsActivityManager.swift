@@ -90,6 +90,14 @@ final class LockLyricsActivityManager {
                    state.pillLine ?? "",
                    (state.lyricRGB ?? []).map { String($0) }.joined(separator: ",")].joined(separator: "\n")
         updateMarqueeTimer(needsScroll: pillSource.count > Self.pillWindowChars && isPlaying)
+        if let activity = activity as? Activity<LockLyricsAttributes>,
+           activity.activityState != .active {
+            // 系统把活动结束了（超时/划掉/预算）：旧引用更新是空转，
+            // 灵动岛就死了。清掉重起（酷狗保活同理靠状态监听重建）。
+            AppLog.warn("锁屏", "歌词卡已被系统结束 state=\(activity.activityState)，重起")
+            self.activity = nil
+            lastPushedKey = nil
+        }
         guard key != lastPushedKey else { return }
         lastPushedKey = key
         if let activity = activity as? Activity<LockLyricsAttributes> {
@@ -186,7 +194,7 @@ final class LockLyricsActivityManager {
         return peak <= 0.01 ? nil : rgb
     }
 
-    /// 72px 起步压 JPEG，超 1800 字节逐级降尺寸/质量（状态总限 4KB）。
+    /// 72px 起步压 JPEG，超 1200 字节逐级降尺寸/质量（状态总限 4KB）。
     static func makeThumb(_ image: UIImage) -> String? {
         for side in [72.0, 60.0, 48.0, 40.0, 32.0, 24.0] {
             let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
@@ -194,7 +202,7 @@ final class LockLyricsActivityManager {
                 image.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
             }
             for quality in [0.55, 0.4, 0.3, 0.2, 0.12] {
-                if let data = scaled.jpegData(compressionQuality: quality), data.count <= 1800 {
+                if let data = scaled.jpegData(compressionQuality: quality), data.count <= 1200 {
                     return data.base64EncodedString()
                 }
             }
@@ -227,6 +235,18 @@ final class LockLyricsActivityManager {
                     pushType: nil)
                 self.activity = a
                 AppLog.info("锁屏", "歌词卡已起《\(state.title)》")
+                Task { @MainActor in
+                    for await st in a.activityStateUpdates {
+                        if st != .active {
+                            AppLog.warn("锁屏", "歌词卡状态变 \(st)，下次推送重起")
+                            if (self.activity as? Activity<LockLyricsAttributes>)?.id == a.id {
+                                self.activity = nil
+                                self.lastPushedKey = nil
+                            }
+                            break
+                        }
+                    }
+                }
             } catch {
                 AppLog.warn("锁屏", "歌词卡启动失败：\(error.localizedDescription)")
                 if error.localizedDescription.localizedCaseInsensitiveContains("not foreground") {
