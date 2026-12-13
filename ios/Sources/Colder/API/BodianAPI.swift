@@ -324,7 +324,7 @@ final class BodianAPIService: PlatformService {
         let tagRe = try? NSRegularExpression(pattern: #"<(-?\d+),(-?\d+)>"#)
         for raw in text.components(separatedBy: "\n") {
             let line = raw.replacingOccurrences(
-                of: "\[kuwo:[^\]]*\]", with: "", options: .regularExpression)
+                of: #"\[kuwo:[^\]]*\]"#, with: "", options: .regularExpression)
             guard let close = line.firstIndex(of: "]"),
                   line.hasPrefix("[") else { continue }
             let stamp = String(line[line.index(after: line.startIndex)..<close])
