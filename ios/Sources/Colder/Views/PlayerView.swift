@@ -160,7 +160,6 @@ private struct PlayerContentView: View {
             if let picked = await WallpaperService.shared.fetchPlayerStaticWallpaper(
                 landscape: landscape, excluding: usedHaoStatic) {
                 usedHaoStatic.insert(picked.url)
-                if usedHaoStatic.count > 24 { usedHaoStatic = [picked.url] }
                 haoStatic = picked
             }
         }

@@ -293,44 +293,122 @@ actor WallpaperService {
     /// 文件；日志记原图分辨率与预览档，不冒充。用户本机填
     /// cookies 时请求带其账号（只存 Keychain、不记日志）。
     private var haoStaticCache: [Bool: (Date, [WallpaperVideo])] = [:]
+    private var haoStaticCatalogTotal: [Bool: Int] = [:]
+    /// 哲风静态全目录池：先拉第 1 页拿 total/pages，再从全部
+    /// 页数里随机抽页（三种排序轮换）拼大池打乱，避免只看
+    /// 前 3 页 36 条、切歌总在几张里转。池子落盘，下次启动
+    /// 先用落盘池、后台刷新，不卡播放器。
     func fetchHaoStaticImages(landscape: Bool) async -> [WallpaperVideo] {
         if let cached = haoStaticCache[landscape],
-           Date().timeIntervalSince(cached.0) < 1800, !cached.1.isEmpty {
+           Date().timeIntervalSince(cached.0) < 1800, cached.1.count >= 200 {
             return cached.1
+        }
+        if haoStaticCache[landscape] == nil,
+           let disk = Self.loadHaoStaticPool(landscape: landscape), disk.count >= 200 {
+            haoStaticCache[landscape] = (Date().addingTimeInterval(-1700), disk)
+            AppLog.info("壁纸", "哲风静态壁纸落盘池载入 \(landscape ? "横版" : "竖版") \(disk.count) 条，后台刷新全目录")
+            Task { _ = await self.refreshHaoStaticPool(landscape: landscape) }
+            return disk
+        }
+        return await refreshHaoStaticPool(landscape: landscape)
+    }
+
+    private func refreshHaoStaticPool(landscape: Bool) async -> [WallpaperVideo] {
+        let platforms = Platform.allCases.filter { $0 != .lx }
+        func plain(page: Int, sort: Int) -> [String: Any] {
+            ["page": page, "rows": 12, "sortType": sort,
+             "wpType": landscape ? "1" : "2", "lbId": "", "isFavorites": false]
+        }
+        guard let first = await Self.haoListPage(plain(page: 1, sort: 3)) else {
+            return haoStaticCache[landscape]?.1 ?? []
+        }
+        let total = first.total
+        let pages = max(first.pages, 1)
+        haoStaticCatalogTotal[landscape] = total
+        // 从全部页随机抽 60 页（目录小则全拉），三种排序轮换扩大覆盖。
+        var pageSet: Set<Int> = [1]
+        if pages <= 60 {
+            pageSet.formUnion(1...pages)
+        } else {
+            while pageSet.count < 60 { pageSet.insert(Int.random(in: 1...pages)) }
+        }
+        let pageList = Array(pageSet).shuffled()
+        var rows: [[String: Any]] = first.rows
+        // 6 并发分批拉，批间稍停，避免打爆站方。
+        var idx = 0
+        let rest = pageList.filter { $0 != 1 }
+        while idx < rest.count {
+            let batch = Array(rest[idx..<min(idx + 6, rest.count)])
+            idx += batch.count
+            let results = await withTaskGroup(of: [[String: Any]].self) { group in
+                for (i, page) in batch.enumerated() {
+                    group.addTask {
+                        await Self.haoListPage(plain(page: page, sort: [3, 1, 2][i % 3]))?.rows ?? []
+                    }
+                }
+                var out: [[String: Any]] = []
+                for await r in group { out += r }
+                return out
+            }
+            rows += results
+            if idx < rest.count { try? await Task.sleep(nanoseconds: 400_000_000) }
         }
         var out: [WallpaperVideo] = []
         var seen = Set<URL>()
-        let platforms = Platform.allCases.filter { $0 != .lx }
-        for page in 1...3 {
-            if page > 1 { try? await Task.sleep(nanoseconds: 1_300_000_000) }
-            let plain: [String: Any] = ["page": page, "rows": 12, "sortType": 3,
-                "wpType": landscape ? "1" : "2", "lbId": "", "isFavorites": false]
-            guard let rows = await Self.haoListRows(plain) else { break }
-            for row in rows {
-                guard let thumb = row["thumbPath"] as? String,
-                      let url = URL(string: "https://img.haowallpaper.com" + thumb),
-                      seen.insert(url).inserted else { continue }
-                let w = Int(row["rw"] as? String ?? "") ?? 0
-                let h = Int(row["rh"] as? String ?? "") ?? 0
-                let rl = (row["rlevel"] as? NSNumber)?.intValue ?? 0
-                out.append(WallpaperVideo(
-                    url: url, posterURL: url, title: "hao-static",
-                    platform: platforms[out.count % platforms.count],
-                    width: w, height: h, rlevel: rl))
-            }
-            if rows.isEmpty { break }
+        for row in rows {
+            guard let thumb = row["thumbPath"] as? String,
+                  let url = URL(string: "https://img.haowallpaper.com" + thumb),
+                  seen.insert(url).inserted else { continue }
+            let w = Int(row["rw"] as? String ?? "") ?? 0
+            let h = Int(row["rh"] as? String ?? "") ?? 0
+            let rl = (row["rlevel"] as? NSNumber)?.intValue ?? 0
+            out.append(WallpaperVideo(
+                url: url, posterURL: url, title: "hao-static",
+                platform: platforms[out.count % platforms.count],
+                width: w, height: h, rlevel: rl))
         }
-        // 4K 优先：原图长边>=3840 或 rlevel>=4 排前，组内按设备适配。
-        let fourK = out.filter { max($0.width, $0.height) >= 3840 || $0.rlevel >= 4 }
-        let rest = out.filter { !(max($0.width, $0.height) >= 3840 || $0.rlevel >= 4) }
-        let ranked = Self.sortedForDevice(fourK, landscape: landscape)
-            + Self.sortedForDevice(rest, landscape: landscape)
-        AppLog.info("壁纸", "哲风静态壁纸 \(landscape ? "横版" : "竖版") \(ranked.count) 条 其中原图4K档=\(fourK.count) 已填cookies=\(HaoCookieStore.hasCookie)（预览图约890px，非真4K文件）")
-        if !ranked.isEmpty { haoStaticCache[landscape] = (Date(), ranked) }
-        return ranked
+        // 全池打乱；挑选时再按 4K/设备适配分档，不恒定前几张。
+        let pool = out.shuffled()
+        let fourK = pool.filter { max($0.width, $0.height) >= 3840 || $0.rlevel >= 4 }.count
+        AppLog.info("壁纸", "哲风静态壁纸全目录 \(landscape ? "横版" : "竖版") 目录总数=\(total) 总页数=\(pages) 抽页=\(pageList.count) 池子=\(pool.count) 条 其中原图4K档=\(fourK) 已填cookies=\(HaoCookieStore.hasCookie)（预览图约890px，非真4K文件）")
+        if pool.count >= 50 {
+            haoStaticCache[landscape] = (Date(), pool)
+            Self.saveHaoStaticPool(pool, landscape: landscape)
+            return pool
+        }
+        return haoStaticCache[landscape]?.1 ?? pool
     }
 
-    /// 播放器背景挑一张哲风静态图（排除已用，切歌换新不重复）。
+    private struct HaoStaticEntry: Codable {
+        var url: String; var width: Int; var height: Int; var rlevel: Int
+    }
+    private static func haoStaticPoolFile(landscape: Bool) -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory,
+                                                  in: .userDomainMask).first else { return nil }
+        let dir = base.appendingPathComponent("colder", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("hao-static-\(landscape ? "landscape" : "portrait").json")
+    }
+    private static func saveHaoStaticPool(_ pool: [WallpaperVideo], landscape: Bool) {
+        guard let file = haoStaticPoolFile(landscape: landscape) else { return }
+        let entries = pool.map { HaoStaticEntry(url: $0.url.absoluteString, width: $0.width, height: $0.height, rlevel: $0.rlevel) }
+        if let data = try? JSONEncoder().encode(entries) { try? data.write(to: file, options: .atomic) }
+    }
+    private static func loadHaoStaticPool(landscape: Bool) -> [WallpaperVideo]? {
+        guard let file = haoStaticPoolFile(landscape: landscape),
+              let data = try? Data(contentsOf: file),
+              let entries = try? JSONDecoder().decode([HaoStaticEntry].self, from: data) else { return nil }
+        let platforms = Platform.allCases.filter { $0 != .lx }
+        return entries.enumerated().compactMap { i, e in
+            guard let url = URL(string: e.url) else { return nil }
+            return WallpaperVideo(url: url, posterURL: url, title: "hao-static",
+                                  platform: platforms[i % platforms.count],
+                                  width: e.width, height: e.height, rlevel: e.rlevel)
+        }.shuffled()
+    }
+
+    /// 播放器背景挑一张哲风静态图：每切一首换一张，排除已用
+    /// 不重复上一张；全池随机，4K/设备适配好的优先档内随机。
     func fetchPlayerStaticWallpaper(landscape: Bool,
                                     excluding: Set<URL> = []) async -> WallpaperVideo? {
         let pool = await fetchHaoStaticImages(landscape: landscape)
@@ -340,14 +418,22 @@ actor WallpaperService {
             AppLog.warn("壁纸", "播放器哲风静态壁纸拿不到，退歌手写真/封面全屏垫底")
             return nil
         }
-        // 候选已 4K 优先+设备适配排序，前列随机防恒定同一张。
-        let picked = Array(candidates.prefix(8)).randomElement() ?? candidates[0]
+        let fourK = candidates.filter { max($0.width, $0.height) >= 3840 || $0.rlevel >= 4 }
+        let tier = fourK.count >= 20 ? fourK : candidates
+        // 档内按设备适配取前半再随机，兼顾比例与不重复。
+        let ranked = Self.sortedForDevice(tier, landscape: landscape)
+        let head = Array(ranked.prefix(max(ranked.count / 2, 1)))
+        let picked = head.randomElement() ?? ranked[0]
         let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
-        AppLog.info("壁纸", "播放器哲风静态壁纸 设备像素=\(dw)x\(dh) 横屏=\(landscape) 原图=\(picked.width)x\(picked.height) rlevel=\(picked.rlevel) 来源=\(picked.url.host ?? "-") 预览档约890px")
+        AppLog.info("壁纸", "播放器哲风静态壁纸 池子总数=\(pool.count) 目录总数=\(haoStaticCatalogTotal[landscape] ?? 0) 已排除=\(excluding.count) 设备像素=\(dw)x\(dh) 横屏=\(landscape) 选中原图=\(picked.width)x\(picked.height) rlevel=\(picked.rlevel) 来源=\(picked.url.host ?? "-") 预览档约890px")
         return picked
     }
 
     private static func haoListRows(_ plain: [String: Any]) async -> [[String: Any]]? {
+        await haoListPage(plain)?.rows
+    }
+
+    private static func haoListPage(_ plain: [String: Any]) async -> (rows: [[String: Any]], total: Int, pages: Int)? {
         guard let jsonData = try? JSONSerialization.data(withJSONObject: plain),
               let json = String(data: jsonData, encoding: .utf8),
               let cipher = haoCrypt(Data(json.utf8), encrypt: true) else { return nil }
@@ -383,12 +469,17 @@ actor WallpaperService {
             return nil
         }
         if let dict = obj as? [String: Any] {
+            let total = (dict["total"] as? NSNumber)?.intValue ?? 0
+            let pages = (dict["pages"] as? NSNumber)?.intValue ?? 0
             for key in ["list", "rows", "records", "data"] {
-                if let rows = dict[key] as? [[String: Any]] { return rows }
+                if let rows = dict[key] as? [[String: Any]] {
+                    return (rows, total, pages)
+                }
             }
-            return []
+            return ([], total, pages)
         }
-        return obj as? [[String: Any]] ?? []
+        let rows = obj as? [[String: Any]] ?? []
+        return (rows, rows.count, 1)
     }
 
     private static func haoCrypt(_ data: Data, encrypt: Bool) -> Data? {
