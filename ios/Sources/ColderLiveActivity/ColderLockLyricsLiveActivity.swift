@@ -19,26 +19,15 @@ struct ColderLockLyricsLiveActivity: Widget {
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 8) {
-                        IslandCover(size: 40, coverURL: context.state.coverURL, coverThumb: context.state.coverThumb)
+                // 用户定：没有展开版，只有缩小版左歌词右封面。
+                // 展开区不放三行歌词（长按系统仍会展开，里面只留一行同款）。
+                DynamicIslandExpandedRegion(.center) {
+                    HStack(spacing: 10) {
+                        MarqueeLine(text: pillText(context.state),
+                                    font: .footnote, pointSize: 13, windowChars: 7)
+                        IslandCoverSync(size: 28, coverURL: context.state.coverURL, coverThumb: context.state.coverThumb)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(context.state.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            Text(context.state.artist)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.6))
-                                .lineLimit(1)
-                        }
                     }
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    threeLines(context: context, currentSize: 17, sideSize: 14)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 4)
                 }
             } compactLeading: {
                 // 左边：当前歌词跑马灯（整行右→左滚动循环）。
