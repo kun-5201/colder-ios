@@ -126,8 +126,9 @@ final class MembershipStore: ObservableObject {
             let snapshot: MembershipSnapshot
             if platform == .apple {
                 let valid = await AppleMusicAuth.shared.verifySubscription(force: true)
-                snapshot = valid ? .member("订阅有效") : .unknown()
-                if !valid { snapshot.label = "订阅未确认" }
+                snapshot = valid ? .member("订阅有效")
+                    : MembershipSnapshot(label: "订阅未确认", isMember: nil,
+                                         expiry: nil, checkedAt: Date())
             } else if platform == .qishui {
                 // 汽水画像走现有 getUser（guard 头签名都在那边），只读 is_vip。
                 let user = try await QishuiAuth().getUser()
