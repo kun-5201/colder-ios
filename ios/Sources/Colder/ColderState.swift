@@ -52,6 +52,7 @@ final class ColderState: ObservableObject {
         ColderCredentialBridge.restoreAccounts(into: auth)
         player.bind(registry: platforms)
         player.lxStreamResolver = { track in try await LXFallback.resolve(track: track) }
+        Task { await LXSourceRegistry.shared.ensureBuiltin(); await LXSourceRegistry.shared.refreshImportedSources() }
         // 网盘兜底腿（官方 → 云盘 → 落雪，编排在 PlaybackStore）：网易/酷狗
         // 云盘匹配取链，未命中抛错接着走落雪。
         player.cloudStreamResolver = { track in try await CloudDiskResolver.resolve(track: track) }

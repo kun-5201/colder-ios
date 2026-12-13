@@ -24,7 +24,7 @@ struct LXSourceManageView: View {
             } header: {
                 Text("添加自定义源")
             } footer: {
-                Text("宿主协议 lx.version 2.0.0（lx-music 最新协议，桌面 2.12.7 / 移动 1.9.4 同款；2.0.0 是协议版号不是旧版）。支持 lx-music 自定义源脚本链接（GitHub 链接自动转 raw）。最多 20 个，单脚本 1MB。源脚本只存本机。")
+                Text("宿主版本 lx.version \(LXScriptRuntime.hostVersion)（lx-music 最新协议，桌面 2.12.7 / 移动 1.9.4 同款；2.0.0 是协议版号不是旧版）。URL 导入的源启动自动检查更新，源管理页显示真实脚本名与版本号。支持 lx-music 自定义源脚本链接（GitHub 链接自动转 raw）。最多 20 个，单脚本 1MB。源脚本只存本机。")
             }
 
             Section {
@@ -36,7 +36,7 @@ struct LXSourceManageView: View {
                 ForEach(sources) { meta in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(meta.name)
+                            Text(meta.isBuiltin ? "\(meta.name)（内置）" : meta.name)
                             Text("\(meta.version) · \(meta.author)".isEmpty ? meta.version : "\(meta.version) · \(meta.author)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -46,16 +46,20 @@ struct LXSourceManageView: View {
                                     .foregroundStyle(.secondary)
                         }
                         Spacer()
+                        if meta.isBuiltin {
+                            Text("不可删除").font(.caption).foregroundStyle(.secondary)
+                        }
                         Toggle("", isOn: Binding(
                             get: { meta.enabled },
                             set: { LXSourceRegistry.shared.setEnabled(id: meta.id, enabled: $0); reload() }
                         ))
                         .labelsHidden()
+                        .disabled(meta.isBuiltin)
                     }
                 }
                 }
                 .onDelete { indexSet in
-                    for i in indexSet { LXSourceRegistry.shared.delete(id: sources[i].id) }
+                    for i in indexSet where !sources[i].isBuiltin { LXSourceRegistry.shared.delete(id: sources[i].id) }
                     reload()
                 }
             } header: {
@@ -64,7 +68,7 @@ struct LXSourceManageView: View {
         }
         .navigationTitle("落雪自定义源")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { reload() }
+        .onAppear { reload(); Task { await LXSourceRegistry.shared.ensureBuiltin(); await LXSourceRegistry.shared.refreshImportedSources(); reload() } }
     }
 
     private func reload() {

@@ -144,6 +144,8 @@ struct LXSourceMeta: Codable, Identifiable {
     var enabled: Bool
     var importedAt: TimeInterval
     var sha256: String
+    /// 个人版内置源（构建注入）：不可删除、不可停用。
+    var isBuiltin: Bool { origin == "builtin" }
 }
 
 enum LXSourceStore {
@@ -255,12 +257,90 @@ final class LXSourceRegistry {
 
     /// 导入顺序（manifest 顺序），「我」页按这个顺序画，兜底按这个顺序试。
     func list() -> [LXSourceMeta] {
-        ioQueue.sync { LXSourceStore.loadManifest() }
+        let all = ioQueue.sync { LXSourceStore.loadManifest() }
+        return all.filter { $0.isBuiltin } + all.filter { !$0.isBuiltin }
+    }
+
+    /// 个人版：构建时注入的内置源地址（Info.plist，公开版为空）。
+    /// 地址原文绝不写日志。
+    static var builtinSourceURL: String? {
+        guard let v = Bundle.main.object(forInfoDictionaryKey: "LXBuiltinSourceURL") as? String,
+              !v.isEmpty, !v.contains("$(") else { return nil }
+        return v
+    }
+
+    private var ensuringBuiltin = false
+    private let ensureLock = NSLock()
+
+    /// 确保内置源已导入且启用（启动、取链前、源管理页都会调）。
+    func ensureBuiltin() async {
+        guard let url = Self.builtinSourceURL else { return }
+        ensureLock.lock()
+        if ensuringBuiltin { ensureLock.unlock(); return }
+        ensuringBuiltin = true
+        ensureLock.unlock()
+        defer { ensureLock.lock(); ensuringBuiltin = false; ensureLock.unlock() }
+        if let existing = list().first(where: { $0.isBuiltin }) {
+            if !existing.enabled { setEnabled(id: existing.id, enabled: true) }
+            await refreshSource(existing: existing, urlString: url)
+            return
+        }
+        do {
+            _ = try await importFromURL(url, origin: "builtin")
+            AppLog.info("LX源", "内置源已导入并启用（不可删除）")
+        } catch {
+            AppLog.error("LX源", "内置源导入失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// URL 导入的源启动检查更新（按导入链接现拉，变了才替换）。
+    func refreshImportedSources() async {
+        for meta in list() where meta.origin == "url" {
+            if let u = meta.sourceUrl { await refreshSource(existing: meta, urlString: u) }
+        }
+    }
+
+    /// 内置源启动检查更新：按注入链接现拉脚本，内容变了才替换
+    ///（保 id/启用状态）；拉不到保留旧脚本。地址原文不写日志。
+    func refreshSource(existing: LXSourceMeta, urlString: String) async {
+        guard let url = URL(string: urlString) else { return }
+        do {
+            let (data, resp) = try await ColderHTTP.fetch(url: url, headers: LXSourceStore.scriptDownloadHeaders, timeout: 30)
+            guard resp.statusCode == 200, let script = LXSourceStore.decodeScriptData(data) else {
+                AppLog.warn("LX源", "源更新检查失败 HTTP \(resp.statusCode)，保留 v\(existing.version)")
+                return
+            }
+            let sha = LXSourceStore.sha256Hex(script)
+            guard sha != existing.sha256 else {
+                AppLog.info("LX源", "源《\(existing.name)》已是最新 v\(existing.version)")
+                return
+            }
+            let validated = try validate(script: script)
+            try ioQueue.sync {
+                try Data(script.utf8).write(to: LXSourceStore.scriptURL(id: existing.id), options: .atomic)
+                var manifest = LXSourceStore.loadManifest()
+                for i in manifest.indices where manifest[i].id == existing.id {
+                    manifest[i].name = validated.name
+                    manifest[i].description = validated.description
+                    manifest[i].version = validated.version
+                    manifest[i].author = validated.author
+                    manifest[i].homepage = validated.homepage
+                    manifest[i].platforms = validated.platforms
+                    manifest[i].sha256 = sha
+                    manifest[i].enabled = existing.isBuiltin ? true : existing.enabled
+                }
+                LXSourceStore.saveManifest(manifest)
+            }
+            replaceInstance(id: existing.id, instance: validated.instance)
+            AppLog.info("LX源", "源《\(validated.name)》已更新 v\(existing.version) -> v\(validated.version)")
+        } catch {
+            AppLog.warn("LX源", "源更新失败，保留 v\(existing.version)：\(error.localizedDescription)")
+        }
     }
 
     /// 从 URL 导入：GitHub 链接先转 raw 再拉取，校验后落盘。
     /// 注意：用户粘贴的 URL 原文绝不写进任何日志/报告——诊断里只用主机名。
-    func importFromURL(_ urlString: String) async throws -> LXSourceMeta {
+    func importFromURL(_ urlString: String, origin: String = "url") async throws -> LXSourceMeta {
         let raw = LXSourceStore.githubRawURL(urlString)
         guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
@@ -270,7 +350,7 @@ final class LXSourceRegistry {
         guard resp.statusCode == 200, let script = LXSourceStore.decodeScriptData(data) else {
             throw colderError("脚本下载失败（HTTP \(resp.statusCode)）")
         }
-        return try importScript(script: script, nameHint: nil, origin: "url", sourceUrl: raw)
+        return try importScript(script: script, nameHint: nil, origin: origin, sourceUrl: raw)
     }
 
     /// 从本地 .js 文本导入（「我」页文件选择器读到的内容）。
@@ -279,6 +359,10 @@ final class LXSourceRegistry {
     }
 
     func delete(id: String) {
+        guard !list().contains(where: { $0.id == id && $0.isBuiltin }) else {
+            AppLog.warn("LX源", "内置源不可删除")
+            return
+        }
         ioQueue.sync {
             try? FileManager.default.removeItem(at: LXSourceStore.scriptURL(id: id))
             var manifest = LXSourceStore.loadManifest()
@@ -291,7 +375,9 @@ final class LXSourceRegistry {
     func setEnabled(id: String, enabled: Bool) {
         ioQueue.sync {
             var manifest = LXSourceStore.loadManifest()
-            for i in manifest.indices where manifest[i].id == id { manifest[i].enabled = enabled }
+            for i in manifest.indices where manifest[i].id == id {
+                manifest[i].enabled = manifest[i].isBuiltin ? true : enabled
+            }
             LXSourceStore.saveManifest(manifest)
         }
     }
@@ -2057,6 +2143,7 @@ enum LXFallback {
             AppLog.warn("LX取链", "平台 \(track.platform.displayName) 没有 LX 映射")
             throw colderError("该平台没有 LX 兜底映射")
         }
+        await LXSourceRegistry.shared.ensureBuiltin()
         let metas = LXSourceRegistry.shared.list().filter { $0.enabled && $0.platforms.contains(lxSource) }
         AppLog.info("LX取链", "LX 兜底开始《\(track.title)》source=\(lxSource) 可用源=\(metas.map(\.name).joined(separator: "、"))")
         guard !metas.isEmpty else {
