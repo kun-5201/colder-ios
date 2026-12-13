@@ -386,11 +386,30 @@ extension WallpaperService {
         async let mlwTask: [WallpaperVideo] = mlwPool()
         let moe = await moeTask
         let mlw = await mlwTask
+        // 分类优先级（用户定）：动漫优先、人物其次、风景最后。
+        // 按 URL/标题关键词分档，档内打乱，档间固定顺序。
+        func categoryRank(_ v: WallpaperVideo) -> Int {
+            let text = (v.url.absoluteString + " " + v.title).lowercased()
+            let anime = ["anime", "动漫", "one-piece", "naruto", "demon-slayer",
+                         "genshin", "wuthering", "zenless", "frieren", "jujutsu",
+                         "attack-on-titan", "spy-x", "chainsaw", "bleach"]
+            let people = ["girl", "woman", "人物", "美女", "portrait", "model",
+                          "cosplay", "singer", "actor"]
+            let landscape = ["landscape", "风景", "nature", "mountain", "forest",
+                             "ocean", "sea", "sky", "sunset", "waterfall", "lake"]
+            if anime.contains(where: { text.contains($0) }) { return 0 }
+            if people.contains(where: { text.contains($0) }) { return 1 }
+            if landscape.contains(where: { text.contains($0) }) { return 2 }
+            return 1
+        }
+        func byCategory(_ pool: [WallpaperVideo]) -> [WallpaperVideo] {
+            pool.shuffled().sorted { categoryRank($0) < categoryRank($1) }
+        }
         var segments: [(String, [WallpaperVideo])] = []
-        if !looksets.isEmpty { segments.append(("looksets", looksets.shuffled())) }
-        if !moe.isEmpty { segments.append(("moewalls", moe.shuffled())) }
-        if !mlw.isEmpty { segments.append(("mylivewallpapers", mlw.shuffled())) }
-        AppLog.info("壁纸", "\(scene)多源混排 固定顺序=\(segments.map { "\($0.0)(\($0.1.count)条)" }.joined(separator: " > "))，哲风最后兜底未调")
+        if !looksets.isEmpty { segments.append(("looksets", byCategory(looksets))) }
+        if !moe.isEmpty { segments.append(("moewalls", byCategory(moe))) }
+        if !mlw.isEmpty { segments.append(("mylivewallpapers", byCategory(mlw))) }
+        AppLog.info("壁纸", "\(scene)多源混排 动漫>人物>风景 固定顺序=\(segments.map { "\($0.0)(\($0.1.count)条)" }.joined(separator: " > "))，哲风最后兜底未调")
         guard !segments.isEmpty else { return [] }
         var queues = segments.map { $0.1 }
         var merged: [WallpaperVideo] = []
