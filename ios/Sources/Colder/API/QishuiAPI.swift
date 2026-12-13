@@ -684,7 +684,7 @@ final class QishuiAPIService: PlatformService {
         }
         // 无封面歌单拿第一首封面补头像，不留占位。
         for i in playlists.indices where playlists[i].coverURL == nil {
-            let tracks = await playlistTracks(playlists[i])
+            let tracks = (try? await playlistTracks(playlists[i])) ?? []
             if let cover = tracks.first?.coverURL {
                 playlists[i].coverURL = cover
                 AppLog.info("歌单", "汽水歌单《\(playlists[i].name)》无封面，已用首曲封面补")
