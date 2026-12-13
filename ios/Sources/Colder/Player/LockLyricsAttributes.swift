@@ -26,6 +26,8 @@ struct LockLyricsAttributes: ActivityAttributes {
         /// Live Activity 里 TimelineView 动画会被系统冻结（真机歌词截断不动），
         /// 只能靠状态推送滚动。展开/锁屏仍用 currentLine 整行。
         var pillLine: String? = nil
+        /// 灵动岛歌词色（专辑封面主色提亮，酷狗式；无封面白色）。
+        var lyricRGB: [Double]? = nil
     }
 
     /// 固定标识（attributes 起活动后不可变，只作占位）。

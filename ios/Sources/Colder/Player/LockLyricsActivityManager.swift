@@ -2,6 +2,7 @@ import ActivityKit
 import Combine
 import Foundation
 import UIKit
+import CoreImage
 
 /// 锁屏三行歌词卡的驱动（Live Activity）。
 ///
@@ -30,6 +31,7 @@ final class LockLyricsActivityManager {
     private var coverThumb: String?
     private var coverThumbKey: String?
     private var coverFetchKey: String?
+    private var lyricRGB: [Double]?
 
     init() {
         // 清上次残留活动（App 被杀后卡可能还挂在锁屏）。
@@ -79,11 +81,13 @@ final class LockLyricsActivityManager {
             isPlaying: isPlaying,
             coverURL: track.coverURL?.absoluteString,
             coverThumb: coverThumbKey == track.coverURL?.absoluteString ? coverThumb : nil,
-            pillLine: Self.pillWindow(pillSource, offset: marqueeOffset))
+            pillLine: Self.pillWindow(pillSource, offset: marqueeOffset),
+            lyricRGB: coverThumbKey == track.coverURL?.absoluteString ? lyricRGB : nil)
         let key = [state.title, state.artist, state.prevLine, state.currentLine,
                    state.nextLine, state.isPlaying ? "1" : "0",
                    state.coverURL ?? "", state.coverThumb ?? "",
-                   state.pillLine ?? ""].joined(separator: "\n")
+                   state.pillLine ?? "",
+                   (state.lyricRGB ?? []).map { String($0) }.joined(separator: ",")].joined(separator: "\n")
         updateMarqueeTimer(needsScroll: pillSource.count > Self.pillWindowChars && isPlaying)
         guard key != lastPushedKey else { return }
         lastPushedKey = key
@@ -125,7 +129,7 @@ final class LockLyricsActivityManager {
     /// 主 App 下封面压成小 JPEG 随状态带给扩展（扩展自己下不可靠）。
     private func ensureCoverThumb(track: Track) {
         guard let url = track.coverURL, !url.absoluteString.isEmpty else {
-            coverThumb = nil; coverThumbKey = nil; return
+            coverThumb = nil; coverThumbKey = nil; lyricRGB = nil; return
         }
         let key = url.absoluteString
         guard coverThumbKey != key, coverFetchKey != key else { return }
@@ -140,12 +144,33 @@ final class LockLyricsActivityManager {
             }
             self.coverThumb = thumb
             self.coverThumbKey = key
+            self.lyricRGB = Self.albumLyricRGB(image)
             AppLog.info("锁屏", "灵动岛封面缩略图就绪 \(thumb.count) 字符")
             if let t = self.lastTrack, t.coverURL?.absoluteString == key {
                 self.push(track: t, lyrics: self.lastLyrics,
                           index: self.lastIndex, isPlaying: self.lastPlaying)
             }
         }
+    }
+
+    /// 封面平均色提亮作灵动岛歌词色（酷狗式按专辑色）。
+    static func albumLyricRGB(_ image: UIImage) -> [Double]? {
+        guard let ci = CIImage(image: image),
+              let filter = CIFilter(name: "CIAreaAverage",
+                  parameters: [kCIInputImageKey: ci,
+                               kCIInputExtentKey: CIVector(cgRect: ci.extent)]),
+              let out = filter.outputImage else { return nil }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        CIContext().render(out, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: nil)
+        var rgb = pixel.prefix(3).map { Double($0) / 255 }
+        let peak = rgb.max() ?? 0
+        if peak > 0.01 && peak < 0.75 {
+            let k = 0.85 / peak
+            rgb = rgb.map { min(1, $0 * k) }
+        }
+        return peak <= 0.01 ? nil : rgb
     }
 
     /// 72px 起步压 JPEG，超 1800 字节逐级降尺寸/质量（状态总限 4KB）。

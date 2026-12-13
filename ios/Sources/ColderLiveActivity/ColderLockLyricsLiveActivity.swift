@@ -5,8 +5,7 @@ import WidgetKit
 
 /// 锁屏三行歌词卡 + 灵动岛（照用户 2026-12-13 视频，酷狗式）：
 /// - 紧凑态（缩小版）：左边当前歌词跑马灯滚动，右边圆形专辑封面。
-/// - 展开：左上圆形封面 + 歌名-歌手，下面三行歌词
-///   （上一行灰 / 当前行加粗白 / 下一行灰）。
+/// - 展开：三行歌词（上一行灰 / 当前行加粗专辑色 / 下一行灰）。
 /// - 最小态：歌词跑马灯。
 /// - 锁屏卡：三行歌词居中，深色半透底。
 /// 封面由扩展按 ContentState 里的 coverURL 自己下载缓存
@@ -19,31 +18,35 @@ struct ColderLockLyricsLiveActivity: Widget {
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
-                // 用户定：没有展开版，只有缩小版左歌词右封面。
-                // 展开区不放三行歌词（长按系统仍会展开，里面只留一行同款）。
+                // 展开版：三行歌词，当前行加粗并按专辑封面主色显示。
                 DynamicIslandExpandedRegion(.center) {
-                    HStack(spacing: 10) {
-                        MarqueeLine(text: pillText(context.state),
-                                    font: .footnote, pointSize: 13, windowChars: 7)
-                        IslandCoverSync(size: 28, coverURL: context.state.coverURL, coverThumb: context.state.coverThumb)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
+                    threeLines(context: context, currentSize: 17, sideSize: 13,
+                               currentColor: lyricColor(context.state))
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 8)
                 }
             } compactLeading: {
                 // 左边：当前歌词跑马灯（整行右→左滚动循环）。
                 MarqueeLine(text: pillText(context.state),
-                            font: .footnote, pointSize: 13, windowChars: 6.5)
+                            font: .footnote, pointSize: 13, windowChars: 6.5,
+                            color: lyricColor(context.state))
             } compactTrailing: {
                 // 右边：圆形专辑封面（同步读缓存，没缓存先音符，
                 // 后台下载好下一帧歌词推送时换上）。
                 IslandCoverSync(size: 28, coverURL: context.state.coverURL, coverThumb: context.state.coverThumb)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(Circle())
             } minimal: {
                 MarqueeLine(text: pillText(context.state),
-                            font: .caption2, pointSize: 11, windowChars: 3.5)
+                            font: .caption2, pointSize: 11, windowChars: 3.5,
+                            color: lyricColor(context.state))
             }
             .keylineTint(.white.opacity(0.4))
         }
+    }
+
+    private func lyricColor(_ state: LockLyricsAttributes.ContentState) -> Color {
+        guard let rgb = state.lyricRGB, rgb.count == 3 else { return .white }
+        return Color(red: rgb[0], green: rgb[1], blue: rgb[2])
     }
 
     private func pillText(_ state: LockLyricsAttributes.ContentState) -> String {
@@ -70,7 +73,8 @@ struct ColderLockLyricsLiveActivity: Widget {
     }
 
     private func threeLines(context: ActivityViewContext<LockLyricsAttributes>,
-                            currentSize: CGFloat, sideSize: CGFloat) -> some View {
+                            currentSize: CGFloat, sideSize: CGFloat,
+                            currentColor: Color = .white) -> some View {
         VStack(spacing: 7) {
             Text(context.state.prevLine.isEmpty ? " " : context.state.prevLine)
                 .font(.system(size: sideSize))
@@ -79,7 +83,7 @@ struct ColderLockLyricsLiveActivity: Widget {
                 .multilineTextAlignment(.center)
             Text(context.state.currentLine)
                 .font(.system(size: currentSize, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(currentColor)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
             Text(context.state.nextLine.isEmpty ? " " : context.state.nextLine)
@@ -100,13 +104,14 @@ struct MarqueeLine: View {
     var font: Font = .footnote
     var pointSize: CGFloat = 13
     var windowChars: CGFloat = 6.5
+    var color: Color = .white
 
     var body: some View {
         // 滚动帧由主 App 每秒推状态（pillLine 移一字）；这里只静态显示，
         // TimelineView 在 Live Activity 里会被系统冻结，真机歌词截断不动。
         Text(text)
             .font(font.weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(color)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .frame(width: windowChars * pointSize, alignment: .leading)
