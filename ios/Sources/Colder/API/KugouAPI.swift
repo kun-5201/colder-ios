@@ -1418,8 +1418,11 @@ extension KugouAPIService {
                "Referer": "https://www.kugou.com/", "User-Agent": "Mozilla/5.0"], timeout: 15),
            resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) {
             let out = Self.extractComments(cdArr(obj, "list"))
-            AppLog.info("酷狗", "评论取到 \(out.count) 条（旧接口）")
+            AppLog.info("酷狗", "评论取到 \(out.count) 条（旧接口）page=\(page)")
             if !out.isEmpty { return out }
+            // 翻页到尾回空表是正常结束，不抛错（真机「加载更多
+            // 失败：酷狗评论 HTTP 200」，2026-12-13 日志）。
+            if page > 0 { return [] }
         }
         var mix = track.extraId ?? ""
         if mix.isEmpty {
@@ -1439,6 +1442,7 @@ extension KugouAPIService {
                      "code": "fc4be23b4e972707f36b8a828a93ba8a"],
             xRouter: "mcomment.kugou.com")
         guard let json = res.json else {
+            if page > 0 { return [] }
             throw colderError("酷狗评论 HTTP \(res.httpStatus)")
         }
         let out = Self.extractComments(json)
