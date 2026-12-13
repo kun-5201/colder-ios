@@ -132,15 +132,26 @@ private struct PlayerContentView: View {
         }
     }
 
-    /// 按屏幕比例铺满：aspect-fill 等比放大裁切，锁死屏宽高，
-    /// 横竖屏都不拉伸变形、不留黑边。
+    /// 写真完整显示：歌手写真多为方图，aspect-fill 铺满竖屏会
+    /// 等比放大数倍只剩局部（用户报「写真是放大的」）。改
+    /// aspect-fit 按原比例整张显示、不裁切不放大；空余处用
+    /// 同图模糊放大垫底，不留黑边。竖屏写真靠上，横屏居中。
     private func fillBackground(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
             Color(red: 0.02, green: 0.04, blue: 0.10)
             if let url = backgroundURL {
                 AsyncImage(url: url) { phase in
                     if case .success(let image) = phase {
-                        image.resizable().aspectRatio(contentMode: .fill)
+                        ZStack {
+                            image.resizable().aspectRatio(contentMode: .fill)
+                                .frame(width: width, height: height)
+                                .clipped()
+                                .blur(radius: 42)
+                                .overlay(Color.black.opacity(0.35))
+                            image.resizable().aspectRatio(contentMode: .fit)
+                                .frame(width: width, height: height,
+                                       alignment: width > height ? .center : .top)
+                        }
                     } else { Color.clear }
                 }
                 .frame(width: width, height: height)
