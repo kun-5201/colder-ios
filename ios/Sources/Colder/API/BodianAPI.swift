@@ -553,4 +553,11 @@ extension BodianAPIService {
         ], signed: true)
         AppLog.info("波点", "听歌时长上报 \(seconds)s code=\(cdInt(obj, "code"))")
     }
+
+    func setLiked(track: Track, liked: Bool) async throws {
+        guard session != nil else { throw colderError("波点未登录，喜欢同步不了，先登录") }
+        let obj = try await call(path: liked ? "/api/favorite/add" : "/api/favorite/delete",
+            params: [("rid", track.sid), ("type", "song")], signed: true)
+        AppLog.info("波点", "喜欢同步 liked=\(liked) code=\(cdInt(obj, "code"))")
+    }
 }

@@ -196,8 +196,14 @@ final class LockLyricsActivityManager {
 
     /// 72px 起步压 JPEG，超 1200 字节逐级降尺寸/质量（状态总限 4KB）。
     static func makeThumb(_ image: UIImage) -> String? {
-        for side in [72.0, 60.0, 48.0, 40.0, 32.0, 24.0] {
-            let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
+        for side in [72.0, 60.0, 48.0, 40.0, 32.0, 24.0, 20.0] {
+            // 必须 scale=1：默认按屏幕 3x 渲染，72pt 实际 216px，
+            // JPEG 怎么压都超 1200 字节上限，缩略图永远生成失败
+            // （真机日志 2026-12-13 http=0 字节有值仍失败）。
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(
+                size: CGSize(width: side, height: side), format: format)
             let scaled = renderer.image { _ in
                 image.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
             }

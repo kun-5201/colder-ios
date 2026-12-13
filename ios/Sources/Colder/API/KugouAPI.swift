@@ -1524,4 +1524,41 @@ extension KugouAPIService {
             throw colderError("酷狗听歌时长上报失败（http \(res.httpStatus) err \(Self.upstreamErrorCode(res.json))）")
         }
     }
+
+    func setLiked(track: Track, liked: Bool) async throws {
+        guard isLoggedIn else { throw colderError("酷狗未登录，喜欢同步不了，先登录") }
+        // 先找「我喜欢」歌单 listid，再加/删歌；找不到退收藏上报。
+        var listId = ""
+        if let mine = try? await myPlaylists() {
+            listId = mine.first { $0.name.contains("我喜欢") }?.sid ?? ""
+        }
+        if !listId.isEmpty {
+            let path = liked ? "/cloudlist/v1/add_song" : "/cloudlist/v1/del_song"
+            let res = try await gateway(path: path, method: "POST", params: [:],
+                body: .o([("listid", .s(listId)), ("userid", .s(login.userid)),
+                          ("token", .s(login.token)),
+                          ("data", .a([.o([("hash", .s(track.sid)),
+                                           ("mixsongid", .s(track.extraId ?? "")),
+                                           ("name", .s("\(track.artist) - \(track.title)"))])]))]),
+                xRouter: "cloudlist.service.kugou.com")
+            let status = Self.upstreamStatus(res.json)
+            AppLog.info("酷狗", "喜欢同步 liked=\(liked) http=\(res.httpStatus) status=\(status) err=\(Self.upstreamErrorCode(res.json))")
+            if res.httpStatus == 200, status == 1 { return }
+            throw colderError("酷狗喜欢同步失败（err \(Self.upstreamErrorCode(res.json))）")
+        }
+        // 收藏上报 A=1 f|=32（我喜欢标记）
+        let res = try await gateway(path: "/persnfm/v1/report_history", method: "POST",
+            params: [:],
+            body: .o([("clienttime", .i(Int(Date().timeIntervalSince1970))),
+                      ("userid", .s(login.userid)), ("token", .s(login.token)),
+                      ("client_playlist", .a([.o([
+                          ("A", .i(1)), ("h", .s(track.sid)),
+                          ("m", .s(track.extraId ?? "")), ("f", .i(32))])]))]),
+            xRouter: "gateway.kugou.com")
+        let status = Self.upstreamStatus(res.json)
+        AppLog.info("酷狗", "喜欢收藏上报 http=\(res.httpStatus) status=\(status) err=\(Self.upstreamErrorCode(res.json))")
+        guard res.httpStatus == 200, status == 1 else {
+            throw colderError("酷狗喜欢同步失败（err \(Self.upstreamErrorCode(res.json))）")
+        }
+    }
 }

@@ -891,6 +891,12 @@ final class QQMusicAPIService: PlatformService {
            let tracks = await qqPlaylistTracksDir(dirId: dirId), !tracks.isEmpty {
             return tracks
         }
+        // sid 本身是 dirid（我喜欢 201 等自建歌单）时按 dirid 再取
+        if let dirId = Int(disstid), dirId > 0, dirId < 100000,
+           let tracks = await qqPlaylistTracksDir(dirId: dirId), !tracks.isEmpty {
+            return tracks
+        }
+        AppLog.warn("QQ歌单", "三路取曲都空 sid长度=\(disstid.count) ownerId长度=\(playlist.ownerId.count)")
         return []
     }
 
@@ -1429,5 +1435,24 @@ extension QQMusicAPIService {
         guard resp.statusCode == 200, code == 0 else {
             throw colderError("QQ 听歌时长上报失败（http \(resp.statusCode) code \(code)）")
         }
+    }
+
+    func setLiked(track: Track, liked: Bool) async throws {
+        guard isLoggedIn else { throw colderError("QQ 未登录，喜欢同步不了，先登录") }
+        var songId = Int(track.sid) ?? 0
+        var songType = 0
+        if songId == 0, let detail = await songDetail(mid: track.sid) {
+            songId = cdInt(detail, "id"); songType = cdInt(detail, "type")
+        }
+        guard songId > 0 else { throw colderError("QQ 喜欢同步：没拿到歌曲数字 id") }
+        // 「我喜欢」dirId=201，PlaylistDetailWrite Add/DelSonglist
+        let data = try await musicuAuth(
+            module: "music.musicasset.PlaylistDetailWrite",
+            method: liked ? "AddSonglist" : "DelSonglist",
+            param: ["dirId": 201, "tid": 0,
+                    "v_songPair": [["songId": songId, "songType": songType]]])
+        let ret = cdInt(data, "retCode")
+        AppLog.info("QQ", "喜欢同步 liked=\(liked) retCode=\(ret) 键=\(data.keys.sorted().joined(separator: ","))")
+        guard ret == 0 else { throw colderError("QQ 喜欢同步失败（retCode \(ret)）") }
     }
 }

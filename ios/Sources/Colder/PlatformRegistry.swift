@@ -32,7 +32,14 @@ final class PlatformRegistry {
     }
 
     func playlistTracks(_ playlist: Playlist) async -> [Track] {
-        (try? await service(for: playlist.platform).playlistTracks(playlist)) ?? []
+        do {
+            let tracks = try await service(for: playlist.platform).playlistTracks(playlist)
+            AppLog.info("歌单", "\(playlist.platform.displayName)《\(playlist.name)》取到 \(tracks.count) 首 sid长度=\(playlist.sid.count)")
+            return tracks
+        } catch {
+            AppLog.warn("歌单", "\(playlist.platform.displayName)《\(playlist.name)》取曲失败：\(error.localizedDescription)")
+            return []
+        }
     }
 
     /// 取链：本平台取不到时抛错，播放器再走 LX 自定义源兜底
@@ -47,6 +54,9 @@ final class PlatformRegistry {
     }
     func reportListening(track: Track, seconds: Int) async throws {
         try await service(for: track.platform).reportListening(track: track, seconds: seconds)
+    }
+    func setLiked(track: Track, liked: Bool) async throws {
+        try await service(for: track.platform).setLiked(track: track, liked: liked)
     }
 
     /// 歌手写真：先本平台，拿不到按歌手名去网易歌手库查（写真是歌手

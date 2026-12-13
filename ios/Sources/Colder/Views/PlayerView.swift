@@ -260,6 +260,12 @@ private struct PlayerContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            if let likeError {
+                Text(likeError)
+                    .font(.custom("Kun2017-Regular", size: 13))
+                    .foregroundStyle(.red).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             actionRow
             progressBlock
             controlRow(compact: compact)
@@ -333,12 +339,30 @@ private struct PlayerContentView: View {
         }
     }
 
+    @State private var likeError: String?
+
     private func toggleLike() {
         guard let track else { return }
         var ids = likedIDs.split(separator: ",").map(String.init)
-        if let i = ids.firstIndex(of: track.id) { ids.remove(at: i) }
-        else { ids.append(track.id) }
+        let nowLiked: Bool
+        if let i = ids.firstIndex(of: track.id) { ids.remove(at: i); nowLiked = false }
+        else { ids.append(track.id); nowLiked = true }
         likedIDs = ids.joined(separator: ",")
+        likeError = nil
+        // 同步到平台「我喜欢」歌单；失败回滚并显示原因，不假装加上。
+        Task { @MainActor in
+            do {
+                try await platforms.setLiked(track: track, liked: nowLiked)
+                AppLog.info("喜欢", "\(track.platform.displayName) 同步成功 liked=\(nowLiked)")
+            } catch {
+                var cur = likedIDs.split(separator: ",").map(String.init)
+                if nowLiked { cur.removeAll { $0 == track.id } }
+                else if !cur.contains(track.id) { cur.append(track.id) }
+                likedIDs = cur.joined(separator: ",")
+                likeError = error.localizedDescription
+                AppLog.warn("喜欢", "\(track.platform.displayName) 同步失败：\(error.localizedDescription)")
+            }
+        }
     }
 
     private var progressBlock: some View {

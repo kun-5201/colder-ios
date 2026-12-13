@@ -651,6 +651,16 @@ final class NeteaseAPIService: PlatformService {
             }
             return rows.compactMap { toTrack($0) }
         } catch {
+            AppLog.warn("网易歌单", "详情失败 id=\(id)：\(error.localizedDescription)，退匿名接口")
+            // weapi 失败退匿名 /api/playlist/detail
+            if let url = URL(string: "https://music.163.com/api/playlist/detail?id=\(id)"),
+               let (data, resp) = try? await ColderHTTP.fetch(url: url, headers: [
+                   "Referer": "https://music.163.com/", "User-Agent": "Mozilla/5.0"], timeout: 15),
+               resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) {
+                let rows = cdArr(cdDict(obj, "result"), "tracks")
+                AppLog.info("网易歌单", "匿名接口取到 \(rows.count) 首")
+                return rows.compactMap { toTrack($0) }
+            }
             return []
         }
     }
@@ -768,6 +778,22 @@ extension NeteaseAPIService {
         let code = cdInt(data, "code")
         AppLog.info("网易", "听歌时长上报 \(seconds)s code=\(code)")
         guard code == 200 else { throw colderError("网易听歌时长上报失败（code \(code)）") }
+    }
+
+
+    func setLiked(track: Track, liked: Bool) async throws {
+        guard !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty else {
+            throw colderError("网易未登录，喜欢同步不了，先登录")
+        }
+        // radio/like 同步「我喜欢的音乐」
+        let data = try await weapiRequest(
+            "/radio/like?alg=itembased&trackId=\(track.sid)&like=\(liked)&time=25",
+            ["trackId": Int(track.sid) ?? 0, "like": liked])
+        let code = cdInt(data, "code")
+        AppLog.info("网易", "喜欢同步 liked=\(liked) code=\(code)")
+        guard code == 200 else {
+            throw colderError("网易喜欢同步失败（code \(code)）\(cdStr(data, "message"))")
+        }
     }
 
 // MARK: - 歌手写真（eapi cloudsearch type=100 歌手 picUrl 大图）

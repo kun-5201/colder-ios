@@ -119,6 +119,8 @@ protocol PlatformService {
     func postComment(for track: Track, content: String) async throws
     /// 听歌时长同步：把实际收听秒数上报平台账号；失败抛错记日志
     func reportListening(track: Track, seconds: Int) async throws
+    /// 喜欢同步到平台「我喜欢」歌单（登录后）；失败抛错，不假装同步
+    func setLiked(track: Track, liked: Bool) async throws
     /// 歌手写真（播放页背景）；没有返回 nil，界面拿哲风壁纸补。
     func artistPhoto(for track: Track) async -> URL?
 }
@@ -153,6 +155,10 @@ extension PlatformService {
     func reportListening(track: Track, seconds: Int) async throws {
         throw NSError(domain: "colder", code: 404,
                       userInfo: [NSLocalizedDescriptionKey: "\(track.platform.displayName)听歌时长上报接口未接通"])
+    }
+    func setLiked(track: Track, liked: Bool) async throws {
+        throw NSError(domain: "colder", code: 404,
+                      userInfo: [NSLocalizedDescriptionKey: "\(track.platform.displayName)喜欢同步接口未接通"])
     }
 
 }
