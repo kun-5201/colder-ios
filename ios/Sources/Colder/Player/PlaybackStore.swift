@@ -230,6 +230,14 @@ final class PlaybackStore: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
         switch type {
         case .began:
+            // Apple Music 系统引擎自己处理中断；我们 pause() 会
+            // 把刚起播的整首杀掉（2026-12-14 日志：整首已起播
+            // 后 0.03s 音频中断开始→暂停，Music 无法播放）。
+            if usingAppleMusicPlayer {
+                AppLog.info("播放", "音频中断开始（Apple Music 系统引擎，不暂停）")
+                wasPlayingBeforeInterruption = false
+                return
+            }
             wasPlayingBeforeInterruption = isPlaying || pendingGeneration != nil
             if isPlaying || pendingGeneration != nil {
                 AppLog.info("播放", "音频中断开始，暂停（中断前在播/取链中）")

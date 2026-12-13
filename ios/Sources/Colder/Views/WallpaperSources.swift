@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 // MARK: - 多源壁纸竞速（用户 2026-12-14 定）
 // 首页动态：MoeWalls + MyLiveWallpapers + Looksets 并行调取，
@@ -355,16 +356,39 @@ extension WallpaperService {
                 return nil
             }
         }
+        // 降采样到长边 2622px（设备长边，保清晰） 再给界面解码，4K 原图整图解码
+        // 是卡顿源；原文件保留，显示用缩略文件。
+        var displayDest = dest
+        let thumbDest = dir.appendingPathComponent("thumb-" + name)
+        if !FileManager.default.fileExists(atPath: thumbDest.path),
+           let src = CGImageSourceCreateWithURL(dest as CFURL, nil),
+           let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+               kCGImageSourceCreateThumbnailFromImageAlways: true,
+               kCGImageSourceThumbnailMaxPixelSize: 2622,
+               kCGImageSourceCreateThumbnailWithTransform: true,
+           ] as CFDictionary),
+           let destRef = CGImageDestinationCreateWithURL(thumbDest as CFURL,
+               "public.jpeg" as CFString, 1, nil) {
+            CGImageDestinationAddImage(destRef, thumb,
+                [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+            if CGImageDestinationFinalize(destRef) { displayDest = thumbDest }
+        } else if FileManager.default.fileExists(atPath: thumbDest.path) {
+            displayDest = thumbDest
+        }
         var out = item
-        out.url = dest
-        out.posterURL = dest
+        out.url = displayDest
+        out.posterURL = displayDest
         if let src = CGImageSourceCreateWithURL(dest as CFURL, nil),
            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
            let pw = (props[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
            let ph = (props[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue {
-            AppLog.info("壁纸", "播放器静态图已下载 来源=\(poster.host ?? "-") 实际像素=\(pw)x\(ph)")
+            AppLog.info("壁纸", "播放器静态图已下载 来源=\(poster.host ?? "-") 实际像素=\(pw)x\(ph) 显示像素=\(min(max(pw, ph), 2622))长边")
             out.width = pw
             out.height = ph
+            if max(pw, ph) < 2000 {
+                AppLog.warn("壁纸", "海报帧像素不足2K（\(pw)x\(ph)），改抽动态视频原帧")
+                return await extractVideoFrame(item)
+            }
         }
         return out
     }
@@ -479,7 +503,9 @@ final class WallpaperProxyLoader: NSObject, AVAssetResourceLoaderDelegate {
             return
         }
         let offset = dataRequest.requestedOffset
-        let length = Int64(dataRequest.requestedLength)
+        // 分段上限 1MB，避免一次拉几十 MB 堵主线程/带宽卡顿；
+        // AVFoundation 会继续请求后续段。
+        let length = min(Int64(dataRequest.requestedLength), 1_048_576)
         var req = URLRequest(url: original, timeoutInterval: 30)
         req.setValue("https://moewalls.com/", forHTTPHeaderField: "Referer")
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
@@ -518,5 +544,37 @@ final class WallpaperProxyLoader: NSObject, AVAssetResourceLoaderDelegate {
             AppLog.warn("壁纸", "MoeWalls 代理取流失败 \(error.localizedDescription)")
             loadingRequest.finishLoading(with: error)
         }
+    }
+}
+
+extension WallpaperService {
+    /// 从动态壁纸视频抽一帧原图作播放器静态背景（真 2K/4K，
+    /// 海报图低清时用，避免背景模糊）。
+    nonisolated static func extractVideoFrame(_ item: WallpaperVideo) async -> WallpaperVideo? {
+        let asset = AVURLAsset(url: item.url)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 3840, height: 3840)
+        let time = CMTime(seconds: 1, preferredTimescale: 600)
+        guard let cg = try? await gen.image(at: time).image else {
+            AppLog.warn("壁纸", "动态视频抽帧失败 来源=\(item.url.host ?? "-")")
+            return nil
+        }
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("player-static", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dest = dir.appendingPathComponent("frame-\(abs(item.url.absoluteString.hashValue)).jpg")
+        guard let destRef = CGImageDestinationCreateWithURL(dest as CFURL,
+                "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destRef, cg,
+            [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        guard CGImageDestinationFinalize(destRef) else { return nil }
+        var out = item
+        out.url = dest
+        out.posterURL = dest
+        out.width = cg.width
+        out.height = cg.height
+        AppLog.info("壁纸", "播放器静态图抽视频原帧 来源=\(item.url.host ?? "-") 实际像素=\(cg.width)x\(cg.height)")
+        return out
     }
 }

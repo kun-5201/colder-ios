@@ -1265,6 +1265,7 @@ struct WallpaperBannerView: View {
             // 全量直链后台分批解析：每 20 秒把新解析出的条目
             // 打乱追加进轮换池（不打乱已有顺序，当前画面不跳）。
             for _ in 0..<90 {
+                if state.wallpapers.count >= 500 { break }
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 let grown = await WallpaperService.shared.fetchVideos()
                 let known = Set(state.wallpapers.map { $0.url })
