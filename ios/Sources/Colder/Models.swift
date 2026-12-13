@@ -79,6 +79,32 @@ enum LyricsSettings {
         get { UserDefaults.standard.string(forKey: "colder.lyrics.source") ?? "follow" }
         set { UserDefaults.standard.set(newValue, forKey: "colder.lyrics.source") }
     }
+    /// 歌词系统：amll（Apple Music Like Lyrics 式逐字渲染）/ default。
+    static var style: String {
+        get { UserDefaults.standard.string(forKey: "colder.lyrics.style") ?? "amll" }
+        set { UserDefaults.standard.set(newValue, forKey: "colder.lyrics.style") }
+    }
+    static var wordEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "colder.lyrics.word") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "colder.lyrics.word") }
+    }
+    static var translationEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "colder.lyrics.translation") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "colder.lyrics.translation") }
+    }
+    /// 歌词来源优先级（Platform.rawValue 数组，可排序持久化）。
+    static var priority: [String] {
+        get {
+            let saved = UserDefaults.standard.stringArray(forKey: "colder.lyrics.priority") ?? []
+            let all = Platform.allCases.filter { $0 != .lx }.map { $0.rawValue }
+            return saved.filter { all.contains($0) } + all.filter { !saved.contains($0) }
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "colder.lyrics.priority") }
+    }
+    static var currentFirst: Bool {
+        get { UserDefaults.standard.object(forKey: "colder.lyrics.currentFirst") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "colder.lyrics.currentFirst") }
+    }
 }
 
 // MARK: - 播放地址（带质量说明）

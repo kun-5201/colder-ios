@@ -323,7 +323,7 @@ private struct PlayerContentView: View {
     /// 当前行逐字高亮：已唱字专辑色、未唱字白 45%；无逐字数据
     /// 整行专辑色。翻译行有才显示在当前行下。
     private func highlightedLine(_ line: LyricLine, size: CGFloat) -> Text {
-        guard !line.words.isEmpty else {
+        guard LyricsSettings.wordEnabled, !line.words.isEmpty else {
             return Text(line.text)
                 .font(.custom("Kun2017-Regular", size: size))
                 .foregroundColor(albumColor)
@@ -352,8 +352,24 @@ private struct PlayerContentView: View {
                             .multilineTextAlignment(.center)
                             .lineLimit(1).minimumScaleFactor(0.55)
                             .frame(maxWidth: .infinity)
+                            .scaleEffect(LyricsSettings.style == "amll" ? 1.06 : 1.0)
+                            .animation(.spring(response: 0.45, dampingFraction: 0.85),
+                                       value: current)
                             .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
-                        if !engine.lyrics[current].translation.isEmpty {
+                        if LyricsSettings.style == "amll",
+                           current + 1 < engine.lyrics.count,
+                           engine.lyrics[current + 1].time - engine.currentTime > 4 {
+                            // AMLL 间奏点：下一行还远时三点呼吸。
+                            HStack(spacing: 6) {
+                                ForEach(0..<3, id: \.self) { _ in
+                                    Circle().fill(Color.white.opacity(0.7))
+                                        .frame(width: 7, height: 7)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        if LyricsSettings.translationEnabled,
+                           !engine.lyrics[current].translation.isEmpty {
                             Text(engine.lyrics[current].translation)
                                 .font(.custom("Kun2017-Regular", size: compact ? 13 : 16))
                                 .foregroundStyle(Color.white.opacity(0.75))
@@ -362,7 +378,9 @@ private struct PlayerContentView: View {
                         Text(current + 1 < engine.lyrics.count
                              ? engine.lyrics[current + 1].text : " ")
                             .font(.custom("Kun2017-Regular", size: compact ? 15 : 20))
-                            .foregroundStyle(Color.white.opacity(0.65))
+                            .foregroundStyle(Color.white.opacity(
+                                LyricsSettings.style == "amll" ? 0.45 : 0.65))
+                            .blur(radius: LyricsSettings.style == "amll" ? 1.6 : 0)
                             .multilineTextAlignment(.center)
                             .lineLimit(1).minimumScaleFactor(0.55)
                             .frame(maxWidth: .infinity)
@@ -475,7 +493,7 @@ private struct PlayerContentView: View {
                 VStack(spacing: 5) {
                     Image(systemName: "waveform")
                         .font(.system(size: 20, weight: .light))
-                    Text("音质").font(.custom("Kun2017-Regular", size: 13))
+                    Text(engine.streamQuality ?? "音质").font(.custom("Kun2017-Regular", size: 13)).lineLimit(1).minimumScaleFactor(0.7)
                 }
                 .foregroundStyle(.white.opacity(0.9))
                 .frame(maxWidth: .infinity, minHeight: 40)
@@ -867,7 +885,7 @@ private struct PlayerContentView: View {
                 VStack(spacing: 3) {
                     Image(systemName: "waveform")
                         .font(.system(size: 22, weight: .light))
-                    Text("音质").font(.custom("Kun2017-Regular", size: 12))
+                    Text(engine.streamQuality ?? "音质").font(.custom("Kun2017-Regular", size: 12)).lineLimit(1).minimumScaleFactor(0.7)
                 }
                 .foregroundStyle(albumColor)
                 .frame(maxWidth: .infinity, minHeight: 48)

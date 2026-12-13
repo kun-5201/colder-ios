@@ -150,39 +150,55 @@ final class PlatformRegistry {
     /// 平台按歌名+歌手+时长匹配同一首取其官方歌词；匹配不到/
     /// 无词回当前平台并记日志说明。
     func lyrics(for track: Track) async throws -> [LyricLine] {
-        let raw = LyricsSettings.sourceRaw
-        guard raw != "follow",
-              let source = Platform.allCases.first(where: { $0.rawValue == raw }),
-              source != track.platform else {
-            let lines = try await service(for: track.platform).lyrics(for: track)
-            AppLog.info("歌词", "来源=跟随当前平台 \(track.platform.displayName) \(lines.count) 行 逐字=\(lines.contains { !$0.words.isEmpty })")
-            return lines
+        // 歌词来源优先级（设置可排序）：当前平台优先开关开时
+        // 当前平台排第一，其余按优先级依次跨平台匹配调取，
+        // 优先逐字歌词；指定来源时该平台排第一。
+        var order: [Platform] = LyricsSettings.priority.compactMap { raw in
+            Platform.allCases.first(where: { $0.rawValue == raw })
         }
-        let results = await search("\(track.title) \(track.artist)", platform: source)
+        let raw = LyricsSettings.sourceRaw
+        if raw != "follow", let specified = Platform.allCases.first(where: { $0.rawValue == raw }) {
+            order.removeAll { $0 == specified }
+            order.insert(specified, at: 0)
+        } else if LyricsSettings.currentFirst {
+            order.removeAll { $0 == track.platform }
+            order.insert(track.platform, at: 0)
+        }
         func norm(_ t: String) -> String {
             t.lowercased().filter { $0.isLetter || $0.isNumber }
         }
-        let match = results.first { r in
-            norm(r.title) == norm(track.title)
-                && (norm(r.artist).contains(norm(track.artist))
-                    || norm(track.artist).contains(norm(r.artist))
-                    || track.artist.isEmpty)
-                && (track.duration <= 0 || r.duration <= 0
-                    || abs(r.duration - track.duration) <= 8)
-        } ?? results.first { norm($0.title) == norm(track.title) }
-        if let match {
-            let lines = (try? await service(for: source).lyrics(for: match)) ?? []
-            if !lines.isEmpty {
-                AppLog.info("歌词", "来源=\(source.displayName) 跨平台匹配《\(match.title)》-\(match.artist) \(lines.count) 行 逐字=\(lines.contains { !$0.words.isEmpty })")
+        var best: [LyricLine] = []
+        for source in order {
+            let lines: [LyricLine]
+            if source == track.platform {
+                lines = (try? await service(for: source).lyrics(for: track)) ?? []
+            } else {
+                let results = await search("\(track.title) \(track.artist)", platform: source)
+                let match = results.first { r in
+                    norm(r.title) == norm(track.title)
+                        && (norm(r.artist).contains(norm(track.artist))
+                            || norm(track.artist).contains(norm(r.artist))
+                            || track.artist.isEmpty)
+                        && (track.duration <= 0 || r.duration <= 0
+                            || abs(r.duration - track.duration) <= 8)
+                } ?? results.first { norm($0.title) == norm(track.title) }
+                guard let match else { continue }
+                lines = (try? await service(for: source).lyrics(for: match)) ?? []
+            }
+            guard !lines.isEmpty else { continue }
+            let hasWords = lines.contains { !$0.words.isEmpty }
+            AppLog.info("歌词", "来源尝试=\(source.displayName) \(lines.count) 行 逐字=\(hasWords)")
+            if hasWords || !LyricsSettings.wordEnabled {
+                AppLog.info("歌词", "来源=\(source.displayName) 采用 \(lines.count) 行 逐字=\(hasWords)")
                 return lines
             }
-            AppLog.warn("歌词", "来源=\(source.displayName) 匹配到歌但无歌词，回当前平台")
-        } else {
-            AppLog.warn("歌词", "来源=\(source.displayName) 未匹配到《\(track.title)》，回当前平台")
+            if best.isEmpty { best = lines }
         }
-        let lines = try await service(for: track.platform).lyrics(for: track)
-        AppLog.info("歌词", "回落当前平台 \(track.platform.displayName) \(lines.count) 行")
-        return lines
+        if !best.isEmpty {
+            AppLog.info("歌词", "全源无逐字，用行级歌词 \(best.count) 行")
+            return best
+        }
+        return try await service(for: track.platform).lyrics(for: track)
     }
 
     /// 取链：本平台取不到时抛错，播放器再走 LX 自定义源兜底

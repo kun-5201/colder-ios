@@ -22,6 +22,11 @@ struct MeView: View {
     @State private var cacheEnabled = ColderDiskCache.isEnabled
     @State private var cacheLimitMB = ColderDiskCache.limitMB()
     @State private var cacheBytes: Int64 = 0
+    @State private var lyricStyle = LyricsSettings.style
+    @State private var lyricWord = LyricsSettings.wordEnabled
+    @State private var lyricTranslation = LyricsSettings.translationEnabled
+    @State private var lyricCurrentFirst = LyricsSettings.currentFirst
+    @State private var lyricPriority = LyricsSettings.priority
 
     /// 账号登录六平台（落雪不用登录，不算进平台数；Apple Music 走系统授权）。
     private var loginPlatforms: [Platform] {
@@ -145,6 +150,34 @@ struct MeView: View {
                     }
                 } header: {
                     Text("定时关闭")
+                }
+
+                Section {
+                    Picker("歌词系统", selection: $lyricStyle) {
+                        Text("AMLL 逐字").tag("amll")
+                        Text("默认").tag("default")
+                    }
+                    .onChange(of: lyricStyle) { LyricsSettings.style = $0 }
+                    Toggle("逐字歌词", isOn: $lyricWord)
+                        .onChange(of: lyricWord) { LyricsSettings.wordEnabled = $0 }
+                    Toggle("翻译行", isOn: $lyricTranslation)
+                        .onChange(of: lyricTranslation) { LyricsSettings.translationEnabled = $0 }
+                    Toggle("当前平台优先", isOn: $lyricCurrentFirst)
+                        .onChange(of: lyricCurrentFirst) { LyricsSettings.currentFirst = $0 }
+                    ForEach(lyricPriority, id: \.self) { raw in
+                        Text(Platform.allCases.first(where: { $0.rawValue == raw })?.displayName ?? raw)
+                    }
+                    .onMove { from, to in
+                        lyricPriority.move(fromOffsets: from, toOffset: to)
+                        LyricsSettings.priority = lyricPriority
+                        AppLog.info("歌词", "来源优先级=\(lyricPriority.joined(separator: ">"))")
+                    }
+                } header: {
+                    HStack {
+                        Text("歌词设置（来源优先级长按拖动排序）")
+                        Spacer()
+                        EditButton()
+                    }
                 }
 
                 Section {
