@@ -468,3 +468,53 @@ final class BodianAPIService: PlatformService {
         return []
     }
 }
+
+// MARK: - 评论（酷我 comment.kuwo.cn，波点 sid 即酷我 rid）
+extension BodianAPIService {
+    func comments(for track: Track) async throws -> [SongComment] {
+        var comps = URLComponents(string: "https://comment.kuwo.cn/com.s")!
+        comps.queryItems = [
+            ("f", "web"), ("type", "get_rec_comment"), ("digest", "15"),
+            ("sid", track.sid), ("start", "0"), ("msgflag", "1"),
+            ("count", "30"), ("newver", "3"),
+            ("uid", session?.uid ?? "0"), ("prod", "kwplayer_ar_10.0.0.0"),
+            ("corp", "kuwo"),
+        ].map { URLQueryItem(name: $0.0, value: $0.1) }
+        guard let url = comps.url else { throw colderError("波点评论请求构造失败") }
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: [
+            "Referer": "https://www.kuwo.cn/", "User-Agent": "Mozilla/5.0",
+        ], timeout: 15)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) else {
+            throw colderError("波点评论 HTTP \(resp.statusCode)")
+        }
+        func map(_ arr: [[String: Any]], hot: Bool) -> [SongComment] {
+            arr.compactMap { c in
+                let content = cdFirstStr(c, "msg", "content", "comment")
+                guard !content.isEmpty else { return nil }
+                return SongComment(
+                    id: cdFirstStr(c, "id", "comment_id").isEmpty
+                        ? cdFirstStr(c, "u_name", "nick") + content
+                        : cdFirstStr(c, "id", "comment_id"),
+                    nickname: cdFirstStr(c, "u_name", "nick", "nickname", "user_name"),
+                    avatarURL: URL(string: cdFirstStr(c, "u_pic", "avatar", "pic")),
+                    content: content,
+                    likedCount: cdFirstInt(c, "like_count", "praise_count", "count"),
+                    time: TimeInterval(cdFirstInt(c, "time", "addtime")),
+                    hot: hot)
+            }
+        }
+        var seen = Set<String>(); var out: [SongComment] = []
+        for c in map(cdArr(obj, "hot_comments"), hot: true)
+            + map(cdArr(obj, "comments"), hot: false) {
+            if seen.insert(c.id + c.content).inserted { out.append(c) }
+        }
+        AppLog.info("波点", "评论取到 \(out.count) 条 code=\(cdStrOrNum(obj, "code"))")
+        if out.isEmpty {
+            let msg = cdStr(obj, "msg")
+            throw colderError(msg.isEmpty
+                ? "波点评论接口没回数据（code \(cdStrOrNum(obj, "code"))）"
+                : "波点评论：\(msg)（code \(cdStrOrNum(obj, "code"))）")
+        }
+        return out
+    }
+}

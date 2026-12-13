@@ -34,6 +34,8 @@ struct Track: Identifiable, Hashable, Codable {
     var duration: TimeInterval
     /// 取链时源声明的最高质量，如 "flac" / "320k" / "128k"
     var quality: String?
+    /// 平台附加 id（酷狗 mixsongid，评论接口要用）；其余平台 nil。
+    var extraId: String? = nil
 
     init(sid: String, platform: Platform, title: String, artist: String, album: String = "", coverURL: URL? = nil, duration: TimeInterval = 0, quality: String? = nil) {
         self.sid = sid
@@ -109,12 +111,29 @@ protocol PlatformService {
     func myPlaylists() async throws -> [Playlist]
     /// 歌单里的歌曲
     func playlistTracks(_ playlist: Playlist) async throws -> [Track]
+    /// 歌曲评论（没有官方接口的平台抛错如实说明，不编假评论）
+    func comments(for track: Track) async throws -> [SongComment]
+}
+
+/// 一条歌曲评论（各平台归一化；字段没有就空/0，不编）。
+struct SongComment: Identifiable, Hashable {
+    var id: String
+    var nickname: String
+    var avatarURL: URL?
+    var content: String
+    var likedCount: Int
+    /// 秒级时间戳，0=未知
+    var time: TimeInterval
+    var hot: Bool = false
 }
 
 extension PlatformService {
     func recommendedPlaylists() async throws -> [Playlist] { [] }
     func myPlaylists() async throws -> [Playlist] { [] }
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] { [] }
+    func comments(for track: Track) async throws -> [SongComment] {
+        throw colderError("\(platform.displayName)暂无评论接口")
+    }
 }
 
 // MARK: - 壁纸视频（动态壁纸）

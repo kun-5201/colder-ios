@@ -1319,3 +1319,47 @@ extension QQMusicAPIService {
         return tracks
     }
 }
+
+// MARK: - 评论（官方 fcg_global_comment_h5，匿名实测通；topid 须数字 songid）
+extension QQMusicAPIService {
+    func comments(for track: Track) async throws -> [SongComment] {
+        var songId = Int(track.sid) != nil ? track.sid : ""
+        if songId.isEmpty, let detail = await songDetail(mid: track.sid) {
+            songId = cdStrOrNum(detail, "id")
+        }
+        guard !songId.isEmpty else { throw colderError("QQ 评论：没拿到歌曲数字 id") }
+        var comps = URLComponents(string: "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg")!
+        comps.queryItems = [
+            ("g_tk", String(qqGtk())), ("loginUin", credentialMusicId().isEmpty ? "0" : credentialMusicId()),
+            ("hostUin", "0"), ("format", "json"), ("inCharset", "utf8"),
+            ("outCharset", "GB2312"), ("notice", "0"), ("platform", "yqq.json"),
+            ("needNewCode", "0"), ("cid", "205360772"), ("reqtype", "2"),
+            ("biztype", "1"), ("topid", songId), ("cmd", "8"),
+            ("pagenum", "0"), ("pagesize", "30"),
+        ].map { URLQueryItem(name: $0.0, value: $0.1) }
+        guard let url = comps.url else { throw colderError("QQ 评论请求构造失败") }
+        var headers = ["Referer": "https://y.qq.com/", "User-Agent": "Mozilla/5.0"]
+        if let cookie = ColderCredentials.cookieHeader(for: .qq) { headers["Cookie"] = cookie }
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers, timeout: 15)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) else {
+            throw colderError("QQ 评论 HTTP \(resp.statusCode)")
+        }
+        guard cdInt(obj, "code") == 0 else {
+            throw colderError("QQ 评论被拒（code \(cdInt(obj, "code"))）")
+        }
+        let list = cdArr(cdDict(obj, "comment"), "commentlist")
+        let out: [SongComment] = list.compactMap { c in
+            let content = cdStr(c, "rootcommentcontent").isEmpty
+                ? cdStr(c, "middlecommentcontent") : cdStr(c, "rootcommentcontent")
+            guard !content.isEmpty else { return nil }
+            return SongComment(
+                id: cdStr(c, "commentid"), nickname: cdStr(c, "nick"),
+                avatarURL: URL(string: cdStr(c, "avatarurl")), content: content,
+                likedCount: cdInt(c, "praisenum"),
+                time: TimeInterval(cdInt(c, "time")),
+                hot: cdInt(c, "is_hot") == 1)
+        }
+        AppLog.info("QQ", "评论取到 \(out.count) 条")
+        return out
+    }
+}

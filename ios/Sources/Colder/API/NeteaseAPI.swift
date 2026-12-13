@@ -739,3 +739,40 @@ extension NeteaseAPIService {
         }
     }
 }
+
+// MARK: - 评论（官方接口 music.163.com/api/v1/resource/comments，匿名实测通）
+extension NeteaseAPIService {
+    func comments(for track: Track) async throws -> [SongComment] {
+        guard let url = URL(string: "https://music.163.com/api/v1/resource/comments/R_SO_4_\(track.sid)?limit=30&offset=0") else {
+            throw colderError("网易评论请求构造失败")
+        }
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: [
+            "Referer": "https://music.163.com", "User-Agent": "Mozilla/5.0",
+            "Cookie": cookieHeader,
+        ], timeout: 15)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) else {
+            throw colderError("网易评论 HTTP \(resp.statusCode)")
+        }
+        func map(_ arr: [[String: Any]], hot: Bool) -> [SongComment] {
+            arr.compactMap { c in
+                let content = cdStr(c, "content")
+                guard !content.isEmpty else { return nil }
+                let user = cdDict(c, "user")
+                let ms = (c["time"] as? NSNumber)?.doubleValue ?? 0
+                return SongComment(
+                    id: cdStrOrNum(c, "commentId"),
+                    nickname: cdStr(user, "nickname"),
+                    avatarURL: URL(string: cdStr(user, "avatarUrl")),
+                    content: content,
+                    likedCount: cdInt(c, "likedCount"),
+                    time: ms > 0 ? ms / 1000 : 0, hot: hot)
+            }
+        }
+        var seen = Set<String>(); var out: [SongComment] = []
+        for c in map(cdArr(obj, "hotComments"), hot: true) + map(cdArr(obj, "comments"), hot: false) {
+            if seen.insert(c.id + c.content).inserted { out.append(c) }
+        }
+        AppLog.info("网易", "评论取到 \(out.count) 条")
+        return out
+    }
+}

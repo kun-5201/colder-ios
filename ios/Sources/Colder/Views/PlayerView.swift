@@ -9,11 +9,12 @@ import CoreImage
 /// 下一首/队列。无广告、无会员条，不多加。
 struct PlayerView: View {
     @EnvironmentObject private var state: ColderState
-    var body: some View { PlayerContentView(engine: state.player) }
+    var body: some View { PlayerContentView(engine: state.player, platforms: state.platforms) }
 }
 
 private struct PlayerContentView: View {
     @ObservedObject var engine: PlaybackStore
+    let platforms: PlatformRegistry
     @Environment(\.dismiss) private var dismiss
     @StateObject private var bridge = StageBridge()
     @State private var showQueue = false
@@ -38,9 +39,11 @@ private struct PlayerContentView: View {
     var body: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
+            let inset = geo.safeAreaInsets
             ZStack {
                 if landscape {
-                    landscapeLayout(width: geo.size.width, height: geo.size.height)
+                    landscapeLayout(width: geo.size.width, height: geo.size.height,
+                                    inset: inset)
                 } else {
                     coverBackground
                     VStack(spacing: 0) {
@@ -50,9 +53,10 @@ private struct PlayerContentView: View {
                         Spacer(minLength: 28)
                         bottomBlock(compact: false)
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 14)
-                    .padding(.bottom, 26)
+                    .padding(.leading, 24 + inset.leading)
+                    .padding(.trailing, 24 + inset.trailing)
+                    .padding(.top, 14 + inset.top)
+                    .padding(.bottom, 26 + inset.bottom)
                 }
                 if showQueue {
                     QueuePanelView(engine: engine) { showQueue = false }
@@ -65,7 +69,8 @@ private struct PlayerContentView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
         }
-        .background(Color.black)
+        .ignoresSafeArea()
+        .background(Color.black.ignoresSafeArea())
         .foregroundStyle(.white)
         .navigationBarHidden(true)
         .statusBarHidden(true)
@@ -87,13 +92,8 @@ private struct PlayerContentView: View {
             StagePageView(engine: engine, bridge: bridge, stageEnabled: $stageEnabled)
         }
         .sheet(isPresented: $showComments) {
-            VStack(spacing: 10) {
-                Text("评论").font(.custom("Kun2017-Regular", size: 18))
-                Text("暂无评论接口").font(.custom("Kun2017-Regular", size: 15))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .presentationDetents([.medium])
+            CommentsSheet(track: track, platforms: platforms)
+                .presentationDetents([.large])
         }
     }
 
@@ -408,8 +408,8 @@ private struct PlayerContentView: View {
         }
     }
 
-    private func landscapeLayout(width: CGFloat, height: CGFloat) -> some View {
-        let cover = min(height * 0.78, width * 0.36)
+    private func landscapeLayout(width: CGFloat, height: CGFloat, inset: EdgeInsets) -> some View {
+        let cover = min((height - inset.top - inset.bottom) * 0.78, width * 0.36)
         return ZStack {
             LinearGradient(colors: [Color(red: 0.01, green: 0.10, blue: 0.13),
                                     Color(red: 0.0, green: 0.05, blue: 0.07)],
@@ -477,9 +477,10 @@ private struct PlayerContentView: View {
                 }
                 .frame(maxHeight: .infinity)
             }
-            .padding(.horizontal, 36)
-            .padding(.top, 10)
-            .padding(.bottom, 16)
+            .padding(.leading, 36 + inset.leading)
+            .padding(.trailing, 36 + inset.trailing)
+            .padding(.top, 10 + inset.top)
+            .padding(.bottom, 16 + inset.bottom)
         }
     }
 
@@ -698,5 +699,97 @@ private struct BluetoothGlyph: View {
             ctx.stroke(path, with: .color(.white.opacity(0.65)), lineWidth: 1.4)
         }
         .frame(width: 11, height: 15)
+    }
+}
+
+// MARK: - 评论页（五平台逐个接官方接口；没有的如实显示原因）
+
+private struct CommentsSheet: View {
+    let track: Track?
+    let platforms: PlatformRegistry
+    @State private var comments: [SongComment] = []
+    @State private var loading = true
+    @State private var errorText: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 4) {
+                Text("评论").font(.custom("Kun2017-Regular", size: 18))
+                if let track {
+                    Text("\(track.title) · \(track.platform.displayName)")
+                        .font(.custom("Kun2017-Regular", size: 13))
+                        .foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .padding(.vertical, 14)
+            Divider()
+            if loading {
+                Spacer(); ProgressView(); Spacer()
+            } else if let errorText {
+                Spacer()
+                Text(errorText)
+                    .font(.custom("Kun2017-Regular", size: 15))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+                Spacer()
+            } else if comments.isEmpty {
+                Spacer()
+                Text("暂无评论").font(.custom("Kun2017-Regular", size: 15))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                List(comments) { c in
+                    HStack(alignment: .top, spacing: 10) {
+                        AsyncImage(url: c.avatarURL) { phase in
+                            if case .success(let image) = phase {
+                                image.resizable().scaledToFill()
+                            } else { Color.secondary.opacity(0.2) }
+                        }
+                        .frame(width: 36, height: 36)
+                        .clipShape(Circle())
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(c.nickname.isEmpty ? "匿名" : c.nickname)
+                                    .font(.custom("Kun2017-Regular", size: 14))
+                                    .foregroundStyle(.secondary).lineLimit(1)
+                                if c.hot {
+                                    Text("热评")
+                                        .font(.custom("Kun2017-Regular", size: 11))
+                                        .foregroundStyle(.red)
+                                }
+                                Spacer()
+                                if c.likedCount > 0 {
+                                    Label("\(c.likedCount)", systemImage: "heart")
+                                        .font(.custom("Kun2017-Regular", size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Text(c.content)
+                                .font(.custom("Kun2017-Regular", size: 15))
+                            if c.time > 0 {
+                                Text(Date(timeIntervalSince1970: c.time)
+                                    .formatted(date: .abbreviated, time: .omitted))
+                                    .font(.custom("Kun2017-Regular", size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .listStyle(.plain)
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let track else { loading = false; errorText = "未在播放"; return }
+        do {
+            comments = try await platforms.comments(for: track)
+        } catch {
+            errorText = error.localizedDescription
+        }
+        loading = false
     }
 }

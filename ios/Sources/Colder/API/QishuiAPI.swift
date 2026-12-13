@@ -808,3 +808,10 @@ extension QishuiAPIService {
         return tracks
     }
 }
+
+// MARK: - 评论（汽水 luna 接口里没找到评论端点，如实说明不编）
+extension QishuiAPIService {
+    func comments(for track: Track) async throws -> [SongComment] {
+        throw colderError("汽水音乐暂无评论接口（官方 luna 接口未提供评论端点）")
+    }
+}

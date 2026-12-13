@@ -16,6 +16,9 @@ struct LockLyricsAttributes: ActivityAttributes {
         var currentLine: String
         var nextLine: String
         var isPlaying: Bool
+        /// 专辑封面地址（灵动岛紧凑态右边圆形封面、展开左上封面）。
+        /// 扩展自己下载缓存——重签包没有 App Group 容器可用。
+        var coverURL: String? = nil
     }
 
     /// 固定标识（attributes 起活动后不可变，只作占位）。

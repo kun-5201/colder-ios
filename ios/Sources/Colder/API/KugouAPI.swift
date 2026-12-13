@@ -509,7 +509,7 @@ final class KugouAPIService: PlatformService {
         // 异常时长（负数/天文数字）钳住：下游 Int(duration * 1000) 等
         // 转换遇到 inf/超界会直接 trap 崩进程。
         if duration < 0 || duration > 24 * 3600 * 1000 { duration = 0 }
-        return Track(
+        var track = Track(
             sid: finalHash, platform: .kugou,
             title: title.isEmpty ? "未知歌曲" : title,
             artist: artists.isEmpty ? "未知歌手" : artists.joined(separator: " / "),
@@ -517,6 +517,13 @@ final class KugouAPIService: PlatformService {
             coverURL: cover.isEmpty ? nil : URL(string: cover),
             duration: TimeInterval(duration) / 1000
         )
+        // mixsongid（=album_audio_id）评论接口要用，行里有就存下。
+        let mix = cdFirstInt(raw, "MixSongID", "mixsongid", "mix_song_id",
+                             "album_audio_id", "albumAudioId")
+        let mix2 = mix == 0 ? cdFirstInt(audioInfo, "album_audio_id", "mixsongid") : mix
+        let mix3 = mix2 == 0 ? cdFirstInt(base, "album_audio_id", "mixsongid") : mix2
+        if mix3 > 0 { track.extraId = String(mix3) }
+        return track
     }
 
     // MARK: - 搜索
@@ -1360,5 +1367,66 @@ extension KugouAPIService {
         }
         AppLog.info("云盘", "酷狗云盘取链成功 地址=\(AppLog.safeURLString(urlStr)) 长度=\(urlStr.count)")
         return url
+    }
+}
+
+// MARK: - 评论（网关 /mcomment/v1/cmtlist，须 mixsongid）
+extension KugouAPIService {
+    func comments(for track: Track) async throws -> [SongComment] {
+        var mix = track.extraId ?? ""
+        if mix.isEmpty {
+            // 旧队列/云盘歌没存 mixsongid：按歌名+歌手搜一遍，hash 对上取。
+            let found = (try? await anonymousSearch(
+                keyword: "\(track.title) \(track.artist)", pagesize: 10)) ?? []
+            mix = found.first { $0.sid.uppercased() == track.sid.uppercased() }?.extraId
+                ?? found.first?.extraId ?? ""
+        }
+        guard !mix.isEmpty else {
+            throw colderError("酷狗评论：没拿到 mixsongid，这首歌暂时看不了评论")
+        }
+        let res = try await gateway(path: "/mcomment/v1/cmtlist", method: "POST",
+            params: ["ver": "6", "mixsongid": mix, "need_show_image": "1",
+                     "p": "1", "pagesize": "30", "show_classify": "1",
+                     "show_hotword_list": "1", "extdata": "0",
+                     "code": "fc4be23b4e972707f36b8a828a93ba8a"],
+            xRouter: "mcomment.kugou.com")
+        guard let json = res.json else {
+            throw colderError("酷狗评论 HTTP \(res.httpStatus)")
+        }
+        let out = Self.extractComments(json)
+        AppLog.info("酷狗", "评论取到 \(out.count) 条 status=\(Self.upstreamStatus(json)) error_code=\(Self.upstreamErrorCode(json))")
+        if out.isEmpty && Self.upstreamStatus(json) == 0 {
+            throw colderError("酷狗评论被拒（error_code \(Self.upstreamErrorCode(json))）")
+        }
+        return out
+    }
+
+    /// 回包层级各版本不一：递归找带 content+昵称的字典归一化。
+    private static func extractComments(_ obj: Any) -> [SongComment] {
+        var out: [SongComment] = []; var seen = Set<String>()
+        func walk(_ v: Any) {
+            if let d = v as? [String: Any] {
+                let content = cdFirstStr(d, "content", "comment_content", "msg")
+                let nick = cdFirstStr(d, "user_name", "nickname", "username", "nick")
+                if !content.isEmpty && !nick.isEmpty && seen.insert(nick + content).inserted {
+                    let like = cdDict(d, "like")
+                    out.append(SongComment(
+                        id: cdFirstStr(d, "id", "comment_id", "cid").isEmpty
+                            ? nick + content : cdFirstStr(d, "id", "comment_id", "cid"),
+                        nickname: nick,
+                        avatarURL: URL(string: cdFirstStr(d, "user_pic", "avatar", "user_img", "pic")),
+                        content: content,
+                        likedCount: max(cdFirstInt(d, "like_count", "praise_count", "count"),
+                                        cdInt(like, "count")),
+                        time: TimeInterval(cdFirstInt(d, "addtime", "time", "create_time")),
+                        hot: cdInt(d, "is_hot") == 1))
+                }
+                for child in d.values { walk(child) }
+            } else if let a = v as? [Any] {
+                for child in a { walk(child) }
+            }
+        }
+        walk(obj)
+        return out
     }
 }
