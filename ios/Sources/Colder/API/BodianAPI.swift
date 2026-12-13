@@ -185,12 +185,16 @@ final class BodianAPIService: PlatformService {
 
     // MARK: PlatformService
 
-    func search(_ query: String) async throws -> [Track] {
+    func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
+
+    func search(_ query: String, page: Int) async throws -> [Track] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, q.count <= 500 else { return [] }
         let data = try await dataOf(path: "/api/search/music/list",
-                                    params: [("keyword", q), ("correct", "1"), ("pn", "0"), ("rn", "30")])
-        return cdArr(data, "resultList").compactMap { bodianTrack($0) }
+                                    params: [("keyword", q), ("correct", "1"), ("pn", String(page)), ("rn", "30")])
+        let tracks = cdArr(data, "resultList").compactMap { bodianTrack($0) }
+        AppLog.info("搜索", "波点《\(q)》第\(page + 1)页 \(tracks.count) 首 总数=\(cdInt(data, "total"))")
+        return tracks
     }
 
     func recommend() async throws -> [Track] {

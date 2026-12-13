@@ -556,7 +556,9 @@ final class KugouAPIService: PlatformService {
         (try? await anonymousSearch(keyword: query, pagesize: 5)) ?? []
     }
 
-    func search(_ query: String) async throws -> [Track] {
+    func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
+
+    func search(_ query: String, page: Int) async throws -> [Track] {
         let s = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return [] }
         if isLoggedIn {
@@ -564,7 +566,7 @@ final class KugouAPIService: PlatformService {
                 let res = try await gateway(path: "/v3/search/song", method: "GET",
                                             params: ["albumhide": "0", "iscorrection": "1",
                                                      "keyword": s, "nocollect": "0",
-                                                     "page": "1", "pagesize": "30",
+                                                     "page": String(page + 1), "pagesize": "30",
                                                      "platform": "AndroidFilter"],
                                             xRouter: "complexsearch.kugou.com")
                 let tracks = Self.firstSongArray(res.json).compactMap { kugouTrack($0) }
@@ -572,7 +574,7 @@ final class KugouAPIService: PlatformService {
                 // 登录态第 1 页回空：退回匿名。
             } catch { /* 登录态搜索抛错时退回匿名 */ }
         }
-        return try await anonymousSearch(keyword: s)
+        return try await anonymousSearch(keyword: s, page: page + 1)
     }
 
     // MARK: - 推荐

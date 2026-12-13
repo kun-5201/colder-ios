@@ -15,6 +15,10 @@ final class ColderState: ObservableObject {
     @Published var searchText = ""
     @Published var searchResults: [Track] = []
     @Published var searchPlatform: Platform = .netease
+    @Published var searchHasMore = false
+    @Published var searchLoadingMore = false
+    private var searchPage = 0
+    private var searchQuery = ""
     @Published var history: [Track] = []
     @Published var recommendedPlaylists: [Platform: [Playlist]] = [:]
     @Published var myPlaylists: [Platform: [Playlist]] = [:]
@@ -228,8 +232,32 @@ final class ColderState: ObservableObject {
 
     func search(_ query: String) async {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { searchResults = []; return }
-        searchResults = await platforms.search(q, platform: searchPlatform)
+        guard !q.isEmpty else { searchResults = []; searchHasMore = false; return }
+        searchQuery = q
+        searchPage = 0
+        let first = await platforms.search(q, platform: searchPlatform, page: 0)
+        guard searchQuery == q else { return }
+        searchResults = first
+        searchHasMore = first.count >= 10
+        AppLog.info("搜索", "\(searchPlatform.displayName)《\(q)》首屏 \(first.count) 首 还有更多=\(searchHasMore)")
+    }
+
+    /// 下拉加载更多搜索结果，直到接口回空/全重复到底。
+    func loadMoreSearch() async {
+        guard searchHasMore, !searchLoadingMore, !searchQuery.isEmpty else { return }
+        searchLoadingMore = true
+        defer { searchLoadingMore = false }
+        let q = searchQuery
+        let platform = searchPlatform
+        let next = searchPage + 1
+        let more = await platforms.search(q, platform: platform, page: next)
+        guard searchQuery == q, searchPlatform == platform else { return }
+        let known = Set(searchResults.map { $0.id })
+        let fresh = more.filter { !known.contains($0.id) }
+        searchResults += fresh
+        searchPage = next
+        searchHasMore = !fresh.isEmpty && more.count >= 10
+        AppLog.info("搜索", "\(platform.displayName)《\(q)》加载第\(next + 1)页 新增\(fresh.count)首 累计\(searchResults.count)首 还有更多=\(searchHasMore)")
     }
 
     func play(_ track: Track, queue: [Track]? = nil) {

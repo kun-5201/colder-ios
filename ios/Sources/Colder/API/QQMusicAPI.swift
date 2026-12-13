@@ -228,7 +228,9 @@ final class QQMusicAPIService: PlatformService {
         return try await search("周杰伦")
     }
 
-    func search(_ query: String) async throws -> [Track] {
+    func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
+
+    func search(_ query: String, page: Int) async throws -> [Track] {
         let s = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return [] }
         let searchId = String(Int.random(in: 1...9)) + qqRandomDigits(17)
@@ -242,15 +244,17 @@ final class QQMusicAPIService: PlatformService {
             do {
                 let param: [String: Any] = [
                     "search_id": searchId, "remoteplace": "search.android.keyboard", "query": s,
-                    "search_type": 7, "num_per_page": n, "page_num": 1,
-                    "highlight": 0, "nqc_flag": 0, "page_id": 1, "grp": 1,
+                    "search_type": 7, "num_per_page": n, "page_num": page + 1,
+                    "highlight": 0, "nqc_flag": 0, "page_id": page + 1, "grp": 1,
                 ]
                 let data = try await musicu(comm: comm, module: "music.search.SearchCgiService",
                                             method: "DoSearchForQQMusicLite", param: param,
                                             headers: ["Cookie": "tmeLoginType=-1", "User-Agent": Self.qqLiteUA])
                 let body = cdDict(data, "body")
                 let items = (body["item_song"] as? [[String: Any]]) ?? []
-                return items.compactMap { qqTrack($0) }
+                let tracks = items.compactMap { qqTrack($0) }
+                AppLog.info("搜索", "QQ《\(s)》第\(page + 1)页 \(tracks.count) 首 总数=\(cdInt(body, "total"))")
+                return tracks
             } catch {
                 lastError = error
             }

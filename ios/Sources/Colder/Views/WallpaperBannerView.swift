@@ -1,5 +1,7 @@
 import AVFoundation
 import CommonCrypto
+import CryptoKit
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -82,7 +84,7 @@ actor WallpaperService {
         startSyncIfNeeded(force: forceRefresh)
         // 哲风动态壁纸直链为主（匿名 ack token，不内置用户 cookies），
         // Looksets 已解析池+种子兜底追加。
-        let hao = await fetchHaoVideos(landscape: true)
+        let hao = await Self.resolveHaoOriginalURLs(await fetchHaoVideos(landscape: true), scene: "首页横幅")
         let pool = hao + resolvedVideos(landscape: true)
         var seen = Set(pool.map { $0.url })
         let merged = pool + Self.seedVideos(landscape: true).filter { seen.insert($0.url).inserted }
@@ -95,7 +97,7 @@ actor WallpaperService {
     func fetchSplashVideos(landscape: Bool) async -> [WallpaperVideo] {
         loadIfNeeded()
         startSyncIfNeeded(force: false)
-        let hao = await fetchHaoVideos(landscape: landscape)
+        let hao = await Self.resolveHaoOriginalURLs(await fetchHaoVideos(landscape: landscape), scene: "开幕")
         var pool = hao + resolvedVideos(landscape: landscape)
         if pool.isEmpty && !landscape {
             pool = resolvedVideos(landscape: true)
@@ -272,16 +274,18 @@ actor WallpaperService {
                       seen.insert(url).inserted else { continue }
                 let w = Int(row["rw"] as? String ?? "") ?? 0
                 let h = Int(row["rh"] as? String ?? "") ?? 0
-                let thumb = row["thumbPath"] as? String
+                let thumb = (row["previewPath"] as? String) ?? (row["thumbPath"] as? String)
                 out.append(WallpaperVideo(
                     url: url,
                     posterURL: thumb.flatMap { URL(string: "https://img.haowallpaper.com" + $0) },
                     title: "hao", platform: platforms[out.count % platforms.count],
-                    width: w, height: h, rlevel: 0))
+                    width: w, height: h,
+                    rlevel: (row["rlevel"] as? NSNumber)?.intValue ?? 0,
+                    wtId: Self.haoID(row["wtId"])))
             }
             if rows.isEmpty { break }
         }
-        AppLog.info("壁纸", "哲风动态直链 \(landscape ? "横屏" : "竖屏") \(out.count) 条（匿名预览档）")
+        AppLog.info("壁纸", "哲风动态直链 \(landscape ? "横屏" : "竖屏") \(out.count) 条 已填cookies=\(HaoCookieStore.hasCookie)（未登录为video_reduce预览档，登录后播放前调原图接口）")
         if !out.isEmpty { haoLastFetch[landscape] = (Date(), out) }
         return out
     }
@@ -304,7 +308,7 @@ actor WallpaperService {
             return cached.1
         }
         if haoStaticCache[landscape] == nil,
-           let disk = Self.loadHaoStaticPool(landscape: landscape), disk.count >= 200 {
+           let disk = Self.loadHaoStaticPool(landscape: landscape), disk.count >= 200, disk.contains(where: { !$0.wtId.isEmpty }) {
             haoStaticCache[landscape] = (Date().addingTimeInterval(-1700), disk)
             AppLog.info("壁纸", "哲风静态壁纸落盘池载入 \(landscape ? "横版" : "竖版") \(disk.count) 条，后台刷新全目录")
             Task { _ = await self.refreshHaoStaticPool(landscape: landscape) }
@@ -356,7 +360,7 @@ actor WallpaperService {
         var out: [WallpaperVideo] = []
         var seen = Set<URL>()
         for row in rows {
-            guard let thumb = row["thumbPath"] as? String,
+            guard let thumb = (row["previewPath"] as? String) ?? (row["thumbPath"] as? String),
                   let url = URL(string: "https://img.haowallpaper.com" + thumb),
                   seen.insert(url).inserted else { continue }
             let w = Int(row["rw"] as? String ?? "") ?? 0
@@ -365,12 +369,12 @@ actor WallpaperService {
             out.append(WallpaperVideo(
                 url: url, posterURL: url, title: "hao-static",
                 platform: platforms[out.count % platforms.count],
-                width: w, height: h, rlevel: rl))
+                width: w, height: h, rlevel: rl, wtId: Self.haoID(row["wtId"])))
         }
         // 全池打乱；挑选时再按 4K/设备适配分档，不恒定前几张。
         let pool = out.shuffled()
         let fourK = pool.filter { max($0.width, $0.height) >= 3840 || $0.rlevel >= 4 }.count
-        AppLog.info("壁纸", "哲风静态壁纸全目录 \(landscape ? "横版" : "竖版") 目录总数=\(total) 总页数=\(pages) 抽页=\(pageList.count) 池子=\(pool.count) 条 其中原图4K档=\(fourK) 已填cookies=\(HaoCookieStore.hasCookie)（预览图约890px，非真4K文件）")
+        AppLog.info("壁纸", "哲风静态壁纸全目录 \(landscape ? "横版" : "竖版") 目录总数=\(total) 总页数=\(pages) 抽页=\(pageList.count) 池子=\(pool.count) 条 其中原图4K档=\(fourK) 已填cookies=\(HaoCookieStore.hasCookie)（登录后选中时调getCompleteUrl取原图，未登录回previewPath约1100px档）")
         if pool.count >= 50 {
             haoStaticCache[landscape] = (Date(), pool)
             Self.saveHaoStaticPool(pool, landscape: landscape)
@@ -380,7 +384,7 @@ actor WallpaperService {
     }
 
     private struct HaoStaticEntry: Codable {
-        var url: String; var width: Int; var height: Int; var rlevel: Int
+        var url: String; var width: Int; var height: Int; var rlevel: Int; var wtId: String? = nil
     }
     private static func haoStaticPoolFile(landscape: Bool) -> URL? {
         guard let base = FileManager.default.urls(for: .applicationSupportDirectory,
@@ -391,7 +395,7 @@ actor WallpaperService {
     }
     private static func saveHaoStaticPool(_ pool: [WallpaperVideo], landscape: Bool) {
         guard let file = haoStaticPoolFile(landscape: landscape) else { return }
-        let entries = pool.map { HaoStaticEntry(url: $0.url.absoluteString, width: $0.width, height: $0.height, rlevel: $0.rlevel) }
+        let entries = pool.map { HaoStaticEntry(url: $0.url.absoluteString, width: $0.width, height: $0.height, rlevel: $0.rlevel, wtId: $0.wtId) }
         if let data = try? JSONEncoder().encode(entries) { try? data.write(to: file, options: .atomic) }
     }
     private static func loadHaoStaticPool(landscape: Bool) -> [WallpaperVideo]? {
@@ -403,7 +407,7 @@ actor WallpaperService {
             guard let url = URL(string: e.url) else { return nil }
             return WallpaperVideo(url: url, posterURL: url, title: "hao-static",
                                   platform: platforms[i % platforms.count],
-                                  width: e.width, height: e.height, rlevel: e.rlevel)
+                                  width: e.width, height: e.height, rlevel: e.rlevel, wtId: e.wtId ?? "")
         }.shuffled()
     }
 
@@ -425,7 +429,11 @@ actor WallpaperService {
         let head = Array(ranked.prefix(max(ranked.count / 2, 1)))
         let picked = head.randomElement() ?? ranked[0]
         let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
-        AppLog.info("壁纸", "播放器哲风静态壁纸 池子总数=\(pool.count) 目录总数=\(haoStaticCatalogTotal[landscape] ?? 0) 已排除=\(excluding.count) 设备像素=\(dw)x\(dh) 横屏=\(landscape) 选中原图=\(picked.width)x\(picked.height) rlevel=\(picked.rlevel) 来源=\(picked.url.host ?? "-") 预览档约890px")
+        AppLog.info("壁纸", "播放器哲风静态壁纸 池子总数=\(pool.count) 目录总数=\(haoStaticCatalogTotal[landscape] ?? 0) 已排除=\(excluding.count) 设备像素=\(dw)x\(dh) 横屏=\(landscape) 选中原图元数据=\(picked.width)x\(picked.height) rlevel=\(picked.rlevel) 已填cookies=\(HaoCookieStore.hasCookie)")
+        if let original = await Self.resolveHaoOriginal(picked, download: true) {
+            return original
+        }
+        AppLog.warn("壁纸", "播放器哲风原图拿不到（未登录或接口失败），回previewPath约1100px档")
         return picked
     }
 
@@ -498,6 +506,206 @@ actor WallpaperService {
         buffer.count = numBytes
         if !encrypt { while buffer.last == 0 { buffer.removeLast() } }
         return buffer
+    }
+
+
+    // MARK: 哲风原图/原视频（登录后 getCompleteUrl，limi 实测同款）
+    // 列表 thumbPath=505x890、previewPath=624x1100 都是预览档；
+    // 原图必须带登录 token 调 /common/file/getCompleteUrl/<wtId>，
+    // 匿名 401，登录先撞 3004 人机验证墙时静默 Altcha 验证后重试。
+    // cookies/token 只从 Keychain 读、只进请求头，不记日志。
+    nonisolated static func haoID(_ value: Any?) -> String {
+        if let s = value as? String { return s }
+        if let n = value as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    private static func haoAuthRequest(_ url: URL, method: String = "GET") -> URLRequest? {
+        guard let cookie = HaoCookieStore.cookie,
+              let token = HaoCookieStore.token(from: cookie) else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 30)
+        req.httpMethod = method
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.setValue(token, forHTTPHeaderField: "token")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("https://haowallpaper.com/", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        return req
+    }
+
+    private enum HaoOriginalError: Error { case needsCheck, failed }
+
+    private static func fetchHaoOriginalURL(wtId: String) async throws -> URL {
+        guard let url = URL(string: "https://haowallpaper.com/link/common/file/getCompleteUrl/\(wtId)"),
+              let req = haoAuthRequest(url) else { throw HaoOriginalError.failed }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let text = String(data: data, encoding: .utf8) ?? ""
+        if text.contains("3004") { throw HaoOriginalError.needsCheck }
+        guard code == 200 else {
+            AppLog.warn("壁纸", "哲风原图接口 http=\(code) wtId尾=\(wtId.suffix(4))")
+            throw HaoOriginalError.failed
+        }
+        if let plain = text.trimmingCharacters(in: .whitespacesAndNewlines) as String?,
+           plain.hasPrefix("http"), let u = URL(string: plain) { return u }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw HaoOriginalError.failed
+        }
+        if let status = (json["status"] as? NSNumber)?.intValue, status != 200 {
+            if status == 3004 { throw HaoOriginalError.needsCheck }
+            AppLog.warn("壁纸", "哲风原图接口 status=\(status)")
+            throw HaoOriginalError.failed
+        }
+        if let dataString = json["data"] as? String {
+            let plain = dataString.hasPrefix("http") ? dataString
+                : (haoDecryptBase64(dataString) ?? "")
+            let candidate = plain.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            if candidate.hasPrefix("http"), let u = URL(string: candidate) { return u }
+            if let d = candidate.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let u = haoURLFromObject(obj) { return u }
+        }
+        if let obj = json["data"] as? [String: Any], let u = haoURLFromObject(obj) { return u }
+        throw HaoOriginalError.failed
+    }
+
+    private static func haoURLFromObject(_ obj: [String: Any]) -> URL? {
+        for key in ["url", "completeUrl", "fileUrl", "downloadUrl"] {
+            if let v = obj[key] as? String, v.hasPrefix("http"), let u = URL(string: v) { return u }
+        }
+        return nil
+    }
+
+    private static func haoDecryptBase64(_ text: String) -> String? {
+        guard let data = Data(base64Encoded: text, options: .ignoreUnknownCharacters),
+              let plain = haoCrypt(data, encrypt: false) else { return nil }
+        return String(data: plain, encoding: .utf8)
+    }
+
+    /// 静默 Altcha 验证：拿题→算 SHA256(salt+number) 前缀→verify。
+    private static func haoAutoVerify() async -> Bool {
+        guard let url = URL(string: "https://haowallpaper.com/link/pc/certify/challenge"),
+              let req = haoAuthRequest(url),
+              let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        var dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if dict?["challenge"] == nil,
+           let cipher = dict?["data"] as? String,
+           let plain = haoDecryptBase64(cipher),
+           let d = plain.data(using: .utf8) {
+            dict = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+        }
+        guard let challenge = dict?["challenge"] as? String,
+              let salt = dict?["salt"] as? String,
+              let signature = dict?["signature"] as? String else { return false }
+        let maxNumber = (dict?["maxnumber"] as? NSNumber)?.intValue ?? 1_000_000
+        var found: Int? = nil
+        for number in 0..<maxNumber {
+            let hex = SHA256.hash(data: Data("\(salt)\(number)".utf8))
+                .map { String(format: "%02x", $0) }.joined()
+            if hex.hasPrefix(challenge) { found = number; break }
+            if number % 4096 == 0 { await Task.yield() }
+        }
+        guard let number = found,
+              let verifyURL = URL(string: "https://haowallpaper.com/link/pc/certify/verify"),
+              var verifyReq = haoAuthRequest(verifyURL, method: "POST") else { return false }
+        let payloadObj: [String: Any] = [
+            "algorithm": dict?["algorithm"] as? String ?? "SHA-256",
+            "challenge": challenge, "number": number,
+            "salt": salt, "signature": signature]
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: payloadObj) else { return false }
+        verifyReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        verifyReq.httpBody = try? JSONSerialization.data(
+            withJSONObject: ["payload": payloadData.base64EncodedString()])
+        guard let (vdata, vresp) = try? await URLSession.shared.data(for: verifyReq),
+              (vresp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: vdata) as? [String: Any]
+        else { return false }
+        if let verified = json["verified"] as? Bool { return verified }
+        return (json["status"] as? NSNumber)?.intValue == 200
+    }
+
+    private static func haoOriginalURLWithVerify(wtId: String) async -> URL? {
+        do { return try await fetchHaoOriginalURL(wtId: wtId) }
+        catch HaoOriginalError.needsCheck {
+            AppLog.info("壁纸", "哲风原图撞3004验证墙，静默验证后重试")
+            guard await haoAutoVerify() else {
+                AppLog.warn("壁纸", "哲风静默验证失败，回预览档")
+                return nil
+            }
+            return try? await fetchHaoOriginalURL(wtId: wtId)
+        } catch { return nil }
+    }
+
+    /// 选中条目换原图/原视频：download=true 下载到 Caches 再用
+    /// （签名链5分钟过期），图片验实际像素记日志；失败回 nil。
+    static func resolveHaoOriginal(_ item: WallpaperVideo, download: Bool) async -> WallpaperVideo? {
+        guard HaoCookieStore.hasCookie, !item.wtId.isEmpty else {
+            if !item.wtId.isEmpty {
+                AppLog.info("壁纸", "哲风未填cookies，用预览档 元数据=\(item.width)x\(item.height)")
+            }
+            return nil
+        }
+        guard let remote = await haoOriginalURLWithVerify(wtId: item.wtId) else { return nil }
+        var out = item
+        if !download {
+            out.url = remote
+            AppLog.info("壁纸", "哲风原图直链已取 元数据=\(item.width)x\(item.height) rlevel=\(item.rlevel) 来源=\(remote.host ?? "-")")
+            return out
+        }
+        let ext = remote.pathExtension.isEmpty ? "bin" : remote.pathExtension
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("hao-original", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dest = dir.appendingPathComponent("\(item.wtId).\(ext)")
+        if !FileManager.default.fileExists(atPath: dest.path) {
+            guard var req = haoAuthRequest(remote) else { return nil }
+            req.timeoutInterval = 180
+            guard let (tmp, resp) = try? await URLSession.shared.download(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                AppLog.warn("壁纸", "哲风原图下载失败，回预览档")
+                return nil
+            }
+            try? FileManager.default.removeItem(at: dest)
+            guard (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil else { return nil }
+        }
+        out.url = dest
+        if let src = CGImageSourceCreateWithURL(dest as CFURL, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
+           let pw = (props[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
+           let ph = (props[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue {
+            AppLog.info("壁纸", "哲风原图已下载 实际像素=\(pw)x\(ph) 元数据=\(item.width)x\(item.height) rlevel=\(item.rlevel)")
+        } else {
+            let size = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.intValue ?? 0
+            AppLog.info("壁纸", "哲风原文件已下载 字节=\(size) 元数据=\(item.width)x\(item.height) rlevel=\(item.rlevel)")
+        }
+        return out
+    }
+
+    /// 首页/开幕哲风动态条目批量换原视频直链（登录才做，6并发）。
+    static func resolveHaoOriginalURLs(_ items: [WallpaperVideo], scene: String) async -> [WallpaperVideo] {
+        guard HaoCookieStore.hasCookie, items.contains(where: { !$0.wtId.isEmpty }) else { return items }
+        var out = items
+        var ok = 0
+        var idx = 0
+        while idx < items.count {
+            let batch = Array(items[idx..<min(idx + 6, items.count)])
+            let base = idx
+            idx += batch.count
+            let resolved = await withTaskGroup(of: (Int, WallpaperVideo?).self) { group in
+                for (i, item) in batch.enumerated() {
+                    group.addTask { (base + i, await resolveHaoOriginal(item, download: false)) }
+                }
+                var acc: [(Int, WallpaperVideo?)] = []
+                for await r in group { acc.append(r) }
+                return acc
+            }
+            for (i, v) in resolved { if let v { out[i] = v; ok += 1 } }
+        }
+        AppLog.info("壁纸", "\(scene)哲风原视频直链 \(ok)/\(items.count) 条")
+        return out
     }
 
     /// 内置种子池：2026-12-12 本地实测可播的直链（横屏 3840x2160、
@@ -589,6 +797,10 @@ actor WallpaperService {
         let hao = await fetchHaoVideos(landscape: landscape)
         if let picked = Self.pickForDevice(from: hao, landscape: landscape,
                                            excluding: excluding, scene: "控制器哲风") {
+            if let original = await Self.resolveHaoOriginal(picked, download: true) {
+                return original
+            }
+            AppLog.warn("壁纸", "控制器哲风原视频拿不到，回video_reduce预览档")
             return picked
         }
         AppLog.warn("壁纸", "控制器哲风壁纸拿不到（横屏=\(landscape)），退 Looksets 兜底")

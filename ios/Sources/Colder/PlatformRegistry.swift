@@ -20,7 +20,13 @@ final class PlatformRegistry {
     }
 
     func search(_ query: String, platform: Platform) async -> [Track] {
-        (try? await service(for: platform).search(query)) ?? []
+        await search(query, platform: platform, page: 0)
+    }
+
+    func search(_ query: String, platform: Platform, page: Int) async -> [Track] {
+        let tracks = (try? await service(for: platform).search(query, page: page)) ?? []
+        AppLog.info("搜索", "\(platform.displayName)《\(query)》第\(page + 1)页取到 \(tracks.count) 首")
+        return tracks
     }
 
     func recommendedPlaylists(for platform: Platform) async -> [Playlist] {

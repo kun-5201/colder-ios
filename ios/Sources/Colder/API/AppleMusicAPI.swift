@@ -260,11 +260,13 @@ final class AppleMusicAPIService: PlatformService {
 
     // MARK: - 搜索（catalog 优先，iTunes 兜底）
 
-    func search(_ query: String) async throws -> [Track] {
+    func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
+
+    func search(_ query: String, page: Int) async throws -> [Track] {
         let q = enc(query)
         for sf in await storefrontsToTry() {
             let (obj, status) = await catalog(
-                "/v1/catalog/\(sf)/search?types=songs&include=artists&term=\(q)&limit=50")
+                "/v1/catalog/\(sf)/search?types=songs&include=artists&term=\(q)&limit=50&offset=\(page * 50)")
             guard status == 200, let obj else { continue }
             let tracks = cdArr(cdDict(cdDict(obj, "results"), "songs"), "data")
                 .compactMap { catalogTrack($0) }
@@ -275,7 +277,7 @@ final class AppleMusicAPIService: PlatformService {
         }
         for cc in ["CN", "TW", "HK", "US"] {
             if let obj = try? await fetchJSON(
-                "https://itunes.apple.com/search?term=\(q)&country=\(cc)&media=music&entity=song&limit=50") {
+                "https://itunes.apple.com/search?term=\(q)&country=\(cc)&media=music&entity=song&limit=50&offset=\(page * 50)") {
                 let tracks = cdArr(obj, "results").compactMap { itunesTrack($0) }
                 if !tracks.isEmpty {
                     AppLog.info("AppleMusic", "搜索 iTunes 店面=\(cc) 取到 \(tracks.count) 首")

@@ -130,6 +130,8 @@ protocol PlatformService {
     /// 首页推荐歌曲（未登录游客也可）
     func recommend() async throws -> [Track]
     func search(_ query: String) async throws -> [Track]
+    /// 搜索分页（page 从 0 起，下拉加载更多直到接口到底）
+    func search(_ query: String, page: Int) async throws -> [Track]
     /// 取播放地址：按源声明质量播；取不到时抛错，由调用方走 LX 兜底
     func streamURL(for track: Track) async throws -> StreamInfo
     func lyrics(for track: Track) async throws -> [LyricLine]
@@ -166,6 +168,9 @@ struct SongComment: Identifiable, Hashable {
 }
 
 extension PlatformService {
+    func search(_ query: String, page: Int) async throws -> [Track] {
+        page == 0 ? try await search(query) : []
+    }
     func recommendedPlaylists() async throws -> [Playlist] { [] }
     func myPlaylists() async throws -> [Playlist] { [] }
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] { [] }

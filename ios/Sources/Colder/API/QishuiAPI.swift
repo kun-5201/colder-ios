@@ -344,12 +344,14 @@ final class QishuiAPIService: PlatformService {
         return try await search("周杰伦")
     }
 
-    func search(_ query: String) async throws -> [Track] {
+    func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
+
+    func search(_ query: String, page: Int) async throws -> [Track] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
         let searchId = UUID().uuidString
         let body: [String: Any] = [
-            "q": q, "cursor": "0", "search_id": searchId, "from_search_id": searchId,
+            "q": q, "cursor": String(page * 20), "search_id": searchId, "from_search_id": searchId,
             "search_method": "input", "search_type": "track", "search_scene": "normal",
             "scene_name": "search", "ab_param": "", "last_viewed_media": [:] as [String: Any],
         ]
@@ -361,6 +363,7 @@ final class QishuiAPIService: PlatformService {
                 let rows = (group["data"] as? [[String: Any]]) ?? []
                 let tracks = rows.compactMap { ($0["entity"] as? [String: Any])?["track"] as? [String: Any] }
                     .compactMap { qishuiTrack($0) }
+                AppLog.info("搜索", "汽水《\(q)》第\(page + 1)页 \(tracks.count) 首 cursor=\(page * 20) 组键=\(group.keys.sorted().joined(separator: ","))")
                 return tracks
             }
             if attempt == 1 { try? await Task.sleep(nanoseconds: 500_000_000) }

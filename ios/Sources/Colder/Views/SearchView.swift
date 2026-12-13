@@ -98,6 +98,31 @@ struct SearchView: View {
                             TrackRowView(track: track)
                         }
                         .buttonStyle(.plain)
+                        .onAppear {
+                            if track.id == state.searchResults.last?.id {
+                                Task { await state.loadMoreSearch() }
+                            }
+                        }
+                    }
+                    if state.searchHasMore {
+                        HStack {
+                            Spacer()
+                            if state.searchLoadingMore {
+                                ProgressView()
+                            } else {
+                                Button("加载更多") { Task { await state.loadMoreSearch() } }
+                            }
+                            Spacer()
+                        }
+                        .onAppear { Task { await state.loadMoreSearch() } }
+                    } else if !state.searchResults.isEmpty {
+                        HStack {
+                            Spacer()
+                            Text("到底了，共 \(state.searchResults.count) 首")
+                                .font(.custom("Kun2017-Regular", size: 13))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
                     }
                 }
                 .listStyle(.plain)

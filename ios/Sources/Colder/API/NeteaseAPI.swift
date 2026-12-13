@@ -374,12 +374,16 @@ final class NeteaseAPIService: PlatformService {
         return try await search("周杰伦")
     }
 
-    func search(_ query: String) async throws -> [Track] {
+    func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
+
+    func search(_ query: String, page: Int) async throws -> [Track] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
-        let data = try await eapiRequest("/cloudsearch/pc", ["s": q, "type": 1, "limit": 30, "offset": 0, "total": true])
+        let data = try await eapiRequest("/cloudsearch/pc", ["s": q, "type": 1, "limit": 30, "offset": page * 30, "total": true])
         let result = cdDict(data, "result")
-        return cdArr(result, "songs").compactMap { toTrack($0) }
+        let tracks = cdArr(result, "songs").compactMap { toTrack($0) }
+        AppLog.info("搜索", "网易《\(q)》第\(page + 1)页 \(tracks.count) 首 总数=\(cdInt(result, "songCount"))")
+        return tracks
     }
 
     /// 取链：按档位从高到低重试，返回上游实际给的档位（绝不谎报质量）。
