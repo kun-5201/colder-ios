@@ -281,7 +281,7 @@ final class NeteaseAPIService: PlatformService {
         return Data(s.utf8)
     }
 
-    private func weapiRequest(_ apiPath: String, _ payload: [String: Any]) async throws -> [String: Any] {
+    func weapiRequest(_ apiPath: String, _ payload: [String: Any]) async throws -> [String: Any] {
         var obj = payload
         obj["csrf_token"] = csrf
         guard let enc = ColderNetEaseCrypto.weapi(obj) else {

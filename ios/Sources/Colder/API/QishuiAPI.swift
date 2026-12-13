@@ -861,7 +861,11 @@ extension QishuiAPIService {
 
 // MARK: - 评论（汽水 luna 接口里没找到评论端点，如实说明不编）
 extension QishuiAPIService {
-    private var commentCursor: [String: String] = [:]
+    private static var commentCursors: [String: String] = [:]
+    private var commentCursor: [String: String] {
+        get { Self.commentCursors }
+        set { Self.commentCursors = newValue }
+    }
 
     func comments(for track: Track) async throws -> [SongComment] {
         try await comments(for: track, page: 0)
