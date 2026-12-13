@@ -22,6 +22,7 @@ private struct PlayerContentView: View {
     @State private var showQueue = false
     @State private var showStagePage = false
     @State private var showComments = false
+    @State private var showArtist = false
     @State private var stageEnabled = true
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
@@ -101,6 +102,13 @@ private struct PlayerContentView: View {
         .sheet(isPresented: $showComments) {
             CommentsSheet(track: track, platforms: platforms)
                 .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showArtist) {
+            if let track {
+                ArtistSheet(track: track, photoURL: artistPhotoURL,
+                            platforms: platforms, engine: engine)
+                    .presentationDetents([.large])
+            }
         }
     }
 
@@ -244,10 +252,14 @@ private struct PlayerContentView: View {
                     .font(.custom("Kun2017-Regular", size: compact ? 24 : 22))
                     .foregroundStyle(.white)
                     .lineLimit(1).minimumScaleFactor(0.5)
-                Text(track?.artist.isEmpty == false ? track!.artist : "—")
-                    .font(.custom("Kun2017-Regular", size: compact ? 15 : 20))
-                    .foregroundStyle(Color.white.opacity(0.85))
-                    .lineLimit(1).minimumScaleFactor(0.5)
+                Button { if track != nil { showArtist = true } } label: {
+                    Text(track?.artist.isEmpty == false ? track!.artist : "—")
+                        .font(.custom("Kun2017-Regular", size: compact ? 15 : 20))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                        .lineLimit(1).minimumScaleFactor(0.5)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("歌手主页")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let error = engine.errorMessage {
@@ -504,10 +516,14 @@ private struct PlayerContentView: View {
                             .font(.custom("Kun2017-Regular", size: 25))
                             .foregroundStyle(albumColor)
                             .lineLimit(1).minimumScaleFactor(0.5)
-                        Text("演唱：\(track?.artist.isEmpty == false ? track!.artist : "—")")
-                            .font(.custom("Kun2017-Regular", size: 21))
-                            .foregroundStyle(Color.white.opacity(0.75))
-                            .lineLimit(1)
+                        Button { if track != nil { showArtist = true } } label: {
+                            Text("演唱：\(track?.artist.isEmpty == false ? track!.artist : "—")")
+                                .font(.custom("Kun2017-Regular", size: 21))
+                                .foregroundStyle(Color.white.opacity(0.75))
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("歌手主页")
                         if let lyricist = credit(prefixes: ["作词", "词"]) {
                             Text("作词：\(lyricist)")
                                 .font(.custom("Kun2017-Regular", size: 19))
@@ -930,6 +946,116 @@ private struct CommentsSheet: View {
             }
         } catch {
             postError = error.localizedDescription
+        }
+    }
+}
+
+
+/// 歌手主页（全平台）：点播放器歌手名打开。写真头图 + 歌手名 +
+/// 平台名，下热门歌曲走该平台官方搜索（按歌手名搜、只留歌手
+/// 字段含该名的歌），点歌整列作队列播放。没有歌手写真用封面，
+/// 搜不到如实显示，不编数据。
+private struct ArtistSheet: View {
+    let track: Track
+    let photoURL: URL?
+    let platforms: PlatformRegistry
+    let engine: PlaybackStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var songs: [Track] = []
+    @State private var loading = true
+
+    private var artistName: String {
+        let raw = track.artist
+        for sep in [" / ", "/", "、", " & ", "，", ","] {
+            if let first = raw.components(separatedBy: sep).first,
+               !first.trimmingCharacters(in: .whitespaces).isEmpty, raw.contains(sep) {
+                return first.trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return raw.trimmingCharacters(in: .whitespaces)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        Group {
+                            if let url = photoURL ?? track.coverURL {
+                                AsyncImage(url: url) { phase in
+                                    if case .success(let image) = phase {
+                                        image.resizable().scaledToFill()
+                                    } else { Color.white.opacity(0.08) }
+                                }
+                            } else { Color.white.opacity(0.08) }
+                        }
+                        .frame(width: 72, height: 72)
+                        .clipShape(Circle())
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(artistName)
+                                .font(.custom("Kun2017-Regular", size: 24))
+                            Text(track.platform.displayName)
+                                .font(.custom("Kun2017-Regular", size: 14))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section("热门歌曲") {
+                    if loading {
+                        HStack { ProgressView(); Text("加载中…") }
+                    } else if songs.isEmpty {
+                        Text("该平台没搜到这位歌手的歌曲")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(songs) { song in
+                            Button {
+                                engine.play(song, queue: songs)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Group {
+                                        if let url = song.coverURL {
+                                            AsyncImage(url: url) { phase in
+                                                if case .success(let image) = phase {
+                                                    image.resizable().scaledToFill()
+                                                } else { Color.white.opacity(0.08) }
+                                            }
+                                        } else { Color.white.opacity(0.08) }
+                                    }
+                                    .frame(width: 46, height: 46)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(song.title).lineLimit(1)
+                                        Text(song.artist)
+                                            .font(.caption).foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    if song.id == engine.currentTrack?.id {
+                                        Image(systemName: "waveform")
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("歌手主页")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .task {
+                let name = artistName
+                let found = await platforms.search(name, platform: track.platform)
+                songs = found.filter { $0.artist.contains(name) }
+                if songs.isEmpty { songs = found }
+                loading = false
+                AppLog.info("歌手主页", "\(track.platform.displayName) 《\(name)》 热门歌曲 \(songs.count) 首")
+            }
         }
     }
 }
