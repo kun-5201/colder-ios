@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 歌单页：顶部标题“歌单”+ 平台 chips（5 平台，不含落雪自定义源）；
+/// 歌单页：顶部标题“歌单”+ 平台 chips（6 平台，不含落雪自定义源）；
 /// 两个区：“我的歌单”（登录后显示 state.myPlaylists，未登录提示去“我”
 /// 登录，登录了但为空显示暂无）和“推荐歌单”（state.recommendedPlaylists）。
 /// 进页/切平台时 state.loadPlaylists(for:)；点歌单进 PlaylistDetailView。
@@ -20,7 +20,7 @@ struct PlaylistsView: View {
     @State private var myError: String?
     @State private var recommendedError: String?
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian]
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
 
     private var myPlaylists: [Playlist] {
         state.myPlaylists[platform] ?? []

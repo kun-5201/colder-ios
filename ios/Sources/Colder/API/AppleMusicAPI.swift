@@ -156,6 +156,108 @@ final class AppleMusicAPIService: PlatformService {
         return tracks
     }
 
+    // MARK: - 排行榜（最热歌曲 / 热门专辑 / 热门歌单，真实数据）
+
+    /// 排行榜榜单目录：最热歌曲走 catalog charts（RSS 兜底，同
+    /// recommend）；热门专辑/热门歌单走 Apple 官方 RSS most-played。
+    /// 封面取榜首图、副标题记条数；专辑/歌单榜取不到就不列，不编。
+    func chartBoards() async throws -> [ChartBoard] {
+        let songs = try await recommend()
+        var boards = [ChartBoard(sid: "most-played", platform: .apple,
+                                 name: "最热歌曲",
+                                 coverURL: songs.first?.coverURL,
+                                 subtitle: "\(songs.count) 首 · Apple Music")]
+        let albums = await rssResults("albums", limit: 50)
+        if !albums.isEmpty {
+            boards.append(ChartBoard(sid: "albums", platform: .apple,
+                                     name: "热门专辑",
+                                     coverURL: rssArtwork(albums.first),
+                                     subtitle: "\(albums.count) 张 · Apple Music"))
+        }
+        let playlists = (try? await recommendedPlaylists()) ?? []
+        if !playlists.isEmpty {
+            boards.append(ChartBoard(sid: "playlists", platform: .apple,
+                                     name: "热门歌单",
+                                     coverURL: playlists.first?.coverURL,
+                                     subtitle: "\(playlists.count) 张 · Apple Music"))
+        }
+        AppLog.info("AppleMusic", "排行榜目录取到 \(boards.count) 个榜（歌曲\(songs.count)/专辑\(albums.count)/歌单\(playlists.count)）")
+        return boards
+    }
+
+    /// 榜内卡片：歌曲榜是歌曲（点播整首）；专辑/歌单榜卡 sid 带
+    /// album:/playlist: 前缀，详情页点开取其歌曲整列播放。
+    func chartTracks(boardId: String) async throws -> [Track] {
+        switch boardId {
+        case "albums":
+            let rows = await rssResults("albums", limit: 50)
+            let tracks: [Track] = rows.compactMap { it in
+                let sid = cdStr(it, "id")
+                guard !sid.isEmpty else { return nil }
+                return Track(sid: "album:\(sid)", platform: .apple,
+                             title: cdStr(it, "name"),
+                             artist: cdStr(it, "artistName"),
+                             coverURL: rssArtwork(it))
+            }
+            AppLog.info("AppleMusic", "热门专辑榜取到 \(tracks.count) 张")
+            if tracks.isEmpty { throw colderError("Apple Music 热门专辑榜返回空") }
+            return tracks
+        case "playlists":
+            let lists = try await recommendedPlaylists()
+            let tracks = lists.map {
+                Track(sid: "playlist:\($0.sid)", platform: .apple,
+                      title: $0.name, artist: $0.creator, coverURL: $0.coverURL)
+            }
+            AppLog.info("AppleMusic", "热门歌单榜取到 \(tracks.count) 张")
+            if tracks.isEmpty { throw colderError("Apple Music 热门歌单榜返回空") }
+            return tracks
+        default:
+            let tracks = try await recommend()
+            AppLog.info("AppleMusic", "最热歌曲榜取到 \(tracks.count) 首")
+            return tracks
+        }
+    }
+
+    /// 专辑歌曲（热门专辑榜点开用）：catalog albums/tracks 优先，
+    /// iTunes lookup 兜底。
+    func albumTracks(albumId: String) async throws -> [Track] {
+        for sf in await storefrontsToTry() {
+            let (obj, status) = await catalog(
+                "/v1/catalog/\(sf)/albums/\(enc(albumId))/tracks?limit=100")
+            guard status == 200, let obj else { continue }
+            let tracks = cdArr(obj, "data").compactMap { catalogTrack($0) }
+            if !tracks.isEmpty {
+                AppLog.info("AppleMusic", "专辑 \(albumId) 店面=\(sf) 取到 \(tracks.count) 首")
+                return tracks
+            }
+        }
+        for cc in ["CN", "TW", "HK", "US"] {
+            if let obj = try? await fetchJSON(
+                "https://itunes.apple.com/lookup?id=\(enc(albumId))&entity=song&country=\(cc)") {
+                let tracks = cdArr(obj, "results").dropFirst().compactMap { itunesTrack($0) }
+                if !tracks.isEmpty {
+                    AppLog.info("AppleMusic", "专辑 \(albumId) iTunes 店面=\(cc) 取到 \(tracks.count) 首")
+                    return tracks
+                }
+            }
+        }
+        throw colderError("Apple Music 专辑歌曲拉不到（地区曲库可能没有）")
+    }
+
+    private func rssResults(_ type: String, limit: Int) async -> [[String: Any]] {
+        guard let obj = try? await fetchJSON(
+            "https://rss.applemarketingtools.com/api/v2/cn/music/most-played/\(limit)/\(type).json")
+        else { return [] }
+        return cdArr(cdDict(obj, "feed"), "results")
+    }
+
+    private func rssArtwork(_ it: [String: Any]?) -> URL? {
+        guard let it else { return nil }
+        let raw = cdStr(it, "artworkUrl100")
+        guard !raw.isEmpty else { return nil }
+        return URL(string: raw.replacingOccurrences(of: "100x100", with: "600x600"))
+    }
+
     // MARK: - 搜索（catalog 优先，iTunes 兜底）
 
     func search(_ query: String) async throws -> [Track] {

@@ -21,8 +21,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var interfaceController: CPInterfaceController?
     private let state = ColderState.shared
 
-    /// 五个平台（落雪是自定义音源不是平台，不进 CarPlay 列表）。
-    private static let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian]
+    /// 六个平台（落雪是自定义音源不是平台，不进 CarPlay 列表）。
+    private static let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
 
     func templateApplicationScene(
         _ scene: CPTemplateApplicationScene,

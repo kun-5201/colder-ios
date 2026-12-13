@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 平台图标：五平台用 Assets.xcassets 里的品牌图
+/// 平台图标：五平台用 Assets.xcassets 里的品牌图，Apple Music 用苹果符号粉底，
 /// （PlatformNetease/PlatformQQ/PlatformKugou/PlatformQishui/PlatformBodian，
 /// 自 lizi-ios 同名 imageset 复制，映射与 lizi 一致，别串平台）；
 /// 落雪无品牌图，用雪花符号垫品牌色底。
@@ -32,8 +32,8 @@ struct PlatformIconView: View {
                 RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
                     .fill(platformColor(platform))
                     .overlay(
-                        Image(systemName: "snowflake")
-                            .font(.custom("Kun2017-Regular", size: size * 0.55))
+                        Image(systemName: platform == .apple ? "applelogo" : "snowflake")
+                            .font(.system(size: size * 0.55))
                             .foregroundStyle(.white)
                     )
             }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 发现页：顶部标题“发现”+ 平台 chips（5 平台，不含落雪自定义源）；
+/// 发现页：顶部标题“发现”+ 平台 chips（6 平台，不含落雪自定义源）；
 /// 内容是该平台推荐歌曲（state.recommendations，进页/切平台时
 /// loadRecommendations）：先 9 张卡片网格（每行 3 张，TrackCardView），
 /// 其余歌曲列表混排（TrackRowView）；点歌 state.play(track, queue: 全部推荐)。
@@ -21,7 +21,7 @@ struct DiscoverView: View {
     /// 服务层记下的真实失败原因（带接口+业务码时原样显示）。
     @State private var loadError: String?
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian]
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
 
     private var tracks: [Track] {
         state.recommendations[platform] ?? []

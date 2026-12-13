@@ -42,8 +42,7 @@ enum Charts {
         case .qishui:
             return try await QishuiAPIService().chartBoards()
         case .apple:
-            return [ChartBoard(sid: "most-played", platform: .apple,
-                               name: "最热歌曲", subtitle: "Apple Music")]
+            return try await AppleMusicAPIService().chartBoards()
         case .bodian:
             throw colderError("波点暂无官方排行榜接口")
         case .lx:
@@ -65,7 +64,7 @@ enum Charts {
         case .qishui:
             return try await QishuiAPIService().chartTracks(id: board.sid)
         case .apple:
-            return try await AppleMusicAPIService().recommend()
+            return try await AppleMusicAPIService().chartTracks(boardId: board.sid)
         case .bodian, .lx:
             throw colderError("该平台暂无官方排行榜接口")
         }

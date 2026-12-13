@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// 排行榜页（2026-12-12 用户定：tab「最近」换「排行榜」）。
-/// 点进来直接是各平台音乐排行榜：顶部切平台（网易/QQ/酷狗），
+/// 点进来直接是各平台音乐排行榜：顶部切平台（网易/QQ/酷狗/Apple Music，
+/// 汽水/波点按用户定不进排行榜），
 /// 列该平台榜单（热歌榜/新歌榜/飙升榜等以接口实际为准），点榜单进去
 /// 歌曲卡片式排版（竖屏 3 列、横屏 6 列，封面+歌名+歌手+名次），
 /// 点歌播放。没有官方接口的平台如实显示，不编数据。
@@ -13,7 +14,7 @@ struct ChartsView: View {
     @State private var isLoading = true
     @State private var loadError: String?
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou]
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .apple]
     private var columnCount: Int { verticalSizeClass == .compact ? 6 : 3 }
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
@@ -89,7 +90,10 @@ struct ChartsView: View {
 
     private func platformChip(_ p: Platform) -> some View {
         Button { platform = p } label: {
-            Text(p.displayName)
+            HStack(spacing: 6) {
+                Circle().fill(platformColor(p)).frame(width: 8, height: 8)
+                Text(p.displayName)
+            }
                 .font(.custom("Kun2017-Regular", size: 14))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -274,6 +278,33 @@ struct ChartDetailView: View {
     }
 
     private func play(_ track: Track) {
+        // Apple Music 热门专辑/热门歌单榜卡是专辑/歌单本身：点开取其
+        // 歌曲整列作队列播放（系统引擎整首），不把专辑 id 当歌播。
+        if track.platform == .apple,
+           track.sid.hasPrefix("album:") || track.sid.hasPrefix("playlist:") {
+            Task {
+                do {
+                    let list: [Track]
+                    if track.sid.hasPrefix("album:") {
+                        list = try await AppleMusicAPIService()
+                            .albumTracks(albumId: String(track.sid.dropFirst(6)))
+                    } else {
+                        list = try await AppleMusicAPIService().playlistTracks(
+                            Playlist(sid: String(track.sid.dropFirst(9)),
+                                     platform: .apple, name: track.title))
+                    }
+                    if let first = list.first {
+                        AppLog.info("排行榜", "Apple Music 榜卡《\(track.title)》取到 \(list.count) 首，整列播放")
+                        state.play(first, queue: list)
+                    } else {
+                        AppLog.warn("排行榜", "Apple Music 榜卡《\(track.title)》无歌曲")
+                    }
+                } catch {
+                    AppLog.warn("排行榜", "Apple Music 榜卡《\(track.title)》取歌失败：\(error.localizedDescription)")
+                }
+            }
+            return
+        }
         // 酷狗网页榜单无 hash：先用酷狗搜索同名同歌手补 hash/封面再播。
         guard track.sid.isEmpty else {
             state.play(track, queue: tracks.filter { !$0.sid.isEmpty })
