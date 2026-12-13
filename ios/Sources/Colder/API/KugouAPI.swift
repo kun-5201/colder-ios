@@ -946,7 +946,16 @@ final class KugouAPIService: PlatformService {
             coverURL: cover.isEmpty ? nil : URL(string: cover),
             coverFallbackURL: (fallback.isEmpty || fallback == cover) ? nil : URL(string: fallback),
             trackCount: trackCount,
-            creator: creator
+            creator: creator,
+            kugouListId: {
+                let direct = cdStrOrNum(raw, "listid")
+                if !direct.isEmpty, direct != "0" { return direct }
+                let created = cdStrOrNum(raw, "list_create_listid")
+                if !created.isEmpty, created != "0" { return created }
+                // global_collection_id 形如 collection_3_<userid>_<listid>_0
+                let parts = sid.split(separator: "_")
+                return parts.count >= 4 ? String(parts[3]) : ""
+            }()
         )
     }
 
@@ -1557,9 +1566,18 @@ extension KugouAPIService {
         // 真机 http=404（2026-12-13 日志）。cloudlist 服务正确前缀
         // 是 /cloudlist.service/v5/（add_list 同款），多路径依次试，
         // 逐路记 http/status/err；全灭时喜欢走收藏上报兜底。
+        if device.dfid == "-" { _ = await registerDevice() }
         var listId = ""
-        if let mine = try? await myPlaylists() {
-            listId = mine.first { $0.name.contains("我喜欢") }?.sid ?? ""
+        if let mine = try? await myPlaylists(),
+           let fav = mine.first(where: { $0.name.contains("我喜欢") || $0.name.contains("默认收藏") }) {
+            // sid 是 global_collection_id（collection_3_…），Int() 必失败变 0，
+            // 真机 err=30203 就是 listid=0；必须用数字 listid。
+            listId = fav.kugouListId
+            if listId.isEmpty || listId == "0" {
+                let parts = fav.sid.split(separator: "_")
+                if parts.count >= 4 { listId = String(parts[3]) }
+            }
+            AppLog.info("酷狗", "喜欢同步目标歌单《\(fav.name)》listid已拿到=\(!listId.isEmpty && listId != "0") 首数=\(fav.trackCount)")
         }
         var lastErr = 0
         if !listId.isEmpty {
@@ -1570,11 +1588,11 @@ extension KugouAPIService {
             let paths = liked ? ["/v6/add_song", "/v5/add_song"]
                               : ["/v4/delete_songs", "/v5/del_song"]
             let song: JVal = .o([("number", .i(1)),
-                                 ("hash", .s(track.sid)),
+                                 ("hash", .s(track.sid.lowercased())),
                                  ("mixsongid", .i(Int(track.extraId ?? "") ?? 0)),
                                  ("name", .s("\(track.artist) - \(track.title)")),
                                  ("size", .i(0)), ("sort", .i(0)),
-                                 ("timelen", .i(Int(track.duration * 1000))),
+                                 ("timelen", .i(0)),
                                  ("bitrate", .i(0)), ("album_id", .i(0))])
             for path in paths {
                 let body: JVal = .o([("userid", .i(Int(login.userid) ?? 0)),

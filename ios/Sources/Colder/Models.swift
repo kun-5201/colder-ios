@@ -105,10 +105,12 @@ struct Playlist: Identifiable, Hashable {
     var ownerId: String
     /// 汽水歌单 base_info.type（1=我喜欢，详情须带 type 1）；其余 0。
     var qishuiType: Int = 0
+    /// 酷狗数字 listid（add_song 用；sid 是 global_collection_id 不能当 listid）。
+    var kugouListId: String = ""
 
     init(sid: String, platform: Platform, name: String, coverURL: URL? = nil,
          coverFallbackURL: URL? = nil,
-         trackCount: Int = 0, creator: String = "", ownerId: String = "", qishuiType: Int = 0) {
+         trackCount: Int = 0, creator: String = "", ownerId: String = "", qishuiType: Int = 0, kugouListId: String = "") {
         self.sid = sid
         self.platform = platform
         self.name = name
@@ -118,6 +120,7 @@ struct Playlist: Identifiable, Hashable {
         self.creator = creator
         self.ownerId = ownerId
         self.qishuiType = qishuiType
+        self.kugouListId = kugouListId
     }
 }
 
