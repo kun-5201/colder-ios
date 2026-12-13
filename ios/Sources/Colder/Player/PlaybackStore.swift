@@ -240,7 +240,16 @@ final class PlaybackStore: ObservableObject {
     private func handleDidBecomeActive() {
         guard isPlaying else { return }
         ensureAudioSessionActive()
-        AppLog.debug("播放", "回前台补激活（UI 认为在播）")
+        // 切后台再回来绝不重播：player 还在播就什么都不做，只同步进度；
+        // 真被系统停了（rate=0）才原地续播，item 还在不重新取链。
+        let t = player.currentTime().seconds
+        if t.isFinite, t >= 0 { currentTime = t; updateLyricIndex() }
+        if player.timeControlStatus == .playing || player.rate > 0 {
+            AppLog.debug("播放", "回前台仍在播，进度=\(Int(currentTime))s，不重播")
+            nowPlaying.writeNowPlaying()
+            return
+        }
+        AppLog.debug("播放", "回前台补激活续播 进度=\(Int(currentTime))s")
         resume()
     }
 
@@ -278,12 +287,19 @@ final class PlaybackStore: ObservableObject {
     func resume() {
         guard currentTrack != nil else { return }
         ensureAudioSessionActive()
-        if player.currentItem == nil || errorMessage != nil {
-            loadCurrent()
-        } else {
+        // errorMessage 里有「官方失败已转自定义源」这类在播提示，不是
+        // 致命错误——旧代码见 errorMessage 就 loadCurrent() 从头重播，
+        // 切后台回前台必重播（2026-12-13 真机）。只有 item 没了/真
+        // failed 才重新取链，且带上当前进度续播，不从 0 开始。
+        if let item = player.currentItem, item.status != .failed {
             player.play()
             isPlaying = true
             nowPlaying.writeNowPlaying()
+        } else {
+            let t = player.currentTime().seconds
+            let resumeAt = (t.isFinite && t > 1) ? t : currentTime
+            AppLog.info("播放", "resume 无可用 item，重新取链续播 进度=\(Int(resumeAt))s")
+            loadCurrent(resumeAt: resumeAt)
         }
     }
 
@@ -383,7 +399,7 @@ final class PlaybackStore: ObservableObject {
 
     func retry() {
         guard currentTrack != nil else { return }
-        loadCurrent()
+        loadCurrent(resumeAt: currentTime)
     }
 
     /// 播放页下载：当前直链整首落盘到歌曲缓存（显式下载打开缓存开关）。
