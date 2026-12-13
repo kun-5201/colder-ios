@@ -375,14 +375,80 @@ actor WallpaperService {
         }
     }
 
-    nonisolated static func pickSplashVideo(from videos: [WallpaperVideo], landscape: Bool) -> WallpaperVideo? {
-        let oriented = videos.filter { v in
-            v.width == 0 || (landscape ? v.width >= v.height : v.height >= v.width)
+    // MARK: 按设备型号/屏幕适配选视频（开幕/横幅/控制器共用）
+    // 不同 iPhone 屏幕像素与比例不同（刘海/灵动岛/各档分辨率）：
+    // 按 nativeBounds 实际像素选——方向对、比例接近设备比例、
+    // 分辨率优先刚好覆盖设备像素的 2K/4K 档，不拿低清硬拉、
+    // 也不无脑上 8K 烧流量；aspectFill 铺满不拉伸不留黑边。
+
+    nonisolated static func deviceScreenPixels(landscape: Bool) -> (Int, Int) {
+        let b = UIScreen.main.nativeBounds
+        let w = Int(b.width), h = Int(b.height)
+        // nativeBounds 恒为竖屏方向；横屏交换。
+        return landscape ? (max(w, h), min(w, h)) : (min(w, h), max(w, h))
+    }
+
+    nonisolated static func deviceScore(_ v: WallpaperVideo, landscape: Bool) -> Double {
+        let (dw, dh) = deviceScreenPixels(landscape: landscape)
+        guard v.width > 0, v.height > 0 else { return 50 }
+        var score = 0.0
+        let videoLandscape = v.width >= v.height
+        if videoLandscape != landscape { score += 10 }
+        let aspectDiff = abs(log((Double(v.width) / Double(v.height)) / (Double(dw) / Double(dh))))
+        score += aspectDiff * 4
+        let deviceLong = Double(max(dw, dh))
+        let videoLong = Double(max(v.width, v.height))
+        if videoLong >= deviceLong {
+            // 覆盖设备像素：越接近越好（2K/4K 优先于 8K）。
+            score += log(videoLong / deviceLong) * 0.6
+        } else {
+            // 低于设备像素会糊：重罚，宁可换一条。
+            score += log(deviceLong / videoLong) * 3
         }
-        let pool = oriented.isEmpty ? videos : oriented
-        // 全量池里随机挑，不再恒选最高档同一条；每次启动换一条
-        // 由 SplashView 的上次地址排除保证。
-        return pool.randomElement()
+        return score
+    }
+
+    nonisolated static func sortedForDevice(_ videos: [WallpaperVideo],
+                                            landscape: Bool) -> [WallpaperVideo] {
+        videos.sorted { deviceScore($0, landscape: landscape) < deviceScore($1, landscape: landscape) }
+    }
+
+    /// 从池里按设备适配挑一条（评分前列里随机，排除已用过的，
+    /// 保证换新不重复）；日志记设备像素/选中分辨率/来源。
+    nonisolated static func pickForDevice(from videos: [WallpaperVideo], landscape: Bool,
+                                          excluding: Set<URL> = [],
+                                          scene: String) -> WallpaperVideo? {
+        let fresh = videos.filter { !excluding.contains($0.url) }
+        let pool = fresh.isEmpty ? videos : fresh
+        guard !pool.isEmpty else { return nil }
+        let ranked = sortedForDevice(pool, landscape: landscape)
+        let picked = Array(ranked.prefix(8)).randomElement() ?? ranked[0]
+        let (dw, dh) = deviceScreenPixels(landscape: landscape)
+        AppLog.info("壁纸", "\(scene)按设备适配选视频 设备像素=\(dw)x\(dh) 横屏=\(landscape) 选中=\(picked.width)x\(picked.height) 来源=\(picked.url.host ?? "-")")
+        return picked
+    }
+
+    /// 控制器壁纸：哲风动态壁纸优先（用户本机 cookies 只存
+    /// Keychain、请求时带上，不埋包不记日志），哲风拿不到才
+    /// Looksets 兜底并如实记日志。
+    func fetchControllerWallpaper(landscape: Bool,
+                                  excluding: Set<URL> = []) async -> WallpaperVideo? {
+        loadIfNeeded()
+        let hao = await fetchHaoVideos(landscape: landscape)
+        if let picked = Self.pickForDevice(from: hao, landscape: landscape,
+                                           excluding: excluding, scene: "控制器哲风") {
+            return picked
+        }
+        AppLog.warn("壁纸", "控制器哲风壁纸拿不到（横屏=\(landscape)），退 Looksets 兜底")
+        let fallback = resolvedVideos(landscape: landscape) + Self.seedVideos(landscape: landscape)
+        return Self.pickForDevice(from: fallback, landscape: landscape,
+                                  excluding: excluding, scene: "控制器兜底")
+    }
+
+    nonisolated static func pickSplashVideo(from videos: [WallpaperVideo], landscape: Bool) -> WallpaperVideo? {
+        // 按设备型号/屏幕像素适配挑（每次启动换一条由
+        // SplashView 的上次地址排除保证）。
+        pickForDevice(from: videos, landscape: landscape, scene: "开幕")
     }
 
     private static func fetchText(_ urlString: String) async -> String? {
@@ -633,7 +699,13 @@ struct WallpaperBannerView: View {
                 // 日志）。哲风段打乱排前，Looksets 段打乱在后。
                 let hao = dedup.filter { $0.url.host?.contains("haowallpaper") == true }
                 let rest = dedup.filter { $0.url.host?.contains("haowallpaper") != true }
-                state.wallpapers = hao.shuffled() + rest.shuffled()
+                // 按设备屏幕适配排序（横幅为横版）：哲风段在前，
+                // 段内比例/分辨率越贴设备越靠前，前列打乱防恒定。
+                func deviceOrdered(_ pool: [WallpaperVideo]) -> [WallpaperVideo] {
+                    let ranked = WallpaperService.sortedForDevice(pool, landscape: true)
+                    return Array(ranked.prefix(24)).shuffled() + Array(ranked.dropFirst(24))
+                }
+                state.wallpapers = deviceOrdered(hao) + deviceOrdered(rest)
                 AppLog.info("壁纸", "横幅池就绪 条数=\(state.wallpapers.count)（全量目录后台解析中，池子持续长大）")
             } else {
                 AppLog.warn("壁纸", "壁纸列表为空，横幅走封面/渐变兜底")

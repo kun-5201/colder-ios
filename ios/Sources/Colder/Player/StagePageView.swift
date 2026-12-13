@@ -25,6 +25,11 @@ struct StagePageView: View {
     @State private var hudTask: Task<Void, Never>?
     @State private var isDraggingProgress = false
     @State private var dragProgress: Double = 0
+    /// 控制器壁纸（用户定：控制器里面的壁纸调取哲风壁纸）：
+    /// 打开齿轮控制器/选舞台面板时全屏垫哲风动态壁纸（静音），
+    /// 切歌/旋转换新一条不重复；哲风失败才兜底（日志如实记）。
+    @State private var controllerWallpaper: WallpaperVideo?
+    @State private var usedControllerWallpapers: Set<URL> = []
 
     private func closePanels() {
         showPicker = false
@@ -72,6 +77,20 @@ struct StagePageView: View {
                 }
 
                 if showPicker || showSettings {
+                    if let controllerWallpaper {
+                        LoopingVideoView(url: controllerWallpaper.url) {
+                            AppLog.warn("壁纸", "控制器哲风壁纸播放失败，换下一条")
+                            usedControllerWallpapers.insert(controllerWallpaper.url)
+                            loadControllerWallpaper(landscape: isLandscape)
+                        }
+                        .id(controllerWallpaper.url)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        Color.black.opacity(0.45).ignoresSafeArea()
+                            .allowsHitTesting(false)
+                    }
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture { closePanels() }
@@ -99,6 +118,22 @@ struct StagePageView: View {
             .animation(.easeOut(duration: 0.18), value: showPicker)
             .animation(.easeOut(duration: 0.18), value: showSettings)
             .animation(.easeOut(duration: 0.25), value: hudVisible)
+            .onChange(of: showSettings) { open in
+                if open { loadControllerWallpaper(landscape: isLandscape) }
+            }
+            .onChange(of: showPicker) { open in
+                if open { loadControllerWallpaper(landscape: isLandscape) }
+            }
+            .onChange(of: engine.currentTrack?.id) { _ in
+                if showSettings || showPicker {
+                    loadControllerWallpaper(landscape: isLandscape)
+                }
+            }
+            .onChange(of: isLandscape) { landscape in
+                if showSettings || showPicker {
+                    loadControllerWallpaper(landscape: landscape)
+                }
+            }
         }
         .background(Color.black)
         .navigationBarHidden(true)
@@ -113,6 +148,23 @@ struct StagePageView: View {
         }
         .onChange(of: showPicker) { _ in wakeHUD() }
         .onChange(of: showSettings) { _ in wakeHUD() }
+    }
+
+    /// 打开控制器/切歌/旋转时换一条新的哲风壁纸（按设备型号
+    /// 屏幕像素与横竖屏适配选规格，静音不引入第二个音频）。
+    private func loadControllerWallpaper(landscape: Bool) {
+        Task { @MainActor in
+            let picked = await WallpaperService.shared.fetchControllerWallpaper(
+                landscape: landscape, excluding: usedControllerWallpapers)
+            if let picked {
+                usedControllerWallpapers.insert(picked.url)
+                if usedControllerWallpapers.count > 24 { usedControllerWallpapers = [picked.url] }
+                controllerWallpaper = picked
+                AppLog.info("壁纸", "控制器壁纸已换 来源=\(picked.url.host ?? "-") 分辨率=\(picked.width)x\(picked.height) 横屏=\(landscape)")
+            } else {
+                AppLog.warn("壁纸", "控制器壁纸哲风与兜底都拿不到，保持舞台画面")
+            }
+        }
     }
 
     // MARK: - 浮层（九宫格选舞台 / 齿轮调节，同一外壳，互斥）
