@@ -751,6 +751,7 @@ extension NeteaseAPIService {
 }
 
 
+extension NeteaseAPIService {
     func postComment(for track: Track, content: String) async throws {
         guard !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty else {
             throw colderError("网易未登录，登录后才能发评论")
@@ -795,6 +796,7 @@ extension NeteaseAPIService {
             throw colderError("网易喜欢同步失败（code \(code)）\(cdStr(data, "message"))")
         }
     }
+}
 
 // MARK: - 歌手写真（eapi cloudsearch type=100 歌手 picUrl 大图）
 extension NeteaseAPIService {
