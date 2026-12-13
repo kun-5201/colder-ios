@@ -51,10 +51,34 @@ struct Track: Identifiable, Hashable, Codable {
 }
 
 // MARK: - 歌词
+struct LyricWord: Hashable {
+    var text: String
+    var start: Double
+    var duration: Double
+}
+
 struct LyricLine: Identifiable, Hashable {
     var id: Double { time }
     var time: Double
     var text: String
+    /// 逐字时间（yrc/qrc/krc/TTML syllable）；行级歌词为空。
+    var words: [LyricWord] = []
+    /// 翻译行（平台有翻译接口才填，没有留空不编）。
+    var translation: String = ""
+}
+
+/// 歌词开关 + 来源平台（用户定：开关默认开、持久化；来源可选
+/// 跟随当前平台或指定平台跨平台取词）。舞台与播放器共用开关。
+enum LyricsSettings {
+    static var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "colder.lyrics.enabled") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "colder.lyrics.enabled") }
+    }
+    /// "follow" 或 Platform.rawValue。
+    static var sourceRaw: String {
+        get { UserDefaults.standard.string(forKey: "colder.lyrics.source") ?? "follow" }
+        set { UserDefaults.standard.set(newValue, forKey: "colder.lyrics.source") }
+    }
 }
 
 // MARK: - 播放地址（带质量说明）

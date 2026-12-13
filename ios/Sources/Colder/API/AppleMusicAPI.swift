@@ -471,6 +471,7 @@ final class AppleMusicAPIService: PlatformService {
                 let (obj, status) = await catalog(
                     "/v1/catalog/\(sf)/songs/\(enc(track.sid))/\(kind)",
                     userTokenRequired: true)
+                AppLog.info("AppleMusic", "歌词请求 种类=\(kind) 店面=\(sf) HTTP=\(status)")
                 guard status == 200, let obj,
                       let first = cdArr(obj, "data").first else { continue }
                 let ttml = cdStr(cdDict(first, "attributes"), "ttml")
@@ -499,6 +500,10 @@ final class AppleMusicAPIService: PlatformService {
         var lines: [LyricLine] = []
         private var curBegin: Double?
         private var curText = ""
+        private var curWords: [LyricWord] = []
+        private var spanBegin: Double?
+        private var spanEnd: Double?
+        private var spanText = ""
 
         func parser(_ parser: XMLParser, didStartElement elementName: String,
                     namespaceURI: String?, qualifiedName qName: String?,
@@ -506,22 +511,41 @@ final class AppleMusicAPIService: PlatformService {
             if elementName == "p" {
                 curBegin = Self.ttmlSeconds(attributeDict["begin"])
                 curText = ""
+                curWords = []
+            } else if elementName == "span", curBegin != nil {
+                spanBegin = Self.ttmlSeconds(attributeDict["begin"])
+                spanEnd = Self.ttmlSeconds(attributeDict["end"])
+                spanText = ""
             } else if elementName == "br", curBegin != nil {
                 curText += " "
+                spanText += " "
             }
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
             if curBegin != nil { curText += string }
+            if spanBegin != nil { spanText += string }
         }
 
         func parser(_ parser: XMLParser, didEndElement elementName: String,
                     namespaceURI: String?, qualifiedName qName: String?) {
+            if elementName == "span", let sb = spanBegin {
+                let w = spanText
+                if !w.isEmpty {
+                    curWords.append(LyricWord(text: w, start: sb,
+                        duration: max(0.05, (spanEnd ?? sb + 0.3) - sb)))
+                }
+                spanBegin = nil; spanEnd = nil; spanText = ""
+                return
+            }
             guard elementName == "p", let begin = curBegin else { return }
             let text = curText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { lines.append(LyricLine(time: begin, text: text)) }
+            if !text.isEmpty {
+                lines.append(LyricLine(time: begin, text: text, words: curWords))
+            }
             curBegin = nil
             curText = ""
+            curWords = []
         }
 
         static func ttmlSeconds(_ raw: String?) -> Double? {

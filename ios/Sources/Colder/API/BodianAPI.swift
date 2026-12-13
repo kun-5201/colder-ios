@@ -318,6 +318,46 @@ final class BodianAPIService: PlatformService {
                                      with: "", options: .regularExpression)
     }
 
+    /// 波点逐字：行 [mm:ss.xx]<off,dur>字<off,dur>字（off 相对行首 ms）。
+    private static func bdWordLyrics(_ text: String) -> [LyricLine] {
+        var out: [LyricLine] = []
+        let tagRe = try? NSRegularExpression(pattern: #"<(-?\d+),(-?\d+)>"#)
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.replacingOccurrences(
+                of: "\[kuwo:[^\]]*\]", with: "", options: .regularExpression)
+            guard let close = line.firstIndex(of: "]"),
+                  line.hasPrefix("[") else { continue }
+            let stamp = String(line[line.index(after: line.startIndex)..<close])
+            let parts = stamp.split(separator: ":").map(String.init)
+            guard parts.count == 2, let mm = Double(parts[0]),
+                  let ss = Double(parts[1]) else { continue }
+            let lineStart = mm * 60 + ss
+            let content = String(line[line.index(after: close)...])
+            guard let tagRe else { continue }
+            let cns = content as NSString
+            let matches = tagRe.matches(in: content, range: NSRange(location: 0, length: cns.length))
+            guard !matches.isEmpty else { continue }
+            var words: [LyricWord] = []
+            for (i, m) in matches.enumerated() {
+                guard m.numberOfRanges == 3,
+                      let off = Double(cns.substring(with: m.range(at: 1))),
+                      let dur = Double(cns.substring(with: m.range(at: 2))) else { continue }
+                let ts = m.range.location + m.range.length
+                let te = i + 1 < matches.count ? matches[i + 1].range.location : cns.length
+                guard te > ts else { continue }
+                let w = cns.substring(with: NSRange(location: ts, length: te - ts))
+                if w.isEmpty { continue }
+                words.append(LyricWord(text: w, start: lineStart + off / 1000,
+                                       duration: max(0.05, dur / 1000)))
+            }
+            let joined = words.map(\.text).joined().trimmingCharacters(in: .whitespaces)
+            if !joined.isEmpty {
+                out.append(LyricLine(time: lineStart, text: joined, words: words))
+            }
+        }
+        return out.sorted { $0.time < $1.time }
+    }
+
     func lyrics(for track: Track) async throws -> [LyricLine] {
         do {
             let plain = "type=lyric&req=2&lrcx=1&rid=\(track.sid)&songname=&artist=&corp=kuwo&fromchannel=bodian"
@@ -332,6 +372,13 @@ final class BodianAPIService: PlatformService {
             guard let content,
                   let decoded = Data(base64Encoded: content),
                   let text = String(data: decoded, encoding: .utf8) else { return [] }
+            // 逐字：<offsetMs,durMs> 标签在行内，保留解析；
+            // 无标签退行级。翻译波点无接口，不编。
+            let wordLines = Self.bdWordLyrics(text)
+            if !wordLines.isEmpty {
+                AppLog.info("歌词", "波点逐字 \(wordLines.count) 行")
+                return wordLines
+            }
             let mainText = Self.bdDecodeLyrics(text)
             return parseLRC(mainText)
         } catch {
@@ -558,19 +605,36 @@ extension BodianAPIService {
         guard session != nil else { throw colderError("波点未登录，喜欢同步不了，先登录") }
         // 旧路径 /api/favorite/add 真机 HTTP 404（2026-12-13 日志），
         // 多候选路径依次试、逐路记码。
+        // 旧五路猜测全 404（真机日志）。本地探活：/api/service/
+        // music/fond 与 /api/service/music/collect 存在（未签名
+        // 回 402 而非 404），按签名 POST 多构造依次试、逐路记码，
+        // 成功回读 fond 歌单首数核对。
         var lastError: Error?
-        let verb = liked ? "add" : "delete"
-        for path in ["/api/service/favorite/\(verb)",
-                     "/api/user/favorite/\(verb)",
-                     "/api/music/favorite/\(verb)",
-                     "/api/favorite/song/\(verb)",
-                     "/api/favorite/\(verb)"] {
+        let attempts: [(String, [(String, String)], [String: Any]?)] = [
+            ("/api/service/music/fond", [("musicId", track.sid), ("rid", track.sid),
+                                         ("fond", liked ? "1" : "0")], nil),
+            ("/api/service/music/collect", [("musicId", track.sid), ("rid", track.sid),
+                                            ("collect", liked ? "1" : "0"),
+                                            ("type", liked ? "add" : "delete")], nil),
+            ("/api/service/music/fond", [], ["musicId": track.sid, "rid": track.sid,
+                                             "fond": liked ? 1 : 0]),
+            ("/api/service/music/collect", [], ["musicId": track.sid,
+                                                "action": liked ? "add" : "delete"]),
+        ]
+        for (path, params, body) in attempts {
             do {
-                let obj = try await call(path: path,
-                    params: [("rid", track.sid), ("musicId", track.sid),
-                             ("type", "song")], signed: true)
+                let obj = try await call(path: path, params: params, body: body,
+                                         signed: true,
+                                         method: body == nil ? "GET" : "POST")
                 AppLog.info("波点", "喜欢同步 liked=\(liked) \(path) code=\(cdInt(obj, "code"))")
-                return
+                if cdInt(obj, "code") == 200 {
+                    if let mine = try? await myPlaylists(),
+                       let fav = mine.first(where: { $0.name.contains("喜欢") }) {
+                        AppLog.info("波点", "喜欢同步后喜欢歌单首数=\(fav.trackCount)")
+                    }
+                    return
+                }
+                lastError = colderError("波点喜欢同步失败（code \(cdInt(obj, "code"))）")
             } catch {
                 lastError = error
                 AppLog.warn("波点", "喜欢同步 \(path) 失败：\(error.localizedDescription)")

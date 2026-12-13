@@ -856,7 +856,8 @@ final class KugouAPIService: PlatformService {
             let hasKrcHeader = bytes.count >= 4 && bytes.prefix(4) == Data("krc1".utf8)
             if contentType == 2 || !hasKrcHeader {
                 guard let text = String(data: bytes, encoding: .utf8), !text.isEmpty else { return [] }
-                return parseLRC(text)
+                let krc = parseKRC(text)
+                return krc.isEmpty ? parseLRC(text) : krc
             }
             guard let decoded = Self.krcDecode(content) else {
                 // KRC 解码失败（真机 1700 字节同型反复失败）退 fmt=lrc 明文。
@@ -879,7 +880,9 @@ final class KugouAPIService: PlatformService {
                 return []
             }
             AppLog.debug("歌词", "KRC 解码完成")
-            return parseLRC(krcToLrc(decoded))
+            let lines = parseKRC(decoded)
+            AppLog.info("歌词", "酷狗 KRC 逐字 \(lines.count) 行")
+            return lines.isEmpty ? parseLRC(krcToLrc(decoded)) : lines
         } catch {
             return []
         }
@@ -1499,7 +1502,7 @@ extension KugouAPIService {
         comps.queryItems = [
             ("r", "commentsv2/addcomment"),
             ("code", "fc4be23b4e972707f36b8a828a93ba8a"),
-            ("extdata", track.sid), ("content", content),
+            ("extdata", track.sid.lowercased()), ("content", content), ("mixsongid", track.extraId ?? ""),
             ("userid", login.userid), ("token", login.token),
             ("clienttime", String(Int(Date().timeIntervalSince1970))),
             ("mid", device.mid), ("appid", Self.liteAppid),
@@ -1560,20 +1563,26 @@ extension KugouAPIService {
         }
         var lastErr = 0
         if !listId.isEmpty {
-            let verb = liked ? "add_song" : "del_song"
-            let paths = ["/cloudlist.service/v5/\(verb)",
-                         "/cloudlist.service/v1/\(verb)",
-                         "/v5/\(verb)"]
-            let song: JVal = .o([("hash", .s(track.sid)),
+            // Coda 构造：/v6/add_song（删 /v4/delete_songs），
+            // body 带 list_ver/type/slow_upload/scene，资源行带
+            // number/size/sort/timelen/bitrate。旧 /cloudlist.service
+            // 前缀真机 404、/v5 err=20010（2026-12-13 日志）。
+            let paths = liked ? ["/v6/add_song", "/v5/add_song"]
+                              : ["/v4/delete_songs", "/v5/del_song"]
+            let song: JVal = .o([("number", .i(1)),
+                                 ("hash", .s(track.sid)),
                                  ("mixsongid", .i(Int(track.extraId ?? "") ?? 0)),
                                  ("name", .s("\(track.artist) - \(track.title)")),
-                                 ("album_id", .i(0))])
+                                 ("size", .i(0)), ("sort", .i(0)),
+                                 ("timelen", .i(Int(track.duration * 1000))),
+                                 ("bitrate", .i(0)), ("album_id", .i(0))])
             for path in paths {
                 let body: JVal = .o([("userid", .i(Int(login.userid) ?? 0)),
                                      ("token", .s(login.token)),
-                                     ("total_ver", .i(0)),
                                      ("listid", .i(Int(listId) ?? 0)),
-                                     ("list_id", .i(Int(listId) ?? 0)),
+                                     ("list_ver", .i(0)), ("type", .i(0)),
+                                     ("slow_upload", .i(1)),
+                                     ("scene", .s("false;null")),
                                      ("data", .a([song]))])
                 do {
                     let res = try await gateway(path: path, method: "POST",
@@ -1584,7 +1593,13 @@ extension KugouAPIService {
                     let status = Self.upstreamStatus(res.json)
                     lastErr = Self.upstreamErrorCode(res.json)
                     AppLog.info("酷狗", "喜欢同步 \(path) liked=\(liked) http=\(res.httpStatus) status=\(status) err=\(lastErr)")
-                    if res.httpStatus == 200, status == 1 { return }
+                    if res.httpStatus == 200, status == 1 {
+                        if let mine = try? await myPlaylists(),
+                           let fav = mine.first(where: { $0.name.contains("我喜欢") }) {
+                            AppLog.info("酷狗", "喜欢同步后我喜欢首数=\(fav.trackCount)")
+                        }
+                        return
+                    }
                 } catch {
                     AppLog.warn("酷狗", "喜欢同步 \(path) 请求失败：\(error.localizedDescription)")
                 }

@@ -499,7 +499,7 @@ struct PlaylistDetailView: View {
         isLoading = true
         loadError = nil
         tracks = await state.playlistTracks(playlist)
-        loadError = ColderLoadErrors.message(platform: playlist.platform, kind: .playlistTracks)
+        loadError = ColderLoadErrors.message(platform: playlist.platform, kind: .playlistTracks) ?? state.playlistError
         isLoading = false
     }
 }

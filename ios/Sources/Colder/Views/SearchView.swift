@@ -6,6 +6,8 @@ struct SearchView: View {
     @EnvironmentObject private var state: ColderState
     @FocusState private var focused: Bool
     @State private var searching = false
+    @State private var history: [String] =
+        UserDefaults.standard.stringArray(forKey: "colder.search.history") ?? []
 
     private var query: String {
         state.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,8 +121,56 @@ struct SearchView: View {
     }
 
     /// 空查询时的热门提示。
+    private func saveHistory(_ q: String) {
+        let word = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty else { return }
+        history.removeAll { $0 == word }
+        history.insert(word, at: 0)
+        if history.count > 20 { history = Array(history.prefix(20)) }
+        UserDefaults.standard.set(history, forKey: "colder.search.history")
+    }
+
     private var hotTips: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if !history.isEmpty {
+                HStack {
+                    Text("搜索历史")
+                        .font(.custom("Kun2017-Regular", size: 15))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("全部清空") {
+                        history = []
+                        UserDefaults.standard.removeObject(forKey: "colder.search.history")
+                    }
+                    .font(.custom("Kun2017-Regular", size: 13))
+                }
+                ForEach(history, id: \.self) { word in
+                    HStack {
+                        Button { state.searchText = word } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "clock")
+                                    .foregroundStyle(.secondary)
+                                Text(word)
+                                    .font(.custom("Kun2017-Regular", size: 15))
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            history.removeAll { $0 == word }
+                            UserDefaults.standard.set(history, forKey: "colder.search.history")
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("删除这条历史")
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
             Text("热门搜索")
                 .font(.custom("Kun2017-Regular", size: 15))
                 .foregroundStyle(.secondary)
@@ -157,6 +207,7 @@ struct SearchView: View {
             return
         }
         searching = true
+        saveHistory(query)
         await state.search(query)
         searching = false
     }

@@ -219,6 +219,8 @@ final class ColderState: ObservableObject {
         myPlaylists[platform] = m
     }
 
+    var playlistError: String? { platforms.lastPlaylistError }
+
     func playlistTracks(_ playlist: Playlist) async -> [Track] {
         await platforms.playlistTracks(playlist)
     }

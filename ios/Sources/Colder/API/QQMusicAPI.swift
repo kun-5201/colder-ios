@@ -517,7 +517,20 @@ final class QQMusicAPIService: PlatformService {
                                                  singerName: t.artist, interval: Int(t.duration))
                 let hex = cdStr(data, "lyric")
                 if let qrc = Self.qrcDecryptHex(hex), !qrc.isEmpty {
-                    let lines = parseLRC(Self.qrcToLrc(qrc))
+                    var lines = Self.qrcLines(qrc).map { ql in
+                        LyricLine(time: Double(ql.startMs) / 1000, text: ql.text,
+                                  words: ql.words.map {
+                                      LyricWord(text: $0.text,
+                                                start: Double($0.startMs) / 1000,
+                                                duration: max(0.05, Double($0.durMs) / 1000))
+                                  })
+                    }.filter { !$0.text.isEmpty }
+                    // 翻译 trans 同为 QRC 密文，解得开才并入。
+                    if let transHex = data["trans"] as? String,
+                       let transQrc = Self.qrcDecryptHex(transHex), !transQrc.isEmpty {
+                        let transLines = parseLRC(Self.qrcToLrc(transQrc))
+                        lines = mergeLyricTranslation(lines, translation: transLines)
+                    }
                     AppLog.debug("歌词", "QQ QRC 密文长度=\(hex.count) 明文长度=\(qrc.count) 解析 \(lines.count) 行")
                     if !lines.isEmpty { return lines }
                 } else {
@@ -623,13 +636,45 @@ final class QQMusicAPIService: PlatformService {
             idx = next
         }
         guard !bytes.isEmpty else { return nil }
-        let decrypted = qqTripleDESDecrypt(bytes, key: Array(qrcKey24.utf8))
-        guard let inflated = colderZlibInflate(Data(decrypted)),
-              let text = String(data: inflated, encoding: .utf8), !text.isEmpty else { return nil }
-        return text
+        // QQ 变体 3DES 先试；解不开退标准 3DES（CommonCrypto，
+        // ECB 无填充）再 inflate，真机 QRC 解密为空时多一条路。
+        let variants: [Data] = [
+            Data(qqTripleDESDecrypt(bytes, key: Array(qrcKey24.utf8))),
+            standardTripleDESDecrypt(bytes) ?? Data(),
+        ]
+        for decrypted in variants where !decrypted.isEmpty {
+            if let inflated = colderZlibInflate(decrypted),
+               let text = String(data: inflated, encoding: .utf8), !text.isEmpty {
+                return text
+            }
+            if let text = String(data: decrypted, encoding: .utf8),
+               text.contains("[") { return text }
+        }
+        AppLog.warn("歌词", "QQ QRC 两路解密都空 密文长度=\(clean.count)")
+        return nil
     }
 
     static let qrcKey24 = "!@#)(*$%123ZXC!@!@#)(NHL"
+
+    private static func standardTripleDESDecrypt(_ bytes: [UInt8]) -> Data? {
+        let key = Array(qrcKey24.utf8)
+        var out = Data(count: bytes.count + 8)
+        var moved = 0
+        let status: CCCryptorStatus = out.withUnsafeMutableBytes { outPtr in
+            bytes.withUnsafeBufferPointer { inPtr in
+                key.withUnsafeBufferPointer { keyPtr in
+                    CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithm3DES),
+                            CCOptions(kCCOptionECBMode),
+                            keyPtr.baseAddress, key.count, nil,
+                            inPtr.baseAddress, bytes.count,
+                            outPtr.baseAddress, out.count, &moved)
+                }
+            }
+        }
+        guard status == kCCSuccess, moved > 0 else { return nil }
+        out.count = moved
+        return out
+    }
 
     /// QQ 版 3DES 解密：DES-EDE 顺序 D(K3) → E(K2) → D(K1)，每组独立
     ///（ECB 式分组，末组不足 8 字节补 0）。
@@ -911,8 +956,16 @@ final class QQMusicAPIService: PlatformService {
            let tracks = await qqPlaylistTracksDir(dirId: dirId), !tracks.isEmpty {
             return tracks
         }
-        AppLog.warn("QQ歌单", "三路取曲都空 sid长度=\(disstid.count) ownerId长度=\(playlist.ownerId.count)")
-        return []
+        // 第四路：CgiGetDiss disstid=sid（公开歌单，Coda 同款；
+        // uniform_get_Dissinfo 对部分歌单回 code=10006，真机
+        // 《抖音DJ热歌》三路都空就是这型）。enc_host_uin 带凭证
+        // encryptUin（有才带），分页拉满。
+        if let tid = Int(disstid), tid > 0,
+           let tracks = await qqPlaylistTracksCgiDiss(tid: tid), !tracks.isEmpty {
+            return tracks
+        }
+        AppLog.warn("QQ歌单", "四路取曲都空 sid长度=\(disstid.count) ownerId长度=\(playlist.ownerId.count) 已登录=\(isLoggedIn)")
+        throw colderError("QQ 歌单歌曲取不到（接口回空/10006），点重试或换一张歌单")
     }
 
     /// 网页 CGI 取曲：GET c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg，
@@ -976,6 +1029,29 @@ final class QQMusicAPIService: PlatformService {
             if cdInt(data, "hasmore") != 1 { break }
             if total > 0 && songs.count >= total { break }
         }
+        guard !songs.isEmpty else { return nil }
+        return songs.compactMap { qqTrack($0) }
+    }
+
+    private func qqPlaylistTracksCgiDiss(tid: Int) async -> [Track]? {
+        var songs: [[String: Any]] = []
+        var begin = 0
+        for _ in 0..<10 {
+            var param: [String: Any] = ["disstid": tid, "dirid": 0, "tag": true,
+                "song_begin": begin, "song_num": 1000,
+                "userinfo": true, "orderlist": true,
+                "enc_host_uin": credential["encryptUin"] ?? ""]
+            if param["enc_host_uin"] as? String == "" { param["enc_host_uin"] = "" }
+            guard let data = try? await musicuAuth(
+                module: "music.srfDissInfo.DissInfo", method: "CgiGetDiss",
+                param: param) else { break }
+            let batch = cdArr(data, "songlist")
+            if batch.isEmpty { break }
+            songs.append(contentsOf: batch)
+            begin += batch.count
+            if cdInt(data, "hasmore") != 1 { break }
+        }
+        AppLog.info("QQ歌单", "CgiGetDiss disstid取曲 \(songs.count) 首")
         guard !songs.isEmpty else { return nil }
         return songs.compactMap { qqTrack($0) }
     }
@@ -1422,7 +1498,7 @@ extension QQMusicAPIService {
         }
         let code = cdInt(obj, "code")
         AppLog.info("QQ", "发评论 code=\(code) msg=\(cdStr(obj, "msg"))")
-        guard code == 0 else { throw colderError("QQ 发评论失败（code \(code)）\(cdStr(obj, "msg"))") }
+        guard code == 0 || code == 16 else { throw colderError("QQ 发评论失败（code \(code)）\(cdStr(obj, "msg"))") } // code=16 msg=发表成功（真机日志）
     }
 
     func reportListening(track: Track, seconds: Int) async throws {
@@ -1463,32 +1539,42 @@ extension QQMusicAPIService {
             songId = cdInt(detail, "id"); songType = cdInt(detail, "type")
         }
         guard songId > 0 else { throw colderError("QQ 喜欢同步：没拿到歌曲数字 id") }
-        // 「我喜欢」dirId=201。旧构造安卓 comm 真机四连 code=1101
-        // （2026-12-13 日志）：网页 comm 优先、安卓兜底，songType
-        // 原值/0/1 依次试（加歌幂等，重复加不产生重复行）。
+        // 「我喜欢」dirId=201。真机四连 code=1101 根因：参数用了
+        // v_songPair+tid，Coda/官方构造是 v_songInfo（无 tid）、
+        // songType=0、安卓 comm（ct11 设备 comm + qq/authst/
+        // tmeLoginType）。按此优先，网页 comm 与旧构造兜底逐路记码。
         let method = liked ? "AddSonglist" : "DelSonglist"
-        var types: [Int] = []
-        for t in [songType, 0, 1] where !types.contains(t) { types.append(t) }
+        let attempts: [(String, [String: Any], Bool)] = [
+            ("安卓comm v_songInfo", ["dirId": 201,
+                "v_songInfo": [["songId": songId, "songType": 0]]], false),
+            ("网页comm v_songInfo", ["dirId": 201,
+                "v_songInfo": [["songId": songId, "songType": 0]]], true),
+            ("安卓comm v_songInfo原type", ["dirId": 201,
+                "v_songInfo": [["songId": songId, "songType": songType]]], false),
+            ("安卓comm v_songPair旧构造", ["dirId": 201, "tid": 0,
+                "v_songPair": [["songId": songId, "songType": 0]]], false),
+        ]
         var lastError: Error?
-        for type in types {
-            let param: [String: Any] = ["dirId": 201, "tid": 0,
-                    "v_songPair": [["songId": songId, "songType": type]]]
-            for (name, attempt) in [
-                ("网页comm", { try await self.musicuWebAuth(
-                    module: "music.musicasset.PlaylistDetailWrite", method: method, param: param) }),
-                ("安卓comm", { try await self.musicuAuth(
-                    module: "music.musicasset.PlaylistDetailWrite", method: method, param: param) }),
-            ] as [(String, () async throws -> [String: Any])] {
-                do {
-                    let data = try await attempt()
-                    let ret = cdInt(data, "retCode")
-                    AppLog.info("QQ", "喜欢同步 liked=\(liked) \(name) songType=\(type) retCode=\(ret) 键=\(data.keys.sorted().joined(separator: ","))")
-                    if ret == 0 { return }
-                    lastError = colderError("QQ 喜欢同步失败（retCode \(ret)）")
-                } catch {
-                    lastError = error
-                    AppLog.warn("QQ", "喜欢同步 \(name) songType=\(type) 失败：\(error.localizedDescription)")
+        for (name, param, web) in attempts {
+            do {
+                let data = web
+                    ? try await musicuWebAuth(module: "music.musicasset.PlaylistDetailWrite", method: method, param: param)
+                    : try await musicuAuth(module: "music.musicasset.PlaylistDetailWrite", method: method, param: param)
+                let ret = cdInt(data, "retCode")
+                let result = cdDict(data, "result")
+                AppLog.info("QQ", "喜欢同步 liked=\(liked) \(name) retCode=\(ret) resultDirId=\(cdInt(result, "dirId")) resultTid长度=\(cdStrOrNum(result, "tid").count)")
+                if ret == 0 {
+                    // 成功后回读我喜欢首数核对真增加（记日志）。
+                    if let mine = try? await myPlaylists(),
+                       let fav = mine.first(where: { $0.name.contains("我喜欢") }) {
+                        AppLog.info("QQ", "喜欢同步后我喜欢首数=\(fav.trackCount)")
+                    }
+                    return
                 }
+                lastError = colderError("QQ 喜欢同步失败（retCode \(ret)）")
+            } catch {
+                lastError = error
+                AppLog.warn("QQ", "喜欢同步 \(name) 失败：\(error.localizedDescription)")
             }
         }
         throw lastError ?? colderError("QQ 喜欢同步失败")

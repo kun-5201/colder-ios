@@ -101,7 +101,7 @@ final class PlaybackStore: ObservableObject {
         }
         lyricsResolver = { [weak registry] track in
             guard let registry else { return [] }
-            return try await registry.service(for: track.platform).lyrics(for: track)
+            return try await registry.lyrics(for: track)
         }
         listeningReporter = { [weak registry] track, seconds in
             guard let registry else { return }
@@ -767,6 +767,12 @@ final class PlaybackStore: ObservableObject {
             self.updateLyricIndex()
             self.nowPlaying.writeNowPlaying()
         }
+    }
+
+    /// 切歌词来源/开关后立即重拉当前歌歌词。
+    func reloadLyrics() {
+        guard let track = currentTrack else { return }
+        fetchLyrics(track: track, gen: generation)
     }
 
     /// 取链编排：官方 → 云盘匹配 → 落雪兜底（Apple Music 只走官方试听）。

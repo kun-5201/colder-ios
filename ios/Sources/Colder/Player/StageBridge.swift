@@ -277,6 +277,8 @@ final class StageBridge: NSObject, ObservableObject {
     /// （下一句起点 = 本句结束；末句 6 秒）。无逐字数据，不带 chars。
     private func lyricSchedule() -> [[String: Any]] {
         guard let engine else { return [] }
+        // 歌词开关与播放器共用：关后舞台不下发歌词行。
+        guard LyricsSettings.enabled else { return [] }
         let lines = engine.lyrics
         return lines.enumerated().map { (i, line) in
             let start = line.time
@@ -287,7 +289,14 @@ final class StageBridge: NSObject, ObservableObject {
             } else {
                 dur = 6
             }
-            return ["t": start, "dur": dur, "text": line.text]
+            var row: [String: Any] = ["t": start, "dur": dur, "text": line.text]
+            if !line.words.isEmpty {
+                row["chars"] = line.words.map {
+                    ["t": $0.start, "dur": $0.duration, "text": $0.text]
+                }
+            }
+            if !line.translation.isEmpty { row["translation"] = line.translation }
+            return row
         }
     }
 

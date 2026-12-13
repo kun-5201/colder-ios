@@ -321,3 +321,98 @@ private func colderRawInflate(_ data: Data) -> Data? {
     }
     return nil
 }
+
+/// 逐字歌词解析（照开源流程：网易 yrc / 酷狗 krc / 汽水 KRC 形）。
+/// yrc 行：[startMs,durMs](s,d,0)字(s,d,0)字…
+func parseYRC(_ text: String) -> [LyricLine] {
+    var out: [LyricLine] = []
+    let lineRe = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\](.*)$"#)
+    let wordRe = try? NSRegularExpression(pattern: #"\((\d+),(\d+),\d+\)"#)
+    for raw in text.components(separatedBy: "\n") {
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let lineRe, let wordRe else { continue }
+        let ns = line as NSString
+        guard let m = lineRe.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges == 4,
+              let r1 = Range(m.range(at: 1), in: line),
+              let r3 = Range(m.range(at: 3), in: line) else { continue }
+        let startMs = Double(line[r1]) ?? 0
+        let content = String(line[r3])
+        let cns = content as NSString
+        let matches = wordRe.matches(in: content, range: NSRange(location: 0, length: cns.length))
+        var words: [LyricWord] = []
+        for (i, wm) in matches.enumerated() {
+            guard wm.numberOfRanges == 3,
+                  let sr = Range(wm.range(at: 1), in: content),
+                  let dr = Range(wm.range(at: 2), in: content) else { continue }
+            let textStart = wm.range.location + wm.range.length
+            let textEnd = i + 1 < matches.count ? matches[i + 1].range.location : cns.length
+            guard textEnd > textStart else { continue }
+            let wtext = cns.substring(with: NSRange(location: textStart, length: textEnd - textStart))
+            if wtext.isEmpty { continue }
+            words.append(LyricWord(text: wtext,
+                                   start: (Double(content[sr]) ?? startMs) / 1000,
+                                   duration: max(0.05, (Double(content[dr]) ?? 300) / 1000)))
+        }
+        let joined = words.map(\.text).joined()
+            .trimmingCharacters(in: .whitespaces)
+        if !joined.isEmpty {
+            out.append(LyricLine(time: startMs / 1000, text: joined, words: words))
+        }
+    }
+    return out.sorted { $0.time < $1.time }
+}
+
+/// krc 行：[startMs,durMs]<offMs,durMs,0>字<offMs,durMs,0>字…
+/// （酷狗 KRC 与汽水 lyric_entity 同形）。
+func parseKRC(_ text: String) -> [LyricLine] {
+    var out: [LyricLine] = []
+    let lineRe = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\](.*)$"#)
+    let wordRe = try? NSRegularExpression(pattern: #"<(\d+),(\d+),-?\d+>"#)
+    for raw in text.components(separatedBy: "\n") {
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let lineRe, let wordRe else { continue }
+        let ns = line as NSString
+        guard let m = lineRe.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges == 4,
+              let r1 = Range(m.range(at: 1), in: line),
+              let r3 = Range(m.range(at: 3), in: line) else { continue }
+        let startMs = Double(line[r1]) ?? 0
+        let content = String(line[r3])
+        let cns = content as NSString
+        let matches = wordRe.matches(in: content, range: NSRange(location: 0, length: cns.length))
+        var words: [LyricWord] = []
+        for (i, wm) in matches.enumerated() {
+            guard wm.numberOfRanges == 3,
+                  let sr = Range(wm.range(at: 1), in: content),
+                  let dr = Range(wm.range(at: 2), in: content) else { continue }
+            let textStart = wm.range.location + wm.range.length
+            let textEnd = i + 1 < matches.count ? matches[i + 1].range.location : cns.length
+            guard textEnd > textStart else { continue }
+            let wtext = cns.substring(with: NSRange(location: textStart, length: textEnd - textStart))
+            if wtext.isEmpty { continue }
+            words.append(LyricWord(text: wtext,
+                                   start: (startMs + (Double(content[sr]) ?? 0)) / 1000,
+                                   duration: max(0.05, (Double(content[dr]) ?? 300) / 1000)))
+        }
+        let joined = words.map(\.text).joined()
+            .trimmingCharacters(in: .whitespaces)
+        if !joined.isEmpty {
+            out.append(LyricLine(time: startMs / 1000, text: joined, words: words))
+        }
+    }
+    return out.sorted { $0.time < $1.time }
+}
+
+/// 把翻译 LRC 按时间对齐并入主歌词（容差 0.6 秒）。
+func mergeLyricTranslation(_ lines: [LyricLine], translation: [LyricLine]) -> [LyricLine] {
+    guard !translation.isEmpty else { return lines }
+    return lines.map { line in
+        var l = line
+        if let t = translation.min(by: { abs($0.time - line.time) < abs($1.time - line.time) }),
+           abs(t.time - line.time) < 0.6, t.text != line.text {
+            l.translation = t.text
+        }
+        return l
+    }
+}

@@ -33,6 +33,8 @@ private struct PlayerContentView: View {
     @State private var haoStatic: WallpaperVideo?
     @State private var usedHaoStatic: Set<URL> = []
     @State private var playerLandscape = false
+    @State private var lyricsOn = LyricsSettings.enabled
+    @State private var lyricSource = LyricsSettings.sourceRaw
     @State private var routeName = ""
     @State private var routeIsBluetooth = false
     @State private var downloadState = 0 // 0 未下 1 下载中 2 已下载
@@ -214,6 +216,32 @@ private struct PlayerContentView: View {
             }
             .accessibilityLabel("返回")
             Spacer()
+            Menu {
+                Toggle("歌词显示", isOn: $lyricsOn)
+                Picker("歌词来源", selection: $lyricSource) {
+                    Text("跟随当前平台").tag("follow")
+                    ForEach(Platform.allCases.filter { $0 != .lx }) { pf in
+                        Text(pf.displayName).tag(pf.rawValue)
+                    }
+                }
+            } label: {
+                Image(systemName: lyricsOn ? "text.quote" : "text.quote")
+                    .font(.system(size: 20))
+                    .foregroundStyle(lyricsOn ? albumColor : Color.white.opacity(0.5))
+                    .frame(width: 44, height: 44)
+                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+            }
+            .accessibilityLabel("歌词开关与来源")
+            .onChange(of: lyricsOn) { on in
+                LyricsSettings.enabled = on
+                AppLog.info("歌词", "歌词开关=\(on)（播放器与舞台共用）")
+                bridge.pushInit(force: true)
+            }
+            .onChange(of: lyricSource) { raw in
+                LyricsSettings.sourceRaw = raw
+                AppLog.info("歌词", "歌词来源切换=\(raw)，重拉当前歌")
+                engine.reloadLyrics()
+            }
             Button { showStagePage = true } label: {
                 Image(systemName: "tshirt.fill")
                     .font(.system(size: 24))
@@ -227,35 +255,64 @@ private struct PlayerContentView: View {
 
     // MARK: - 两行歌词：当前专辑色逐字，下一行灰
 
+    /// 当前行逐字高亮：已唱字专辑色、未唱字白 45%；无逐字数据
+    /// 整行专辑色。翻译行有才显示在当前行下。
+    private func highlightedLine(_ line: LyricLine, size: CGFloat) -> Text {
+        guard !line.words.isEmpty else {
+            return Text(line.text)
+                .font(.custom("Kun2017-Regular", size: size))
+                .foregroundColor(albumColor)
+        }
+        var out = Text("")
+        for w in line.words {
+            let sung = engine.currentTime >= w.start
+            out = out + Text(w.text)
+                .font(.custom("Kun2017-Regular", size: size))
+                .foregroundColor(sung ? albumColor : Color.white.opacity(0.45))
+        }
+        return out
+    }
+
     private func lyricBlock(compact: Bool) -> some View {
         let current = engine.lyrics.isEmpty ? -1
             : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
-        return VStack(spacing: compact ? 4 : 10) {
-            if current >= 0 {
-                Text(engine.lyrics[current].text)
-                    .font(.custom("Kun2017-Regular", size: compact ? 21 : 24))
-                    .foregroundStyle(albumColor)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(1).minimumScaleFactor(0.55)
-                    .frame(maxWidth: .infinity)
-                    .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
-                Text(current + 1 < engine.lyrics.count
-                     ? engine.lyrics[current + 1].text : " ")
-                    .font(.custom("Kun2017-Regular", size: compact ? 15 : 20))
-                    .foregroundStyle(Color.white.opacity(0.65))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(1).minimumScaleFactor(0.55)
-                    .frame(maxWidth: .infinity)
-                    .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
+        return Group {
+            if !lyricsOn {
+                Color.clear.frame(height: compact ? 44 : 64)
             } else {
-                Text("暂无歌词")
-                    .font(.custom("Kun2017-Regular", size: compact ? 19 : 22))
-                    .foregroundStyle(Color.white.opacity(0.6))
+                VStack(spacing: compact ? 4 : 10) {
+                    if current >= 0 {
+                        highlightedLine(engine.lyrics[current],
+                                        size: compact ? 21 : 24)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(1).minimumScaleFactor(0.55)
+                            .frame(maxWidth: .infinity)
+                            .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
+                        if !engine.lyrics[current].translation.isEmpty {
+                            Text(engine.lyrics[current].translation)
+                                .font(.custom("Kun2017-Regular", size: compact ? 13 : 16))
+                                .foregroundStyle(Color.white.opacity(0.75))
+                                .lineLimit(1).minimumScaleFactor(0.55)
+                        }
+                        Text(current + 1 < engine.lyrics.count
+                             ? engine.lyrics[current + 1].text : " ")
+                            .font(.custom("Kun2017-Regular", size: compact ? 15 : 20))
+                            .foregroundStyle(Color.white.opacity(0.65))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(1).minimumScaleFactor(0.55)
+                            .frame(maxWidth: .infinity)
+                            .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
+                    } else {
+                        Text("暂无歌词")
+                            .font(.custom("Kun2017-Regular", size: compact ? 19 : 22))
+                            .foregroundStyle(Color.white.opacity(0.6))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .onTapGesture {
+                    if current >= 0 { engine.seek(to: engine.lyrics[current].time) }
+                }
             }
-        }
-        .frame(maxWidth: .infinity)
-        .onTapGesture {
-            if current >= 0 { engine.seek(to: engine.lyrics[current].time) }
         }
     }
 
@@ -505,6 +562,32 @@ private struct PlayerContentView: View {
             }
             .accessibilityLabel("返回")
             Spacer()
+            Menu {
+                Toggle("歌词显示", isOn: $lyricsOn)
+                Picker("歌词来源", selection: $lyricSource) {
+                    Text("跟随当前平台").tag("follow")
+                    ForEach(Platform.allCases.filter { $0 != .lx }) { pf in
+                        Text(pf.displayName).tag(pf.rawValue)
+                    }
+                }
+            } label: {
+                Image(systemName: lyricsOn ? "text.quote" : "text.quote")
+                    .font(.system(size: 20))
+                    .foregroundStyle(lyricsOn ? albumColor : Color.white.opacity(0.5))
+                    .frame(width: 44, height: 44)
+                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+            }
+            .accessibilityLabel("歌词开关与来源")
+            .onChange(of: lyricsOn) { on in
+                LyricsSettings.enabled = on
+                AppLog.info("歌词", "歌词开关=\(on)（播放器与舞台共用）")
+                bridge.pushInit(force: true)
+            }
+            .onChange(of: lyricSource) { raw in
+                LyricsSettings.sourceRaw = raw
+                AppLog.info("歌词", "歌词来源切换=\(raw)，重拉当前歌")
+                engine.reloadLyrics()
+            }
             Button { showStagePage = true } label: {
                 Image(systemName: "tshirt.fill")
                     .font(.system(size: 26))
@@ -598,10 +681,10 @@ private struct PlayerContentView: View {
         let current = engine.lyrics.isEmpty ? -1
             : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
         return VStack(alignment: .leading, spacing: 4) {
-            if current >= 0 {
-                Text(engine.lyrics[current].text)
-                    .font(.custom("Kun2017-Regular", size: 22))
-                    .foregroundStyle(albumColor)
+            if !lyricsOn {
+                Color.clear.frame(height: 52)
+            } else if current >= 0 {
+                highlightedLine(engine.lyrics[current], size: 22)
                     .lineLimit(1).minimumScaleFactor(0.55)
                 Text(current + 1 < engine.lyrics.count
                      ? engine.lyrics[current + 1].text : " ")

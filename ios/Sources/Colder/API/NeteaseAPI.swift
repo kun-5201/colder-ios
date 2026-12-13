@@ -546,11 +546,22 @@ final class NeteaseAPIService: PlatformService {
             let data = try await weapiRequest("/song/lyric/v1",
                                               ["id": id, "cp": false, "lv": -1, "tv": -1, "rv": -1,
                                                "kv": -1, "yv": -1, "ytv": -1, "yrv": -1])
-            let main = cdStr(cdDict(data, "lrc"), "lyric")
-            if !main.isEmpty { return parseLRC(main) }
-            // 逐字 yrc 只在登录后下发；无行级 lrc 时用它转回行级。
+            // 逐字 yrc 优先（登录后下发），行级 lrc 回落；
+            // 翻译 tlyric/ytlyric 对齐并入（没有就不编）。
+            let trans = parseLRC(cdStr(cdDict(data, "tlyric"), "lyric"))
             let yrc = cdStr(cdDict(data, "yrc"), "lyric")
-            if !yrc.isEmpty { return parseLRC(yrcToLrc(yrc)) }
+            if !yrc.isEmpty {
+                let lines = parseYRC(yrc)
+                if !lines.isEmpty {
+                    AppLog.info("歌词", "网易 yrc 逐字 \(lines.count) 行 翻译=\(trans.count) 行")
+                    return mergeLyricTranslation(lines, translation: trans)
+                }
+            }
+            let main = cdStr(cdDict(data, "lrc"), "lyric")
+            if !main.isEmpty {
+                AppLog.info("歌词", "网易 lrc 行级（无 yrc 逐字）翻译=\(trans.count) 行")
+                return mergeLyricTranslation(parseLRC(main), translation: trans)
+            }
             return []
         } catch {
             return []

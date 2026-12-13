@@ -532,7 +532,9 @@ final class QishuiAPIService: PlatformService {
             if content.hasPrefix("[") {
                 let head = content.prefix(32)
                 if head.range(of: #"^\[\d+,\d+\]"#, options: .regularExpression) != nil {
-                    return parseLRC(krcToLrc(content))
+                    let lines = parseKRC(content)
+                    AppLog.info("歌词", "汽水官方逐字 \(lines.count) 行")
+                    return lines.isEmpty ? parseLRC(krcToLrc(content)) : lines
                 }
             }
             return parseLRC(content)
@@ -969,15 +971,15 @@ extension QishuiAPIService {
         }
         // 多路径依次试、逐路记错（旧版只抛最后一路「无法解析」，
         // 看不出哪条路回了什么，2026-12-13 日志）。
+        // Coda 目录真实接口：luna/pc/me/collection/media[/delete]
+        // （旧五路猜测路径真机全「无法解析」，2026-12-13 日志）。
         var lastError: Error?
+        let mediaPath = liked ? "/pc/me/collection/media/" : "/pc/me/collection/media/delete/"
         let attempts: [(String, [String: Any])] = [
-            ("/me/like/track/", ["track_id": track.sid, "liked": liked]),
-            ("/me/favorite/track/", ["track_id": track.sid, "liked": liked]),
-            ("/pc/action/", ["action": liked ? "like" : "unlike",
-                             "track_id": track.sid, "liked": liked]),
-            ("/me/collection/track/", ["track_id": track.sid,
-                                       "action": liked ? "add" : "remove"]),
-            ("/pc/track/like/", ["track_id": track.sid, "liked": liked]),
+            (mediaPath, ["media_id": track.sid, "media_type": 1]),
+            (mediaPath, ["track_id": track.sid, "type": 1]),
+            (mediaPath, ["id": track.sid, "media_type": "track"]),
+            ("/me/collection/media/", ["media_id": track.sid, "media_type": 1]),
         ]
         for (path, body) in attempts {
             do {
