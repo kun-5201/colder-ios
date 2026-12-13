@@ -450,6 +450,7 @@ private struct PlayerContentView: View {
                                 .foregroundStyle(Color.white.opacity(0.45))
                                 .lineLimit(1)
                         }
+                        landscapeLyrics
                         if let error = engine.errorMessage {
                             Button { engine.retry() } label: {
                                 Text(error).font(.custom("Kun2017-Regular", size: 13))
@@ -482,14 +483,46 @@ private struct PlayerContentView: View {
         }
     }
 
-    /// 词曲只从歌词头真实署名行取，没有就不显示，不编。
+    /// 横屏歌词两行：当前行专辑色、下一行灰白，左对齐不溢出。
+    private var landscapeLyrics: some View {
+        let current = engine.lyrics.isEmpty ? -1
+            : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
+        return VStack(alignment: .leading, spacing: 4) {
+            if current >= 0 {
+                Text(engine.lyrics[current].text)
+                    .font(.custom("Kun2017-Regular", size: 22))
+                    .foregroundStyle(albumColor)
+                    .lineLimit(1).minimumScaleFactor(0.55)
+                Text(current + 1 < engine.lyrics.count
+                     ? engine.lyrics[current + 1].text : " ")
+                    .font(.custom("Kun2017-Regular", size: 18))
+                    .foregroundStyle(Color.white.opacity(0.65))
+                    .lineLimit(1).minimumScaleFactor(0.55)
+            } else {
+                Text("暂无歌词")
+                    .font(.custom("Kun2017-Regular", size: 20))
+                    .foregroundStyle(Color.white.opacity(0.6))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
+    }
+
+    /// 词曲只从歌词真实署名行取（全行扫描，兼容同行作词/作曲、
+    /// 全角空格），没有就不显示，不编。
     private func credit(prefixes: [String]) -> String? {
-        for line in engine.lyrics.prefix(8) {
-            let text = line.text.trimmingCharacters(in: .whitespaces)
+        for line in engine.lyrics {
+            let text = line.text.replacingOccurrences(of: "\u{3000}", with: " ")
             for prefix in prefixes {
-                for sep in ["：", ":"] where text.hasPrefix(prefix + sep) {
-                    let name = String(text.dropFirst(prefix.count + 1))
-                        .trimmingCharacters(in: .whitespaces)
+                for sep in ["：", ":"] {
+                    guard let r = text.range(of: prefix + sep) else { continue }
+                    var name = String(text[r.upperBound...])
+                    for stop in ["作词", "作曲", "编曲", "制作", "演唱", "词：", "曲："] {
+                        if let sr = name.range(of: stop) {
+                            name = String(name[..<sr.lowerBound])
+                        }
+                    }
+                    name = name.trimmingCharacters(in: .whitespaces)
                     if !name.isEmpty { return name }
                 }
             }
