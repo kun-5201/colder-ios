@@ -29,6 +29,10 @@ private struct PlayerContentView: View {
     @State private var albumColor = Color(red: 1, green: 0.92, blue: 0.45)
     /// 歌手写真背景；nil 时哲风壁纸图补，再没有用封面。
     @State private var artistPhotoURL: URL?
+    /// 播放器背景：哲风 4K 静态壁纸（用户定静态、全屏铺满无横缝）。
+    @State private var haoStatic: WallpaperVideo?
+    @State private var usedHaoStatic: Set<URL> = []
+    @State private var playerLandscape = false
     @State private var routeName = ""
     @State private var routeIsBluetooth = false
     @State private var downloadState = 0 // 0 未下 1 下载中 2 已下载
@@ -73,6 +77,11 @@ private struct PlayerContentView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
+            .onChange(of: landscape) { newLandscape in
+                playerLandscape = newLandscape
+                loadHaoStatic()
+            }
+            .onAppear { playerLandscape = landscape }
         }
         .ignoresSafeArea()
         .background(Color.black.ignoresSafeArea())
@@ -86,6 +95,7 @@ private struct PlayerContentView: View {
             updateRoute()
             loadAlbumColor()
             loadArtistPhoto()
+            loadHaoStatic()
         }
         .onDisappear { bridge.detach() }
         .onChange(of: track?.id) { _ in
@@ -93,6 +103,7 @@ private struct PlayerContentView: View {
             artistPhotoURL = nil
             loadAlbumColor()
             loadArtistPhoto()
+            loadHaoStatic()
         }
         .onReceive(NotificationCenter.default.publisher(
             for: AVAudioSession.routeChangeNotification)) { _ in updateRoute() }
@@ -116,6 +127,7 @@ private struct PlayerContentView: View {
 
     /// 背景图：歌手写真优先，没有拿哲风壁纸图补，再没有用封面。
     private var backgroundURL: URL? {
+        if let haoStatic { return haoStatic.url }
         if let artistPhotoURL { return artistPhotoURL }
         let posters = wallpapers.compactMap { $0.posterURL }
         if !posters.isEmpty {
@@ -140,27 +152,31 @@ private struct PlayerContentView: View {
         }
     }
 
-    /// 写真完整显示：歌手写真多为方图，aspect-fill 铺满竖屏会
-    /// 等比放大数倍只剩局部（用户报「写真是放大的」）。改
-    /// aspect-fit 按原比例整张显示、不裁切不放大；空余处用
-    /// 同图模糊放大垫底，不留黑边。竖屏写真靠上，横屏居中。
+    private func loadHaoStatic() {
+        let landscape = playerLandscape
+        Task { @MainActor in
+            if let picked = await WallpaperService.shared.fetchPlayerStaticWallpaper(
+                landscape: landscape, excluding: usedHaoStatic) {
+                usedHaoStatic.insert(picked.url)
+                if usedHaoStatic.count > 24 { usedHaoStatic = [picked.url] }
+                haoStatic = picked
+            }
+        }
+    }
+
+    /// 背景全屏铺满（用户截图教训：aspect-fit 贴上半截在约
+    /// 37% 处留硬横缝、下半大片空区）。哲风静态壁纸/写真/封面
+    /// 一律 aspect-fill 全屏裁切铺满，无横缝无空区，渐变压暗
+    /// 保歌词与控制可读。
     private func fillBackground(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
             Color(red: 0.02, green: 0.04, blue: 0.10)
             if let url = backgroundURL {
                 AsyncImage(url: url) { phase in
                     if case .success(let image) = phase {
-                        ZStack {
-                            image.resizable().aspectRatio(contentMode: .fill)
-                                .frame(width: width * 1.25, height: height * 1.25)
-                                .clipped()
-                                .blur(radius: 36)
-                                .saturation(1.15)
-                                .overlay(Color.black.opacity(0.12))
-                            image.resizable().aspectRatio(contentMode: .fit)
-                                .frame(width: width, height: height,
-                                       alignment: width > height ? .center : .top)
-                        }
+                        image.resizable().aspectRatio(contentMode: .fill)
+                            .frame(width: width, height: height)
+                            .clipped()
                     } else { Color.clear }
                 }
                 .frame(width: width, height: height)

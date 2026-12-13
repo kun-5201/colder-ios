@@ -286,6 +286,67 @@ actor WallpaperService {
         return out
     }
 
+    /// 哲风 4K 静态壁纸（播放器背景，用户定静态不是动态）：
+    /// wpType=1 横版静态 / 2 竖版静态。优先原图 4K 档
+    /// （长边>=3840 或 rlevel>=4），按设备屏幕适配排序。
+    /// 如实：匿名 thumbPath 是约 890px 预览图，不是真 4K
+    /// 文件；日志记原图分辨率与预览档，不冒充。用户本机填
+    /// cookies 时请求带其账号（只存 Keychain、不记日志）。
+    private var haoStaticCache: [Bool: (Date, [WallpaperVideo])] = [:]
+    func fetchHaoStaticImages(landscape: Bool) async -> [WallpaperVideo] {
+        if let cached = haoStaticCache[landscape],
+           Date().timeIntervalSince(cached.0) < 1800, !cached.1.isEmpty {
+            return cached.1
+        }
+        var out: [WallpaperVideo] = []
+        var seen = Set<URL>()
+        let platforms = Platform.allCases.filter { $0 != .lx }
+        for page in 1...3 {
+            if page > 1 { try? await Task.sleep(nanoseconds: 1_300_000_000) }
+            let plain: [String: Any] = ["page": page, "rows": 12, "sortType": 3,
+                "wpType": landscape ? "1" : "2", "lbId": "", "isFavorites": false]
+            guard let rows = await Self.haoListRows(plain) else { break }
+            for row in rows {
+                guard let thumb = row["thumbPath"] as? String,
+                      let url = URL(string: "https://img.haowallpaper.com" + thumb),
+                      seen.insert(url).inserted else { continue }
+                let w = Int(row["rw"] as? String ?? "") ?? 0
+                let h = Int(row["rh"] as? String ?? "") ?? 0
+                let rl = (row["rlevel"] as? NSNumber)?.intValue ?? 0
+                out.append(WallpaperVideo(
+                    url: url, posterURL: url, title: "hao-static",
+                    platform: platforms[out.count % platforms.count],
+                    width: w, height: h, rlevel: rl))
+            }
+            if rows.isEmpty { break }
+        }
+        // 4K 优先：原图长边>=3840 或 rlevel>=4 排前，组内按设备适配。
+        let fourK = out.filter { max($0.width, $0.height) >= 3840 || $0.rlevel >= 4 }
+        let rest = out.filter { !(max($0.width, $0.height) >= 3840 || $0.rlevel >= 4) }
+        let ranked = Self.sortedForDevice(fourK, landscape: landscape)
+            + Self.sortedForDevice(rest, landscape: landscape)
+        AppLog.info("壁纸", "哲风静态壁纸 \(landscape ? "横版" : "竖版") \(ranked.count) 条 其中原图4K档=\(fourK.count) 已填cookies=\(HaoCookieStore.hasCookie)（预览图约890px，非真4K文件）")
+        if !ranked.isEmpty { haoStaticCache[landscape] = (Date(), ranked) }
+        return ranked
+    }
+
+    /// 播放器背景挑一张哲风静态图（排除已用，切歌换新不重复）。
+    func fetchPlayerStaticWallpaper(landscape: Bool,
+                                    excluding: Set<URL> = []) async -> WallpaperVideo? {
+        let pool = await fetchHaoStaticImages(landscape: landscape)
+        let fresh = pool.filter { !excluding.contains($0.url) }
+        let candidates = fresh.isEmpty ? pool : fresh
+        guard !candidates.isEmpty else {
+            AppLog.warn("壁纸", "播放器哲风静态壁纸拿不到，退歌手写真/封面全屏垫底")
+            return nil
+        }
+        // 候选已 4K 优先+设备适配排序，前列随机防恒定同一张。
+        let picked = Array(candidates.prefix(8)).randomElement() ?? candidates[0]
+        let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
+        AppLog.info("壁纸", "播放器哲风静态壁纸 设备像素=\(dw)x\(dh) 横屏=\(landscape) 原图=\(picked.width)x\(picked.height) rlevel=\(picked.rlevel) 来源=\(picked.url.host ?? "-") 预览档约890px")
+        return picked
+    }
+
     private static func haoListRows(_ plain: [String: Any]) async -> [[String: Any]]? {
         guard let jsonData = try? JSONSerialization.data(withJSONObject: plain),
               let json = String(data: jsonData, encoding: .utf8),
