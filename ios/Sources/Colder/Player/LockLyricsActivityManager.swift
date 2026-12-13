@@ -19,6 +19,17 @@ final class LockLyricsActivityManager {
     private var lastPushedKey: String?
     private var pendingState: Any?
     private var startGeneration = 0
+    // 灵动岛滚动帧 + 封面缩略图状态
+    private var lastTrack: Track?
+    private var lastLyrics: [LyricLine] = []
+    private var lastIndex = -1
+    private var lastPlaying = false
+    private var marqueeOffset = 0
+    private var marqueeLine = ""
+    private var marqueeTimer: Timer?
+    private var coverThumb: String?
+    private var coverThumbKey: String?
+    private var coverFetchKey: String?
 
     init() {
         // 清上次残留活动（App 被杀后卡可能还挂在锁屏）。
@@ -57,15 +68,23 @@ final class LockLyricsActivityManager {
     func push(track: Track?, lyrics: [LyricLine], index: Int, isPlaying: Bool) {
         guard #available(iOS 16.2, *) else { return }
         guard let track else { end(); return }
+        lastTrack = track; lastLyrics = lyrics; lastIndex = index; lastPlaying = isPlaying
         let l = Self.lines(lyrics: lyrics, index: index, fallbackTitle: track.title)
+        let pillSource = l.current.isEmpty ? track.title : l.current
+        if pillSource != marqueeLine { marqueeLine = pillSource; marqueeOffset = 0 }
+        ensureCoverThumb(track: track)
         let state = LockLyricsAttributes.ContentState(
             title: track.title, artist: track.artist,
             prevLine: l.prev, currentLine: l.current, nextLine: l.next,
             isPlaying: isPlaying,
-            coverURL: track.coverURL?.absoluteString)
+            coverURL: track.coverURL?.absoluteString,
+            coverThumb: coverThumbKey == track.coverURL?.absoluteString ? coverThumb : nil,
+            pillLine: Self.pillWindow(pillSource, offset: marqueeOffset))
         let key = [state.title, state.artist, state.prevLine, state.currentLine,
                    state.nextLine, state.isPlaying ? "1" : "0",
-                   state.coverURL ?? ""].joined(separator: "\n")
+                   state.coverURL ?? "", state.coverThumb ?? "",
+                   state.pillLine ?? ""].joined(separator: "\n")
+        updateMarqueeTimer(needsScroll: pillSource.count > Self.pillWindowChars && isPlaying)
         guard key != lastPushedKey else { return }
         lastPushedKey = key
         if let activity = activity as? Activity<LockLyricsAttributes> {
@@ -75,6 +94,74 @@ final class LockLyricsActivityManager {
             return
         }
         start(state: state)
+    }
+
+    static let pillWindowChars = 7
+    /// 滚动窗口：整行 + 一字空白循环，offset 每帧移一字。
+    static func pillWindow(_ line: String, offset: Int) -> String {
+        let chars = Array(line.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard chars.count > pillWindowChars else { return String(chars) }
+        let ring = chars + ["\u{3000}"]
+        let start = ((offset % ring.count) + ring.count) % ring.count
+        return String((0..<pillWindowChars).map { ring[(start + $0) % ring.count] })
+    }
+
+    private func updateMarqueeTimer(needsScroll: Bool) {
+        if needsScroll {
+            guard marqueeTimer == nil else { return }
+            marqueeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.lastPlaying, let track = self.lastTrack else { return }
+                    self.marqueeOffset += 1
+                    self.push(track: track, lyrics: self.lastLyrics,
+                              index: self.lastIndex, isPlaying: self.lastPlaying)
+                }
+            }
+        } else {
+            marqueeTimer?.invalidate(); marqueeTimer = nil
+        }
+    }
+
+    /// 主 App 下封面压成小 JPEG 随状态带给扩展（扩展自己下不可靠）。
+    private func ensureCoverThumb(track: Track) {
+        guard let url = track.coverURL, !url.absoluteString.isEmpty else {
+            coverThumb = nil; coverThumbKey = nil; return
+        }
+        let key = url.absoluteString
+        guard coverThumbKey != key, coverFetchKey != key else { return }
+        coverFetchKey = key
+        Task { @MainActor in
+            defer { if self.coverFetchKey == key { self.coverFetchKey = nil } }
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  let image = UIImage(data: data),
+                  let thumb = Self.makeThumb(image) else {
+                AppLog.warn("锁屏", "灵动岛封面缩略图生成失败")
+                return
+            }
+            self.coverThumb = thumb
+            self.coverThumbKey = key
+            AppLog.info("锁屏", "灵动岛封面缩略图就绪 \(thumb.count) 字符")
+            if let t = self.lastTrack, t.coverURL?.absoluteString == key {
+                self.push(track: t, lyrics: self.lastLyrics,
+                          index: self.lastIndex, isPlaying: self.lastPlaying)
+            }
+        }
+    }
+
+    /// 72px 起步压 JPEG，超 1800 字节逐级降尺寸/质量（状态总限 4KB）。
+    static func makeThumb(_ image: UIImage) -> String? {
+        for side in [72.0, 60.0, 48.0, 40.0] {
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
+            let scaled = renderer.image { _ in
+                image.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+            }
+            for quality in [0.55, 0.4, 0.3] {
+                if let data = scaled.jpegData(compressionQuality: quality), data.count <= 1800 {
+                    return data.base64EncodedString()
+                }
+            }
+        }
+        return nil
     }
 
     @available(iOS 16.2, *)
@@ -119,6 +206,8 @@ final class LockLyricsActivityManager {
     }
 
     func end() {
+        marqueeTimer?.invalidate(); marqueeTimer = nil
+        lastTrack = nil; lastPlaying = false
         lastPushedKey = nil
         pendingState = nil
         startGeneration += 1

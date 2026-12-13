@@ -16,9 +16,16 @@ struct LockLyricsAttributes: ActivityAttributes {
         var currentLine: String
         var nextLine: String
         var isPlaying: Bool
-        /// 专辑封面地址（灵动岛紧凑态右边圆形封面、展开左上封面）。
-        /// 扩展自己下载缓存——重签包没有 App Group 容器可用。
+        /// 专辑封面地址（兜底）。
         var coverURL: String? = nil
+        /// 主 App 下载压缩好的封面缩略图 base64（JPEG，<=约1.8KB）。
+        /// 扩展在 Live Activity 里 .task 下载不可靠（真机右边只显音符），
+        /// 重签包又没有 App Group，只能随状态带小图；总状态须 <4KB。
+        var coverThumb: String? = nil
+        /// 灵动岛紧凑态左边滚动窗口文字。主 App 每秒推一帧移一字——
+        /// Live Activity 里 TimelineView 动画会被系统冻结（真机歌词截断不动），
+        /// 只能靠状态推送滚动。展开/锁屏仍用 currentLine 整行。
+        var pillLine: String? = nil
     }
 
     /// 固定标识（attributes 起活动后不可变，只作占位）。

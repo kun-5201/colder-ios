@@ -21,7 +21,7 @@ struct ColderLockLyricsLiveActivity: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 8) {
-                        IslandCover(size: 40, coverURL: context.state.coverURL)
+                        IslandCover(size: 40, coverURL: context.state.coverURL, coverThumb: context.state.coverThumb)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(context.state.title)
@@ -47,7 +47,7 @@ struct ColderLockLyricsLiveActivity: Widget {
             } compactTrailing: {
                 // 右边：圆形专辑封面（同步读缓存，没缓存先音符，
                 // 后台下载好下一帧歌词推送时换上）。
-                IslandCoverSync(size: 28, coverURL: context.state.coverURL)
+                IslandCoverSync(size: 28, coverURL: context.state.coverURL, coverThumb: context.state.coverThumb)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } minimal: {
                 MarqueeLine(text: pillText(context.state),
@@ -58,6 +58,7 @@ struct ColderLockLyricsLiveActivity: Widget {
     }
 
     private func pillText(_ state: LockLyricsAttributes.ContentState) -> String {
+        if let pill = state.pillLine, !pill.isEmpty { return pill }
         let line = state.currentLine.trimmingCharacters(in: .whitespacesAndNewlines)
         return line.isEmpty ? state.title : line
     }
@@ -65,7 +66,7 @@ struct ColderLockLyricsLiveActivity: Widget {
     private func lockScreenCard(context: ActivityViewContext<LockLyricsAttributes>) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                IslandCoverSync(size: 22, coverURL: context.state.coverURL)
+                IslandCoverSync(size: 22, coverURL: context.state.coverURL, coverThumb: context.state.coverThumb)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 Text("\(context.state.title) - \(context.state.artist)")
                     .font(.caption2.weight(.semibold))
@@ -112,44 +113,15 @@ struct MarqueeLine: View {
     var windowChars: CGFloat = 6.5
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
-            let m = Self.metrics(for: text, pointSize: pointSize)
-            Text(m.scrollText)
-                .font(font.weight(.semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .offset(x: m.offset(at: timeline.date))
-                .frame(width: windowChars * m.charWidth, alignment: .leading)
-                .clipped()
-        }
-    }
-
-    private struct Metrics {
-        var scrollText: String
-        var charWidth: CGFloat
-        var periodSteps: Int
-
-        func offset(at date: Date) -> CGFloat {
-            guard periodSteps > 0 else { return 0 }
-            let step = Int(date.timeIntervalSinceReferenceDate) % periodSteps
-            return -CGFloat(step) * charWidth
-        }
-    }
-
-    private static func metrics(for text: String, pointSize: CGFloat) -> Metrics {
-        let clean = text.replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let line = clean.isEmpty ? "colder" : clean
-        let uiFont = UIFont.systemFont(ofSize: pointSize, weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [.font: uiFont]
-        let gap = "\u{3000}"
-        let charWidth = max((gap as NSString).size(withAttributes: attrs).width, 1)
-        let lineWidth = (line as NSString).size(withAttributes: attrs).width
-        let periodSteps = max(1, Int(round((lineWidth + charWidth) / charWidth)))
-        return Metrics(scrollText: String(repeating: gap + line, count: 4),
-                       charWidth: charWidth, periodSteps: periodSteps)
+        // 滚动帧由主 App 每秒推状态（pillLine 移一字）；这里只静态显示，
+        // TimelineView 在 Live Activity 里会被系统冻结，真机歌词截断不动。
+        Text(text)
+            .font(font.weight(.semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(width: windowChars * pointSize, alignment: .leading)
+            .clipped()
     }
 }
 
@@ -211,10 +183,14 @@ enum IslandCoverCache {
 struct IslandCoverSync: View {
     var size: CGFloat
     var coverURL: String?
+    var coverThumb: String? = nil
 
     var body: some View {
         Group {
-            if let coverURL, let image = IslandCoverCache.cachedImage(for: coverURL) {
+            if let coverThumb, let data = Data(base64Encoded: coverThumb),
+               let image = UIImage(data: data) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else if let coverURL, let image = IslandCoverCache.cachedImage(for: coverURL) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Image(systemName: "music.note")
@@ -237,11 +213,15 @@ struct IslandCoverSync: View {
 struct IslandCover: View {
     var size: CGFloat
     var coverURL: String?
+    var coverThumb: String? = nil
     @State private var image: UIImage?
 
     var body: some View {
         Group {
-            if let image {
+            if let coverThumb, let data = Data(base64Encoded: coverThumb),
+               let thumb = UIImage(data: data) {
+                Image(uiImage: thumb).resizable().scaledToFill()
+            } else if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Image(systemName: "music.note")
