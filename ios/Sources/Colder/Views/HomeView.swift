@@ -204,7 +204,7 @@ struct HomeView: View {
         loadExhausted = false
         isLoading = true
         loadFailed = false
-        await state.loadRecommendations(for: state.currentPlatform)
+        await state.loadRecommendations(for: state.currentPlatform, force: true, nextBatch: true)
         isLoading = false
         loadFailed = (state.recommendations[state.currentPlatform] ?? []).isEmpty
     }

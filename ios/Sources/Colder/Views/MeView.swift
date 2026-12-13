@@ -112,6 +112,42 @@ struct MeView: View {
                 }
 
                 Section {
+                    ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in
+                        Button {
+                            state.player.setSleepTimer(minutes: minutes)
+                        } label: {
+                            HStack {
+                                Text("\(minutes) 分钟后关闭")
+                                Spacer()
+                                if let deadline = state.player.sleepDeadline,
+                                   abs(deadline.timeIntervalSinceNow - Double(minutes) * 60) < 90 {
+                                    Text("剩余 \(max(0, Int(deadline.timeIntervalSinceNow / 60))) 分钟")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        state.player.setSleepAfterCurrent()
+                    } label: {
+                        HStack {
+                            Text("播完当前歌曲关闭")
+                            Spacer()
+                            if state.player.sleepAfterCurrent {
+                                Text("已设定").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if state.player.sleepDeadline != nil || state.player.sleepAfterCurrent {
+                        Button("取消定时关闭", role: .destructive) {
+                            state.player.cancelSleepTimer()
+                        }
+                    }
+                } header: {
+                    Text("定时关闭")
+                }
+
+                Section {
                     Toggle("缓存", isOn: $cacheEnabled)
                         .onChange(of: cacheEnabled) { ColderDiskCache.setEnabled($0) }
                     Picker("缓存上限", selection: $cacheLimitMB) {
