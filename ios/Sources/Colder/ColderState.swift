@@ -158,6 +158,16 @@ final class ColderState: ObservableObject {
             if nextBatch {
                 self.recommendationBatch[platform] = (self.recommendationBatch[platform] ?? 0) + 1
             }
+            // 先显示本地缓存，后台拉新数据替换（不是永不更新）。
+            if (self.recommendationPools[platform] ?? []).isEmpty {
+                let cached = self.platforms.cachedRecommend(for: platform)
+                if !cached.isEmpty {
+                    self.recommendationPools[platform] = cached
+                    self.recommendations[platform] = Self.dailyBatch(
+                        pool: cached, platform: platform, day: day,
+                        batch: self.recommendationBatch[platform] ?? 0)
+                }
+            }
             let fetched = await self.platforms.recommend(for: platform)
             var pool = self.recommendationPools[platform] ?? []
             if !fetched.isEmpty {
@@ -217,6 +227,11 @@ final class ColderState: ObservableObject {
 
     /// 歌单页：推荐歌单 + 我的歌单（未登录我的歌单为空，界面提示去“我”登录）。
     func loadPlaylists(for platform: Platform) async {
+        // 先显示本地缓存，后台拉新替换。
+        let cachedRec = platforms.cachedRecommendedPlaylists(for: platform)
+        if !cachedRec.isEmpty { recommendedPlaylists[platform] = cachedRec }
+        let cachedMine = platforms.cachedMyPlaylists(for: platform)
+        if !cachedMine.isEmpty { myPlaylists[platform] = cachedMine }
         async let rec = platforms.recommendedPlaylists(for: platform)
         async let mine = platforms.myPlaylists(for: platform)
         let (r, m) = await (rec, mine)
@@ -228,6 +243,10 @@ final class ColderState: ObservableObject {
 
     func playlistTracks(_ playlist: Playlist) async -> [Track] {
         await platforms.playlistTracks(playlist)
+    }
+
+    func cachedPlaylistTracks(_ playlist: Playlist) -> [Track] {
+        platforms.cachedPlaylistTracks(playlist)
     }
 
     func search(_ query: String) async {

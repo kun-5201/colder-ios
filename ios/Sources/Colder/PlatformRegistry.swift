@@ -1,5 +1,46 @@
 import Foundation
 
+/// 列表本地缓存（先显示缓存、后台拉新替换）：首页推荐/发现/
+/// 歌单列表与详情/排行榜落盘 Application Support，重启先读
+/// 立即显示，服务器有新数据再替换并更新缓存，不是永不更新。
+enum ListDiskCache {
+    private struct Wrapper<T: Codable>: Codable { var savedAt: Double; var items: [T] }
+    private static var dir: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory,
+                                                  in: .userDomainMask).first else { return nil }
+        let d = base.appendingPathComponent("colder/list-cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    private static func file(_ key: String) -> URL? {
+        let safe = key.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" }
+        return dir?.appendingPathComponent(String(safe) + ".json")
+    }
+    static func load<T: Codable>(_ key: String, as type: T.Type) -> [T] {
+        guard let f = file(key), let data = try? Data(contentsOf: f),
+              let w = try? JSONDecoder().decode(Wrapper<T>.self, from: data) else { return [] }
+        if !w.items.isEmpty {
+            AppLog.info("缓存", "命中 \(key) \(w.items.count) 条（后台刷新中）")
+        }
+        return w.items
+    }
+    static func save<T: Codable>(_ key: String, _ items: [T]) {
+        guard !items.isEmpty, let f = file(key),
+              let data = try? JSONEncoder().encode(
+                Wrapper(savedAt: Date().timeIntervalSince1970, items: items)) else { return }
+        try? data.write(to: f, options: .atomic)
+        AppLog.info("缓存", "已更新 \(key) \(items.count) 条")
+    }
+    static func invalidate(prefix: String) {
+        guard let dir, let files = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil) else { return }
+        for f in files where f.lastPathComponent.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: f)
+        }
+        AppLog.info("缓存", "已失效 \(prefix)*（登录态变化）")
+    }
+}
+
 /// 平台服务注册表：各平台实现在 API/ 里注册进来；
 /// 未注册的平台走占位服务（返回空推荐，取链抛错后由播放器走 LX 兜底）。
 @MainActor
@@ -15,8 +56,17 @@ final class PlatformRegistry {
     }
 
     /// 首页推荐：先读缓存，失败返回空（界面先显示文字，封面后渲染）
+    func cachedRecommend(for platform: Platform) -> [Track] {
+        ListDiskCache.load("recommend-\(platform.rawValue)", as: Track.self)
+    }
+
     func recommend(for platform: Platform) async -> [Track] {
-        (try? await service(for: platform).recommend()) ?? []
+        let fresh = (try? await service(for: platform).recommend()) ?? []
+        if !fresh.isEmpty {
+            ListDiskCache.save("recommend-\(platform.rawValue)", fresh)
+            return fresh
+        }
+        return cachedRecommend(for: platform)
     }
 
     func search(_ query: String, platform: Platform) async -> [Track] {
@@ -29,16 +79,37 @@ final class PlatformRegistry {
         return tracks
     }
 
+    func cachedRecommendedPlaylists(for platform: Platform) -> [Playlist] {
+        ListDiskCache.load("rec-playlists-\(platform.rawValue)", as: Playlist.self)
+    }
+    func cachedMyPlaylists(for platform: Platform) -> [Playlist] {
+        ListDiskCache.load("my-playlists-\(platform.rawValue)", as: Playlist.self)
+    }
+
     func recommendedPlaylists(for platform: Platform) async -> [Playlist] {
-        (try? await service(for: platform).recommendedPlaylists()) ?? []
+        let fresh = (try? await service(for: platform).recommendedPlaylists()) ?? []
+        if !fresh.isEmpty {
+            ListDiskCache.save("rec-playlists-\(platform.rawValue)", fresh)
+            return fresh
+        }
+        return cachedRecommendedPlaylists(for: platform)
     }
 
     func myPlaylists(for platform: Platform) async -> [Playlist] {
-        (try? await service(for: platform).myPlaylists()) ?? []
+        let fresh = (try? await service(for: platform).myPlaylists()) ?? []
+        if !fresh.isEmpty {
+            ListDiskCache.save("my-playlists-\(platform.rawValue)", fresh)
+            return fresh
+        }
+        return cachedMyPlaylists(for: platform)
     }
 
     /// 最近一次歌单取曲失败原因（界面显示真实原因，不假装暂无歌曲）。
     private(set) var lastPlaylistError: String?
+
+    func cachedPlaylistTracks(_ playlist: Playlist) -> [Track] {
+        ListDiskCache.load("playlist-\(playlist.platform.rawValue)-\(playlist.sid)", as: Track.self)
+    }
 
     func playlistTracks(_ playlist: Playlist) async -> [Track] {
         do {
@@ -47,11 +118,15 @@ final class PlatformRegistry {
             lastPlaylistError = tracks.isEmpty && playlist.trackCount > 0
                 ? "\(playlist.platform.displayName)歌单接口回空（应有 \(playlist.trackCount) 首），点重试"
                 : nil
-            return tracks
+            if !tracks.isEmpty {
+                ListDiskCache.save("playlist-\(playlist.platform.rawValue)-\(playlist.sid)", tracks)
+                return tracks
+            }
+            return cachedPlaylistTracks(playlist)
         } catch {
             AppLog.warn("歌单", "\(playlist.platform.displayName)《\(playlist.name)》取曲失败：\(error.localizedDescription)")
             lastPlaylistError = error.localizedDescription
-            return []
+            return cachedPlaylistTracks(playlist)
         }
     }
 

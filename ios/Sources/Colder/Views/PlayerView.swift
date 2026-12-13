@@ -31,6 +31,7 @@ private struct PlayerContentView: View {
     @State private var artistPhotoURL: URL?
     /// 播放器背景：哲风 4K 静态壁纸（用户定静态、全屏铺满无横缝）。
     @State private var haoStatic: WallpaperVideo?
+    @State private var haoStaticTrackKey = ""
     @State private var usedHaoStatic: Set<URL> = []
     @State private var playerLandscape = false
     @State private var lyricsOn = LyricsSettings.enabled
@@ -156,6 +157,11 @@ private struct PlayerContentView: View {
 
     private func loadHaoStatic() {
         let landscape = playerLandscape
+        // 一首歌只调取一次壁纸：同歌同方向已取过直接复用，
+        // 播放中/重进播放器不重复拉取下载，切下一首才换新。
+        let key = "\(track?.id ?? "")-\(landscape)"
+        guard haoStatic == nil || haoStaticTrackKey != key else { return }
+        haoStaticTrackKey = key
         Task { @MainActor in
             if let picked = await WallpaperService.shared.fetchPlayerStaticWallpaper(
                 landscape: landscape, excluding: usedHaoStatic) {

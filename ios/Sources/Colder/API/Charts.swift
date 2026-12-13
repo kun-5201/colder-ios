@@ -2,7 +2,7 @@ import Foundation
 
 /// 排行榜榜单（各平台官方榜单目录，2026-12-12 用户定：
 /// tab「最近」换「排行榜」，顶部切平台、列榜单、点榜单卡片式看歌）。
-struct ChartBoard: Identifiable, Hashable {
+struct ChartBoard: Identifiable, Hashable, Codable {
     var id: String { "\(platform.rawValue):\(sid)" }
     var sid: String
     var platform: Platform

@@ -78,8 +78,11 @@ struct ChartsView: View {
     private func reload() async {
         isLoading = true
         loadError = nil
+        let cached = ListDiskCache.load("charts-\(platform.rawValue)", as: ChartBoard.self)
+        if !cached.isEmpty { boards = cached; isLoading = false }
         do {
             boards = try await Charts.boards(platform: platform)
+            ListDiskCache.save("charts-\(platform.rawValue)", boards)
         } catch {
             boards = []
             loadError = (error as NSError).localizedDescription
@@ -208,8 +211,11 @@ struct ChartDetailView: View {
     private func reload() async {
         isLoading = true
         loadError = nil
+        let cached = ListDiskCache.load("chart-\(board.platform.rawValue)-\(board.sid)", as: Track.self)
+        if !cached.isEmpty { tracks = cached; isLoading = false }
         do {
             tracks = try await Charts.tracks(board: board)
+            ListDiskCache.save("chart-\(board.platform.rawValue)-\(board.sid)", tracks)
             isLoading = false
             if board.platform == .kugou { await enrichKugouCovers() }
             return

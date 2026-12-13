@@ -202,7 +202,7 @@ final class PlaybackStore: ObservableObject {
 
     private func configureAudioSession() {
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])  // 不混音：colder 是主播放 App，锁屏/系统岛控制器靠它成为 Now Playing
         } catch {
             // 后台音频失败不挡前台播放；错误留在日志里。
             AppLog.error("播放", "音频会话设置失败：\(error.localizedDescription)")

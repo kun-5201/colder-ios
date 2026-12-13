@@ -7,6 +7,9 @@ struct ColderApp: App {
     init() {
         // 日志最先启动：崩溃捕获 + 上次疑似崩溃标记（v1.0.4）。
         AppLog.start()
+        // 图片/封面磁盘缓存：下过的不重复下载（上限沿用系统回收）。
+        URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024,
+                                   diskCapacity: 512 * 1024 * 1024)
         // 灵动岛已删：启动清理旧版残留 Live Activity。
         LegacyLiveActivityCleanup.endAll()
         // CarPlay：包内已嵌 carplay-audio entitlement + scene 声明；

@@ -77,7 +77,9 @@ enum ColderKeychain {
             AppLog.error("Keychain", "凭证 JSON 编码失败 account=\(platform.rawValue)，未保存")
             return false
         }
-        return save(data: data, account: platform.rawValue)
+        let ok = save(data: data, account: platform.rawValue)
+        if ok { ListDiskCache.invalidate(prefix: "my-playlists-\(platform.rawValue)") }
+        return ok
     }
 
     static func load<T: Decodable>(_ type: T.Type, for platform: Platform) -> T? {
@@ -87,6 +89,7 @@ enum ColderKeychain {
 
     static func delete(for platform: Platform) {
         delete(account: platform.rawValue)
+        ListDiskCache.invalidate(prefix: "my-playlists-\(platform.rawValue)")
     }
 
     /// 设备标识（非账号凭证，如酷狗 GUID / 汽水 deviceId / 波点 deviceId）也放 Keychain，

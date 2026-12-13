@@ -86,7 +86,19 @@ final class NowPlayingCoordinator: ObservableObject {
                     guard let self else { return }
                     self.reassertRemoteCommands()
                     self.writeNowPlaying()
+                    // 点系统灵动岛进 App：正在播放时直接进播放器页，
+                    // 不停音乐（系统岛点按只前台 App，无 URL 回调）。
+                    if let store = self.store, store.currentTrack != nil, store.isPlaying {
+                        ColderState.shared.showPlayer = true
+                        AppLog.info("锁屏", "回前台且正在播放，进播放器页（点岛入口）")
+                    }
                 }
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
+            .sink { _ in
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+                MPNowPlayingInfoCenter.default().playbackState = .stopped
             }
             .store(in: &cancellables)
         reassertRemoteCommands()
@@ -113,8 +125,11 @@ final class NowPlayingCoordinator: ObservableObject {
 
     private func writeNowPlayingBody() {
         guard let store, let track = store.currentTrack else {
+            // 音乐停止/App 关闭：清 Now Playing，系统岛随之消失。
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
             lastTrackId = nil
+            AppLog.info("锁屏", "Now Playing 已清除（无当前歌曲），系统岛消失")
             return
         }
         reassertRemoteCommandsIfNeeded()
@@ -142,15 +157,20 @@ final class NowPlayingCoordinator: ObservableObject {
             info[MPMediaItemPropertyArtist] = track.artist
         }
         if !track.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = track.album }
-        if store.duration > 0 {
-            info[MPMediaItemPropertyPlaybackDuration] = store.duration
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = store.currentTime
+        let duration = store.duration > 0 ? store.duration : track.duration
+        if duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
         }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = store.currentTime
         // 静态图只挂归属本歌的那一张（缓存好的 artwork，不重解码）。
         if let art = lastArtwork, lastArtworkTrackId == track.id {
             info[MPMediaItemPropertyArtwork] = art
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = store.isPlaying ? .playing : .paused
+        if trackChanged {
+            AppLog.info("锁屏", "Now Playing 更新《\(track.title)》-\(track.artist) 平台=\(track.platform.displayName) 播放=\(store.isPlaying) 时长=\(Int(duration)) 封面=\(info[MPMediaItemPropertyArtwork] != nil)")
+        }
         lastTrackId = track.id
         // 封面还没到货（或换歌了）就去拉，到了补写一次；已拉取失败耗尽
         // 的歌不再重拉，在飞的同首歌不重复起取。

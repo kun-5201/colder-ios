@@ -498,6 +498,8 @@ struct PlaylistDetailView: View {
     private func reload() async {
         isLoading = true
         loadError = nil
+        let cached = state.cachedPlaylistTracks(playlist)
+        if !cached.isEmpty { tracks = cached; isLoading = false }
         tracks = await state.playlistTracks(playlist)
         loadError = ColderLoadErrors.message(platform: playlist.platform, kind: .playlistTracks) ?? state.playlistError
         isLoading = false

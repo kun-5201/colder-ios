@@ -91,7 +91,7 @@ struct StreamInfo {
 }
 
 // MARK: - 歌单
-struct Playlist: Identifiable, Hashable {
+struct Playlist: Identifiable, Hashable, Codable {
     var id: String { "\(platform.rawValue):\(sid)" }
     var sid: String
     var platform: Platform
