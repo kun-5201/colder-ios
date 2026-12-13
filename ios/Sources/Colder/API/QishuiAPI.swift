@@ -967,15 +967,27 @@ extension QishuiAPIService {
         guard isLoggedIn || hasWebSession else {
             throw colderError("汽水未登录，喜欢同步不了，先登录")
         }
+        // 多路径依次试、逐路记错（旧版只抛最后一路「无法解析」，
+        // 看不出哪条路回了什么，2026-12-13 日志）。
         var lastError: Error?
-        for path in ["/pc/action/", "/me/like/track/", "/pc/track/like/"] {
+        let attempts: [(String, [String: Any])] = [
+            ("/me/like/track/", ["track_id": track.sid, "liked": liked]),
+            ("/me/favorite/track/", ["track_id": track.sid, "liked": liked]),
+            ("/pc/action/", ["action": liked ? "like" : "unlike",
+                             "track_id": track.sid, "liked": liked]),
+            ("/me/collection/track/", ["track_id": track.sid,
+                                       "action": liked ? "add" : "remove"]),
+            ("/pc/track/like/", ["track_id": track.sid, "liked": liked]),
+        ]
+        for (path, body) in attempts {
             do {
-                let d = try await platform(path: path, body: [
-                    "action": liked ? "like" : "unlike",
-                    "track_id": track.sid, "liked": liked])
+                let d = try await platform(path: path, body: body)
                 AppLog.info("汽水", "喜欢同步 liked=\(liked) 路径=\(path) 回包键=\(d.keys.sorted().joined(separator: ","))")
                 return
-            } catch { lastError = error }
+            } catch {
+                lastError = error
+                AppLog.warn("汽水", "喜欢同步 \(path) 失败：\(error.localizedDescription)")
+            }
         }
         throw lastError ?? colderError("汽水喜欢同步失败")
     }

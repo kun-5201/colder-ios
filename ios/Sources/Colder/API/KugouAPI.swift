@@ -1519,6 +1519,15 @@ extension KugouAPIService {
         // 播放历史上报：client_playlist 行 A=3 长播(>120s)/A=4 短播，
         // 带实际收听秒数；回码记日志核对是否计入。
         let action = seconds > 120 ? 3 : 4
+        // 真机 http=502（2026-12-13 日志）：失败重试一次再判。
+        do { return try await reportListeningOnce(track: track, seconds: seconds, action: action) }
+        catch {
+            AppLog.warn("酷狗", "听歌时长上报首试失败：\(error.localizedDescription)，重试一次")
+            return try await reportListeningOnce(track: track, seconds: seconds, action: action)
+        }
+    }
+
+    private func reportListeningOnce(track: Track, seconds: Int, action: Int) async throws {
         let res = try await gateway(path: "/persnfm/v1/report_history", method: "POST",
             params: [:],
             body: .o([("clienttime", .i(Int(Date().timeIntervalSince1970))),

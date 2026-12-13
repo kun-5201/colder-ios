@@ -556,8 +556,26 @@ extension BodianAPIService {
 
     func setLiked(track: Track, liked: Bool) async throws {
         guard session != nil else { throw colderError("波点未登录，喜欢同步不了，先登录") }
-        let obj = try await call(path: liked ? "/api/favorite/add" : "/api/favorite/delete",
-            params: [("rid", track.sid), ("type", "song")], signed: true)
-        AppLog.info("波点", "喜欢同步 liked=\(liked) code=\(cdInt(obj, "code"))")
+        // 旧路径 /api/favorite/add 真机 HTTP 404（2026-12-13 日志），
+        // 多候选路径依次试、逐路记码。
+        var lastError: Error?
+        let verb = liked ? "add" : "delete"
+        for path in ["/api/service/favorite/\(verb)",
+                     "/api/user/favorite/\(verb)",
+                     "/api/music/favorite/\(verb)",
+                     "/api/favorite/song/\(verb)",
+                     "/api/favorite/\(verb)"] {
+            do {
+                let obj = try await call(path: path,
+                    params: [("rid", track.sid), ("musicId", track.sid),
+                             ("type", "song")], signed: true)
+                AppLog.info("波点", "喜欢同步 liked=\(liked) \(path) code=\(cdInt(obj, "code"))")
+                return
+            } catch {
+                lastError = error
+                AppLog.warn("波点", "喜欢同步 \(path) 失败：\(error.localizedDescription)")
+            }
+        }
+        throw lastError ?? colderError("波点喜欢同步失败")
     }
 }
