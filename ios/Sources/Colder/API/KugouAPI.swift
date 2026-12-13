@@ -432,7 +432,7 @@ final class KugouAPIService: PlatformService {
             // imgurl/flexible_cover 排在 pic 前：精选歌单行里 pic 是酷狗
             // 图标（kugouicon），真封面在 imgurl/flexible_cover
             // （2026-12-11 实测），先读 pic 会把图标当歌单封面。
-            value = cdFirstStr(raw, "sizable_cover", "Image", "image", "img", "imgurl", "flexible_cover", "pic", "picUrl", "cover", "coverUrl", "sizable_avatar")
+            value = cdFirstStr(raw, "sizable_cover", "Image", "image", "img", "imgurl", "img_url", "flexible_cover", "list_pic", "playlist_pic", "cover_pic", "pic_240", "pic240", "avatar", "user_pic", "pic", "picUrl", "cover", "coverUrl", "sizable_avatar")
         }
         guard !value.isEmpty else { return "" }
         let cover = value.trimmingCharacters(in: .whitespaces)
@@ -1109,7 +1109,18 @@ final class KugouAPIService: PlatformService {
             }
             return kugouPlaylist(item)
         }
-        AppLog.info("酷狗歌单", "我的歌单 \(interface) 原始=\(items.count) 滤掉专辑=\(filteredAlbums) 解析=\(playlists.count)")
+        AppLog.info("酷狗歌单", "我的歌单 \(interface) 原始=\(items.count) 滤掉专辑=\(filteredAlbums) 解析=\(playlists.count) 无封面=\(playlists.filter { $0.coverURL == nil }.count) 行键=\(items.first?.keys.sorted().joined(separator: ",") ?? "无")")
+        // 「我的喜欢」等行里常没封面字段：拿歌单第一首的封面补头像，
+        // 不留蓝占位。只补无封面的（最多几个），失败留空不挡列表。
+        var filled = playlists
+        for i in filled.indices where filled[i].coverURL == nil {
+            if let first = (try? await playlistTracks(filled[i]))?.first,
+               let cover = first.coverURL {
+                filled[i].coverURL = cover
+                AppLog.info("酷狗歌单", "歌单《\(filled[i].name)》无封面，已用首曲封面补")
+            }
+        }
+        let playlists = filled
         if !items.isEmpty && playlists.isEmpty && filteredAlbums < items.count {
             let text = "酷狗我的歌单解析失败：原始 \(items.count) 条无一可用（接口 \(interface)）"
             AppLog.error("酷狗歌单", text)

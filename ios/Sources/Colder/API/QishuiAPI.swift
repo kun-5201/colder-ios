@@ -560,15 +560,20 @@ final class QishuiAPIService: PlatformService {
         guard !id.isEmpty else { return nil }
         let display = cdDict(playlist, "display_info")
         var cover = ""
-        for dict in [cdDict(display, "cover"), cdDict(display, "cover_url"),
-                     cdDict(playlist, "cover"), cdDict(playlist, "cover_url"),
-                     cdDict(base, "cover"), cdDict(base, "cover_url")] where !dict.isEmpty {
+        // 真机 display_info 键：url_cover 才是封面对象（2026-12-13 日志
+        // display键含 url_cover，旧代码没读它，4 个歌单全无封面）。
+        for dict in [cdDict(display, "url_cover"), cdDict(display, "cover"),
+                     cdDict(display, "cover_url"),
+                     cdDict(playlist, "url_cover"), cdDict(playlist, "cover"),
+                     cdDict(playlist, "cover_url"),
+                     cdDict(base, "url_cover"), cdDict(base, "cover"),
+                     cdDict(base, "cover_url")] where !dict.isEmpty {
             cover = Self.qsPickCover(dict)
             if !cover.isEmpty { break }
         }
         if cover.isEmpty {
-            cover = cdFirstStr(display, "cover_url_str", "pic_url", "image_url")
-            if cover.isEmpty { cover = cdFirstStr(playlist, "cover_url_str", "pic_url", "image_url") }
+            cover = cdFirstStr(display, "url_cover", "cover_url_str", "pic_url", "image_url")
+            if cover.isEmpty { cover = cdFirstStr(playlist, "url_cover", "cover_url_str", "pic_url", "image_url") }
         }
         var name = cdFirstStr(base, "name", "title", "playlist_name")
         if name.isEmpty { name = cdFirstStr(playlist, "name", "title", "playlist_name") }
@@ -577,8 +582,9 @@ final class QishuiAPIService: PlatformService {
             sid: id, platform: .qishui,
             name: name.isEmpty ? "未命名歌单" : name,
             coverURL: cover.hasPrefix("https://") ? URL(string: cover) : nil,
-            trackCount: cdInt(base, "track_count") != 0 ? cdInt(base, "track_count")
-                : cdInt(base, "song_count"),
+            trackCount: [cdInt(base, "track_count"), cdInt(base, "song_count"),
+                         cdInt(cdDict(playlist, "resource_cnt"), "track_count"),
+                         cdInt(cdDict(playlist, "stats"), "track_count")].first { $0 != 0 } ?? 0,
             creator: cdFirstStr(base, "creator_name", "owner_name", "nickname"),
             ownerId: cdFirstStr(base, "owner_id", "creator_id", "user_id"),
             qishuiType: cdInt(base, "type")
@@ -605,6 +611,28 @@ final class QishuiAPIService: PlatformService {
         return nil
     }
 
+    /// 从回包里找歌单行：常见键 + 递归找含 base_info.id 的对象
+    /// （收藏回包层级各异，抖音收藏行可能多包一层）。
+    private static func playlistRows(_ data: [String: Any]) -> [[String: Any]] {
+        for key in ["playlists", "playlist_list", "mixed_collections",
+                    "collections", "items", "entities", "list"] {
+            let rows = cdArr(data, key)
+            if !rows.isEmpty { return rows }
+        }
+        var out: [[String: Any]] = []
+        func walk(_ v: Any, _ depth: Int) {
+            guard depth < 5 else { return }
+            if let d = v as? [String: Any] {
+                if findPlaylistBase(d) != nil { out.append(d); return }
+                for child in d.values { walk(child, depth + 1) }
+            } else if let a = v as? [Any] {
+                for child in a { walk(child, depth + 1) }
+            }
+        }
+        walk(data, 0)
+        return out
+    }
+
     /// 我的歌单：platform /me/playlist/（自建）+ /me/collection/mixed/
     /// （收藏，item_types ["playlist"]），count 100 + cursor 翻页
     /// （has_more/next_cursor），两路各自兜底、按 id 去重。
@@ -613,16 +641,27 @@ final class QishuiAPIService: PlatformService {
         guard isLoggedIn || hasWebSession else { return [] }
         var playlists: [Playlist] = []
         var seen = Set<String>()
-        for path in ["/me/playlist/", "/me/collection/mixed/"] {
+        // 自建 + 收藏（含抖音收藏歌单）：mixed 收藏多路试，item_types
+        // 只给 playlist 拿不到时再试不带类型/全类型，行结构递归找。
+        for path in ["/me/playlist/", "/me/collection/mixed/",
+                     "/me/collection/playlist/", "/me/favorite/playlist/"] {
             var cursor = ""
             for _ in 0..<20 {
                 do {
-                    let data = try await platform(path: path, body: [
+                    var data = try await platform(path: path, body: [
                         "count": 100, "cursor": cursor, "item_types": ["playlist"],
                     ])
-                    var rows = cdArr(data, "playlists")
-                    if rows.isEmpty { rows = cdArr(data, "playlist_list") }
-                    if rows.isEmpty { rows = cdArr(data, "mixed_collections") }
+                    var rows = Self.playlistRows(data)
+                    if rows.isEmpty && path != "/me/playlist/" && cursor.isEmpty {
+                        // 抖音收藏可能不在 playlist 类型下：不带类型再试。
+                        if let d2 = try? await platform(path: path, body: [
+                            "count": 100, "cursor": cursor]) {
+                            let r2 = Self.playlistRows(d2)
+                            AppLog.info("歌单", "汽水收藏 \(path) 不带类型行数=\(r2.count) 数据键=\(d2.keys.sorted().joined(separator: ","))")
+                            if !r2.isEmpty { data = d2; rows = r2 }
+                        }
+                    }
+                    AppLog.info("歌单", "汽水我的歌单 \(path) 数据键=\(data.keys.sorted().joined(separator: ",")) 行数=\(rows.count)")
                     if let first = rows.first {
                         let found = Self.findPlaylistBase(first)
                         AppLog.info("歌单", "汽水我的歌单 \(path) 行数=\(rows.count) 行键=\(first.keys.sorted().joined(separator: ",")) 歌单键=\(found?.0.keys.sorted().joined(separator: ",") ?? "无") base键=\(found?.1.keys.sorted().joined(separator: ",") ?? "无") display键=\(found.map { cdDict($0.0, "display_info").keys.sorted().joined(separator: ",") } ?? "无")")
@@ -641,6 +680,14 @@ final class QishuiAPIService: PlatformService {
                     AppLog.warn("歌单", "汽水我的歌单 \(path) 失败：\(error.localizedDescription) 登录态=ticket\(isLoggedIn ? "有" : "无")/网页cookie\(hasWebSession ? "有" : "无")")
                     break
                 }
+            }
+        }
+        // 无封面歌单拿第一首封面补头像，不留占位。
+        for i in playlists.indices where playlists[i].coverURL == nil {
+            let tracks = await playlistTracks(playlists[i])
+            if let cover = tracks.first?.coverURL {
+                playlists[i].coverURL = cover
+                AppLog.info("歌单", "汽水歌单《\(playlists[i].name)》无封面，已用首曲封面补")
             }
         }
         AppLog.info("歌单", "汽水我的歌单解析 \(playlists.count) 个，未命名 \(playlists.filter { $0.name == "未命名歌单" }.count) 个，无封面 \(playlists.filter { $0.coverURL == nil }.count) 个")
