@@ -80,21 +80,6 @@ private struct ExtPoolEntry: Codable {
 
 extension WallpaperService {
 
-    // MARK: 源速度记录（EMA，下次优先快的）
-
-    nonisolated static func recordSourceSpeed(_ source: String, ms: Int, count: Int) {
-        let key = "colder.wallpaper.speed.\(source)"
-        let old = UserDefaults.standard.double(forKey: key)
-        let ema = old > 0 ? old * 0.6 + Double(ms) * 0.4 : Double(ms)
-        UserDefaults.standard.set(ema, forKey: key)
-        AppLog.info("壁纸", "源竞速 \(source) 耗时=\(ms)ms 条数=\(count) 平均耗时=\(Int(ema))ms")
-    }
-
-    nonisolated static func sourceSpeedMs(_ source: String) -> Double {
-        let v = UserDefaults.standard.double(forKey: "colder.wallpaper.speed.\(source)")
-        return v > 0 ? v : 4000
-    }
-
     // MARK: 通用抓取（带 Referer/UA，撞挑战页识别）
 
     nonisolated static func extFetchText(_ urlString: String, referer: String,
@@ -384,52 +369,37 @@ extension WallpaperService {
         return out
     }
 
-    // MARK: 动态多源竞速组装
-
-    /// MoeWalls / MyLiveWallpapers / Looksets 并行调取，按
-    /// 实测耗时排序混排（快的占比高、慢的兜底在后）；全失败
-    /// 返回空，调用方才走哲风最后兜底。
+    // MARK: 动态多源固定顺序混排（用户 2026-12-14 定：不竞速）
+    // 速度实测（v1.0.41 真机日志）：Looksets 本地池 1ms、
+    // 视频起播约 1-2.5s 最快；MoeWalls 拉池 4.5-5.1s；
+    // MyLiveWallpapers 307 挑战失败。最快 Looksets 做主源
+    // （每轮取 3），MoeWalls/MyLiveWallpapers 各取 1 兜底
+    // 混排，哲风最后兜底（调用方）。不竞速、不记耗时排序。
+    // 结果缓存 30 分钟保池序稳定，切歌序号推进才真换一张。
     func raceDynamicPool(landscape: Bool, scene: String,
                          looksets: [WallpaperVideo]) async -> [WallpaperVideo] {
-        // 竞速结果缓存 30 分钟：池子顺序稳定，切歌序号推进
-        // 才真换一张；不再每 20 秒重排导致切歌换到同一张。
         let raceKey = "\(scene)-\(landscape)"
         if let cached = ExtWallpaperCache.shared.raceGet(raceKey), !cached.isEmpty {
             return cached
         }
-        let start = Date()
         async let moeTask: [WallpaperVideo] = moePool()
         async let mlwTask: [WallpaperVideo] = mlwPool()
-        // Looksets 是本地已解析池，耗时按本地读计。
-        let lookStart = Date()
-        let lookPool = looksets
-        let lookMs = max(1, Int(Date().timeIntervalSince(lookStart) * 1000))
         let moe = await moeTask
-        let moeMs = Int(Date().timeIntervalSince(start) * 1000)
         let mlw = await mlwTask
-        let mlwMs = Int(Date().timeIntervalSince(start) * 1000)
-        if !moe.isEmpty { Self.recordSourceSpeed("moewalls", ms: moeMs, count: moe.count) }
-        if !mlw.isEmpty { Self.recordSourceSpeed("mylivewallpapers", ms: mlwMs, count: mlw.count) }
-        if !lookPool.isEmpty { Self.recordSourceSpeed("looksets", ms: lookMs, count: lookPool.count) }
-
         var segments: [(String, [WallpaperVideo])] = []
+        if !looksets.isEmpty { segments.append(("looksets", looksets.shuffled())) }
         if !moe.isEmpty { segments.append(("moewalls", moe.shuffled())) }
         if !mlw.isEmpty { segments.append(("mylivewallpapers", mlw.shuffled())) }
-        if !lookPool.isEmpty { segments.append(("looksets", lookPool.shuffled())) }
-        segments.sort { Self.sourceSpeedMs($0.0) < Self.sourceSpeedMs($1.0) }
-        AppLog.info("壁纸", "\(scene)多源竞速 顺序=\(segments.map { "\($0.0)(\($0.1.count)条/平均\(Int(Self.sourceSpeedMs($0.0)))ms)" }.joined(separator: " > "))，哲风最后兜底未调")
+        AppLog.info("壁纸", "\(scene)多源混排 固定顺序=\(segments.map { "\($0.0)(\($0.1.count)条)" }.joined(separator: " > "))，哲风最后兜底未调")
         guard !segments.isEmpty else { return [] }
-        // 混排：最快源每轮取 3、次快取 2、最慢取 1，切歌
-        // 轮换时快的出现多、慢的也在池里兜底，不重复。
-        let weights = [3, 2, 1]
         var queues = segments.map { $0.1 }
         var merged: [WallpaperVideo] = []
         var seen = Set<URL>()
         var remaining = queues.reduce(0) { $0 + $1.count }
+        let weights = [3, 1, 1]
         while remaining > 0 {
-            for i in queues.indices {
-                let take = min(weights[min(i, weights.count - 1)], queues[i].count)
-                for _ in 0..<take {
+            for i in queues.indices where !queues[i].isEmpty {
+                for _ in 0..<min(weights[min(i, weights.count - 1)], queues[i].count) {
                     let v = queues[i].removeFirst()
                     remaining -= 1
                     if seen.insert(v.url).inserted { merged.append(v) }

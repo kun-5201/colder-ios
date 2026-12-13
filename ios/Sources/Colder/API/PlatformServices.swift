@@ -296,9 +296,17 @@ func yrcToLrc(_ yrc: String) -> String {
 func colderZlibInflate(_ data: Data) -> Data? {
     guard !data.isEmpty else { return nil }
     if let out = colderRawInflate(data) { return out }
-    if data.count > 6, data[0] == 0x78 {
-        return colderRawInflate(Data(data.dropFirst(2).dropLast(4)))
+    // zlib 包装（78 xx 头 + adler32 尾）：Apple COMPRESSION_ZLIB
+    // 实为 raw deflate，要剥头尾；QRC 密文 ECB 分组尾部还有
+    // 0 填充，剥 adler 前先去尾零，否则 deflate 流带垃圾尾
+    // 解不开（2026-12-14 QQ QRC 两路解密都空根因）。
+    var trimmed = data
+    while trimmed.last == 0 { trimmed.removeLast() }
+    if trimmed.count > 6, trimmed[0] == 0x78 {
+        if let out = colderRawInflate(Data(trimmed.dropFirst(2).dropLast(4))) { return out }
+        if let out = colderRawInflate(Data(trimmed.dropFirst(2))) { return out }
     }
+    if trimmed.count != data.count, let out = colderRawInflate(trimmed) { return out }
     return nil
 }
 

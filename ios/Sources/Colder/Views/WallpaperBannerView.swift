@@ -88,7 +88,7 @@ actor WallpaperService {
             landscape: true, scene: "首页横幅",
             looksets: resolvedVideos(landscape: true) + Self.seedVideos(landscape: true))
         if !raced.isEmpty {
-            AppLog.info("壁纸", "横幅池竞速共\(raced.count)条 目录总条数=\(catalog.count)")
+            AppLog.info("壁纸", "横幅池混排共\(raced.count)条 目录总条数=\(catalog.count)")
             return raced
         }
         AppLog.warn("壁纸", "横幅多源全失败，走哲风最后兜底")
@@ -112,7 +112,7 @@ actor WallpaperService {
             landscape: landscape, scene: "开幕",
             looksets: looksets + Self.seedVideos(landscape: landscape))
         if !raced.isEmpty {
-            AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")竞速池 \(raced.count) 条 目录总条数=\(catalog.count)")
+            AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")混排池 \(raced.count) 条 目录总条数=\(catalog.count)")
             return raced
         }
         AppLog.warn("开幕", "多源全失败，走哲风最后兜底")
@@ -440,7 +440,7 @@ actor WallpaperService {
             AppLog.info("壁纸", "播放器壁纸复用当前歌曲已取那张，不重新调取 横屏=\(landscape)")
             return cached
         }
-        // 动态源海报帧作静态壁纸（bizhi99 已删）：竞速池里
+        // 动态源海报帧作静态壁纸（bizhi99 已删）：混排池里
         // 有海报图的条目逐个试下载验像素，失败换下一张。
         loadIfNeeded()
         let raced = await raceDynamicPool(
@@ -977,7 +977,7 @@ actor WallpaperService {
             landscape: landscape, scene: "控制器",
             looksets: resolvedVideos(landscape: landscape) + Self.seedVideos(landscape: landscape))
         if let picked = Self.pickForDevice(from: raced, landscape: landscape,
-                                           excluding: excluding, scene: "控制器竞速") {
+                                           excluding: excluding, scene: "控制器混排") {
             return picked
         }
         AppLog.warn("壁纸", "控制器多源全失败，走哲风最后兜底 横屏=\(landscape)")

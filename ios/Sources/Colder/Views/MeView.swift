@@ -92,25 +92,6 @@ struct MeView: View {
 
                 Section {
                     NavigationLink {
-                        HaoCookieView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "photo.on.rectangle.angled")
-                                .foregroundStyle(.teal)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("哲风壁纸")
-                                Text(HaoCookieStore.hasCookie ? "已填 cookies（本机钥匙串）" : "填 cookies 用自己的哲风账号拉壁纸")
-                                    .font(.custom("Kun2017-Regular", size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("壁纸")
-                }
-
-                Section {
-                    NavigationLink {
                         AudioQualityPickerView(selection: $audioQuality) { quality in
                             AudioQuality.select(quality, source: "我的-默认音质")
                         }

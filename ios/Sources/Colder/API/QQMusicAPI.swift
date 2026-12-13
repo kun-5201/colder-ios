@@ -884,14 +884,17 @@ final class QQMusicAPIService: PlatformService {
             let rns = rest as NSString
             let matches = tagRe?.matches(in: rest, range: NSRange(location: 0, length: rns.length)) ?? []
             var words: [(startMs: Int, durMs: Int, text: String)] = []
-            for (i, tm) in matches.enumerated() {
+            // QRC 格式：字(起点,持续)字(起点,持续)，文字在
+            // 自己的时间标签之前（旧解析取标签后文字，逐字
+            // 整体错位一格）。
+            var cursor = 0
+            for tm in matches {
                 guard tm.numberOfRanges == 3,
                       let s = Int(rns.substring(with: tm.range(at: 1))),
                       let d = Int(rns.substring(with: tm.range(at: 2))) else { continue }
-                let textStart = tm.range.location + tm.range.length
-                let textEnd = (i + 1 < matches.count) ? matches[i + 1].range.location : rns.length
-                guard textEnd >= textStart else { continue }
-                let text = rns.substring(with: NSRange(location: textStart, length: textEnd - textStart))
+                let text = rns.substring(with: NSRange(location: cursor,
+                                                       length: tm.range.location - cursor))
+                cursor = tm.range.location + tm.range.length
                 guard !text.isEmpty else { continue }
                 words.append((startMs: s, durMs: d, text: text))
             }
@@ -1606,16 +1609,27 @@ extension QQMusicAPIService {
         if songId == 0, let detail = await songDetail(mid: track.sid) {
             songId = cdInt(detail, "id")
         }
-        let param: [String: Any] = ["songmid": track.sid, "song_id": songId,
+        // 500003=参数错误（真机日志）：多构造逐路试，逐路记码。
+        let now = Int(Date().timeIntervalSince1970)
+        let params: [(String, [String: Any])] = [
+            ("mid+时长", ["songmid": track.sid, "play_time": seconds]),
+            ("id+时长+时间戳", ["song_id": songId, "songmid": track.sid,
+                              "play_time": seconds, "timestamp": now]),
+            ("全字段", ["songmid": track.sid, "song_id": songId,
                       "play_time": seconds, "duration": Int(track.duration),
-                      "source": 1]
+                      "source": 1, "timestamp": now]),
+            ("驼峰", ["songMid": track.sid, "songId": songId,
+                     "playTime": seconds, "duration": Int(track.duration)]),
+        ]
         var lastError: Error?
-        for (name, attempt) in [
-            ("网页comm", { try await self.musicuWebAuth(
-                module: "music.recentPlay.RecentPlay", method: "ReportRecentPlay", param: param) }),
-            ("安卓comm", { try await self.musicuAuth(
-                module: "music.recentPlay.RecentPlay", method: "ReportRecentPlay", param: param) }),
-        ] as [(String, () async throws -> [String: Any])] {
+        var attempts: [(String, () async throws -> [String: Any])] = []
+        for (pname, param) in params {
+            attempts.append(("\(pname)/网页comm", { try await self.musicuWebAuth(
+                module: "music.recentPlay.RecentPlay", method: "ReportRecentPlay", param: param) }))
+            attempts.append(("\(pname)/安卓comm", { try await self.musicuAuth(
+                module: "music.recentPlay.RecentPlay", method: "ReportRecentPlay", param: param) }))
+        }
+        for (name, attempt) in attempts {
             do {
                 let data = try await attempt()
                 AppLog.info("QQ", "听歌时长上报 \(seconds)s \(name) 成功 键=\(data.keys.sorted().joined(separator: ","))")
