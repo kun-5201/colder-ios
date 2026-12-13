@@ -1,4 +1,5 @@
 import AVFoundation
+import MediaPlayer
 import Combine
 import Foundation
 import UIKit
@@ -85,6 +86,48 @@ final class PlaybackStore: ObservableObject {
     var listeningReporter: ((Track, Int) async throws -> Void)?
     /// 喜欢同步（锁屏/灵动岛收藏星用，bind 时接 registry）。
     var likeHandler: ((Track, Bool) async throws -> Void)?
+    /// 定时关闭：截止时间 / 播完当前歌曲。剩余时间界面显示，
+    /// 可取消；到时暂停并清锁屏控制器。
+    @Published var sleepDeadline: Date?
+    @Published var sleepAfterCurrent = false
+    private var sleepTask: Task<Void, Never>?
+
+    func setSleepTimer(minutes: Int?) {
+        sleepTask?.cancel(); sleepTask = nil
+        sleepAfterCurrent = false
+        guard let minutes else {
+            sleepDeadline = nil
+            AppLog.info("播放", "定时关闭已取消")
+            return
+        }
+        let deadline = Date().addingTimeInterval(Double(minutes) * 60)
+        sleepDeadline = deadline
+        AppLog.info("播放", "定时关闭 \(minutes) 分钟后")
+        sleepTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60_000_000_000)
+            guard let self, !Task.isCancelled, self.sleepDeadline == deadline else { return }
+            self.fireSleepTimer()
+        }
+    }
+
+    func setSleepAfterCurrent() {
+        sleepTask?.cancel(); sleepTask = nil
+        sleepDeadline = nil
+        sleepAfterCurrent = true
+        AppLog.info("播放", "定时关闭：播完当前歌曲")
+    }
+
+    func cancelSleepTimer() { setSleepTimer(minutes: nil) }
+
+    private func fireSleepTimer() {
+        sleepDeadline = nil
+        sleepAfterCurrent = false
+        AppLog.info("播放", "定时关闭到时，暂停并清锁屏控制器")
+        pause()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
+    }
+
     private var listenedTrack: Track?
     private var listenedSeconds: Double = 0
     private var lastTickTime: Double?
@@ -1068,6 +1111,11 @@ final class PlaybackStore: ObservableObject {
     /// 本首；随机挑一首；顺序下一首；全部循环绕回；到底停住）。
     private func handleTrackEnded() {
         guard currentTrack != nil else { return }
+        if sleepAfterCurrent {
+            flushListening()
+            fireSleepTimer()
+            return
+        }
         AppLog.info("播放", "一首播完《\(currentTrack?.title ?? "")》，切歌来源=播完，换壁纸")
         onTrackChanged?()
         flushListening()

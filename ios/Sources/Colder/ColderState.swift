@@ -183,7 +183,7 @@ final class ColderState: ObservableObject {
                 self.recommendations[platform] = Self.dailyBatch(
                     pool: pool, platform: platform, day: day, batch: batch)
             }
-            AppLog.info("推荐", "\(platform.displayName) 日期=\(day) 批次=\(batch) 拉回=\(fetched.count) 池=\(pool.count) 展示=\(self.recommendations[platform]?.count ?? 0) 首首=\(self.recommendations[platform]?.first?.title ?? "无")")
+            AppLog.info("推荐", "\(platform.displayName) 日期=\(day) 批次=\(batch) 拉回=\(fetched.count) 池=\(pool.count) 展示=\(self.recommendations[platform]?.count ?? 0) 首首=\(self.recommendations[platform]?.first?.title ?? "无") 更新时间=\(ISO8601DateFormatter().string(from: Date())) 强制=\(force)")
         }
         recommendationTasks[platform] = (id: id, task: task)
         await task.value

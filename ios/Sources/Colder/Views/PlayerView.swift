@@ -257,6 +257,34 @@ private struct PlayerContentView: View {
 
     // MARK: - 顶栏：左酷狗返回，右只舞台图标无文字
 
+
+    /// 右上角定时关闭按钮（用户定，替代歌词按钮）：点开选
+    /// 15/30/45/60/90 分钟或播完当前歌曲，可取消，显示剩余。
+    private var sleepTimerMenu: some View {
+        Menu {
+            ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in
+                Button("\(minutes) 分钟后关闭") {
+                    engine.setSleepTimer(minutes: minutes)
+                }
+            }
+            Button("播完当前歌曲关闭") { engine.setSleepAfterCurrent() }
+            if engine.sleepDeadline != nil || engine.sleepAfterCurrent {
+                Button("取消定时关闭", role: .destructive) {
+                    engine.cancelSleepTimer()
+                }
+            }
+        } label: {
+            Image(systemName: (engine.sleepDeadline != nil || engine.sleepAfterCurrent)
+                  ? "timer.circle.fill" : "timer")
+                .font(.system(size: 20))
+                .foregroundStyle((engine.sleepDeadline != nil || engine.sleepAfterCurrent)
+                                 ? albumColor : Color.white.opacity(0.85))
+                .frame(width: 44, height: 44)
+                .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+        }
+        .accessibilityLabel("定时关闭")
+    }
+
     private var topRow: some View {
         HStack {
             Button { dismiss() } label: {
@@ -268,22 +296,7 @@ private struct PlayerContentView: View {
             }
             .accessibilityLabel("返回")
             Spacer()
-            Menu {
-                Toggle("歌词显示", isOn: $lyricsOn)
-                Picker("歌词来源", selection: $lyricSource) {
-                    Text("跟随当前平台").tag("follow")
-                    ForEach(Platform.allCases.filter { $0 != .lx }) { pf in
-                        Text(pf.displayName).tag(pf.rawValue)
-                    }
-                }
-            } label: {
-                Image(systemName: lyricsOn ? "text.quote" : "text.quote")
-                    .font(.system(size: 20))
-                    .foregroundStyle(lyricsOn ? albumColor : Color.white.opacity(0.5))
-                    .frame(width: 44, height: 44)
-                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
-            }
-            .accessibilityLabel("歌词开关与来源")
+            sleepTimerMenu
             .onChange(of: lyricsOn) { on in
                 LyricsSettings.enabled = on
                 AppLog.info("歌词", "歌词开关=\(on)（播放器与舞台共用）")
@@ -518,6 +531,15 @@ private struct PlayerContentView: View {
                         }
                     }
                 }
+                Section("歌词") {
+                    Toggle("歌词显示", isOn: $lyricsOn)
+                    Picker("歌词来源", selection: $lyricSource) {
+                        Text("跟随当前平台").tag("follow")
+                        ForEach(Platform.allCases.filter { $0 != .lx }) { pf in
+                            Text(pf.displayName).tag(pf.rawValue)
+                        }
+                    }
+                }
                 Section {
                     Button {
                         pendingAddToPlaylist = true
@@ -665,22 +687,7 @@ private struct PlayerContentView: View {
             }
             .accessibilityLabel("返回")
             Spacer()
-            Menu {
-                Toggle("歌词显示", isOn: $lyricsOn)
-                Picker("歌词来源", selection: $lyricSource) {
-                    Text("跟随当前平台").tag("follow")
-                    ForEach(Platform.allCases.filter { $0 != .lx }) { pf in
-                        Text(pf.displayName).tag(pf.rawValue)
-                    }
-                }
-            } label: {
-                Image(systemName: lyricsOn ? "text.quote" : "text.quote")
-                    .font(.system(size: 20))
-                    .foregroundStyle(lyricsOn ? albumColor : Color.white.opacity(0.5))
-                    .frame(width: 44, height: 44)
-                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
-            }
-            .accessibilityLabel("歌词开关与来源")
+            sleepTimerMenu
             .onChange(of: lyricsOn) { on in
                 LyricsSettings.enabled = on
                 AppLog.info("歌词", "歌词开关=\(on)（播放器与舞台共用）")
