@@ -8,6 +8,7 @@ enum HaoCookieStore {
     private static let account = "haowallpaper-cookie"
     static var cookie: String? {
         let v = ColderKeychain.loadString(account: account)?
+            .components(separatedBy: .newlines).joined()
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return (v?.isEmpty == false) ? v : nil
     }
@@ -29,13 +30,29 @@ enum HaoCookieStore {
         for part in cookie.split(separator: ";") {
             let kv = part.split(separator: "=", maxSplits: 1)
             guard kv.count == 2 else { continue }
-            let name = kv[0].trimmingCharacters(in: .whitespaces)
-            let value = String(kv[1]).trimmingCharacters(in: .whitespaces)
+            let name = kv[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = String(kv[1]).trimmingCharacters(in: .whitespacesAndNewlines)
             if name == "token", !value.isEmpty { return value }
             if name == "userData", let t = tokenFromUserData(value) { return t }
         }
         // 整串就是 userData 值 / JSON 本身时也认（用户可能只粘了值）。
-        return tokenFromUserData(cookie.trimmingCharacters(in: .whitespacesAndNewlines))
+        if let t = tokenFromUserData(cookie.trimmingCharacters(in: .whitespacesAndNewlines)) { return t }
+        // 兜底：整串解码后正则找 "token":"..."（键名带换行/转义时也能抠）。
+        var text = cookie
+        for _ in 0..<4 {
+            guard let d = text.removingPercentEncoding, d != text else { break }
+            text = d
+        }
+        let unescaped = text.replacingOccurrences(of: "\\\"", with: "\"")
+        if let r = unescaped.range(of: #""token"\s*:\s*"([^"]+)""#, options: .regularExpression) {
+            let m = String(unescaped[r])
+            if let q1 = m.lastIndex(of: "\""), q1 > m.startIndex {
+                let start = m.index(after: m[..<q1].lastIndex(of: "\"") ?? m.startIndex)
+                let t = String(m[start..<q1])
+                if !t.isEmpty { return t }
+            }
+        }
+        return nil
     }
 
     private static func tokenFromUserData(_ raw: String) -> String? {
@@ -66,7 +83,7 @@ enum HaoCookieStore {
         cookie.split(separator: ";").compactMap { part in
             let kv = part.split(separator: "=", maxSplits: 1)
             guard kv.count == 2 else { return nil }
-            let name = kv[0].trimmingCharacters(in: .whitespaces)
+            let name = kv[0].trimmingCharacters(in: .whitespacesAndNewlines)
             return name.isEmpty ? nil : name
         }
     }
