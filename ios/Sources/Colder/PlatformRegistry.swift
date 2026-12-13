@@ -40,6 +40,16 @@ final class PlatformRegistry {
         try await service(for: track.platform).comments(for: track)
     }
 
+    /// 歌手写真：先本平台，拿不到按歌手名去网易歌手库查（写真是歌手
+    /// 本人的图，跨平台同一人）；再没有界面拿哲风壁纸补。
+    func artistPhoto(for track: Track) async -> URL? {
+        if let u = await service(for: track.platform).artistPhoto(for: track) { return u }
+        if track.platform != .netease {
+            return await service(for: .netease).artistPhoto(for: track)
+        }
+        return nil
+    }
+
     func streamURL(for track: Track) async throws -> StreamInfo {
         try await service(for: track.platform).streamURL(for: track)
     }

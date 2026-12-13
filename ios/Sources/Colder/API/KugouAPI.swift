@@ -1389,6 +1389,18 @@ extension KugouAPIService {
 // MARK: - 评论（网关 /mcomment/v1/cmtlist，须 mixsongid）
 extension KugouAPIService {
     func comments(for track: Track) async throws -> [SongComment] {
+        // 主路：mcomment 旧接口 extdata=歌曲 hash（=sid），匿名实测通
+        // （2026-12-13 本地实测回 list）。网关 cmtlist 真机回 15 字节
+        // 空包 status=0，只作兜底。
+        if track.sid.count == 32,
+           let url = URL(string: "https://mcomment.kugou.com/index.php?r=commentsv2/getCommentWithLike&code=fc4be23b4e972707f36b8a828a93ba8a&extdata=\(track.sid)&p=1&pagesize=30"),
+           let (data, resp) = try? await ColderHTTP.fetch(url: url, headers: [
+               "Referer": "https://www.kugou.com/", "User-Agent": "Mozilla/5.0"], timeout: 15),
+           resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) {
+            let out = Self.extractComments(cdArr(obj, "list"))
+            AppLog.info("酷狗", "评论取到 \(out.count) 条（旧接口）")
+            if !out.isEmpty { return out }
+        }
         var mix = track.extraId ?? ""
         if mix.isEmpty {
             // 旧队列/云盘歌没存 mixsongid：按歌名+歌手搜一遍，hash 对上取。
@@ -1417,6 +1429,16 @@ extension KugouAPIService {
         return out
     }
 
+    private static func commentTime(_ d: [String: Any]) -> TimeInterval {
+        let n = cdFirstInt(d, "time", "create_time")
+        if n > 0 { return TimeInterval(n) }
+        let s = cdStr(d, "addtime")
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f.date(from: s)?.timeIntervalSince1970 ?? 0
+    }
+
     /// 回包层级各版本不一：递归找带 content+昵称的字典归一化。
     private static func extractComments(_ obj: Any) -> [SongComment] {
         var out: [SongComment] = []; var seen = Set<String>()
@@ -1434,7 +1456,7 @@ extension KugouAPIService {
                         content: content,
                         likedCount: max(cdFirstInt(d, "like_count", "praise_count", "count"),
                                         cdInt(like, "count")),
-                        time: TimeInterval(cdFirstInt(d, "addtime", "time", "create_time")),
+                        time: Self.commentTime(d),
                         hot: cdInt(d, "is_hot") == 1))
                 }
                 for child in d.values { walk(child) }

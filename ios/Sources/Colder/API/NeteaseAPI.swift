@@ -740,6 +740,28 @@ extension NeteaseAPIService {
     }
 }
 
+// MARK: - 歌手写真（eapi cloudsearch type=100 歌手 picUrl 大图）
+extension NeteaseAPIService {
+    func artistPhoto(for track: Track) async -> URL? {
+        let name = track.artist.components(separatedBy: " / ").first?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        guard !name.isEmpty, name != "未知歌手" else { return nil }
+        guard let data = try? await eapiRequest("/cloudsearch/pc",
+              ["s": name, "type": 100, "limit": 5, "offset": 0, "total": true]) else { return nil }
+        let result = cdDict(data, "result")
+        let artists = cdArr(result, "artists")
+        let hit = artists.first { cdStr($0, "name") == name } ?? artists.first
+        guard let hit else { return nil }
+        var pic = cdFirstStr(hit, "picUrl", "img1v1Url")
+        if pic.hasPrefix("http://") { pic = "https://" + pic.dropFirst(7) }
+        guard !pic.isEmpty else { return nil }
+        // picUrl 带 ?param= 缩略参数时去掉拿原图，背景铺满不糊。
+        if let q = pic.firstIndex(of: "?") { pic = String(pic[..<q]) }
+        AppLog.info("网易", "歌手写真取到 《\(name)》")
+        return URL(string: pic)
+    }
+}
+
 // MARK: - 评论（官方接口 music.163.com/api/v1/resource/comments，匿名实测通）
 extension NeteaseAPIService {
     func comments(for track: Track) async throws -> [SongComment] {

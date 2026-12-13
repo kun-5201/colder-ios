@@ -9,12 +9,14 @@ import CoreImage
 /// 下一首/队列。无广告、无会员条，不多加。
 struct PlayerView: View {
     @EnvironmentObject private var state: ColderState
-    var body: some View { PlayerContentView(engine: state.player, platforms: state.platforms) }
+    var body: some View { PlayerContentView(engine: state.player, platforms: state.platforms, wallpapers: state.wallpapers) }
 }
 
 private struct PlayerContentView: View {
     @ObservedObject var engine: PlaybackStore
     let platforms: PlatformRegistry
+    /// 哲风壁纸池（写真拿不到时拿壁纸图补背景）。
+    var wallpapers: [WallpaperVideo] = []
     @Environment(\.dismiss) private var dismiss
     @StateObject private var bridge = StageBridge()
     @State private var showQueue = false
@@ -24,6 +26,8 @@ private struct PlayerContentView: View {
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
     @State private var albumColor = Color(red: 1, green: 0.92, blue: 0.45)
+    /// 歌手写真背景；nil 时哲风壁纸图补，再没有用封面。
+    @State private var artistPhotoURL: URL?
     @State private var routeName = ""
     @State private var routeIsBluetooth = false
     @State private var downloadState = 0 // 0 未下 1 下载中 2 已下载
@@ -80,11 +84,14 @@ private struct PlayerContentView: View {
             bridge.onSpaceKey = { engine.toggle() }
             updateRoute()
             loadAlbumColor()
+            loadArtistPhoto()
         }
         .onDisappear { bridge.detach() }
         .onChange(of: track?.id) { _ in
             downloadState = 0
+            artistPhotoURL = nil
             loadAlbumColor()
+            loadArtistPhoto()
         }
         .onReceive(NotificationCenter.default.publisher(
             for: AVAudioSession.routeChangeNotification)) { _ in updateRoute() }
@@ -99,20 +106,44 @@ private struct PlayerContentView: View {
 
     // MARK: - 背景：封面全屏
 
-    private var coverBackground: some View {
-        // 只显示一层：封面图本身。scaledToFill 不给 frame 会按原图
-        // 尺寸撑大 ZStack，把顶栏/歌名/两端按钮推出屏幕（真机截图
-        // 只剩喜欢/评论/上一首/下一首）——必须锁死屏宽高并裁切。
-        GeometryReader { geo in
+    /// 背景图：歌手写真优先，没有拿哲风壁纸图补，再没有用封面。
+    private var backgroundURL: URL? {
+        if let artistPhotoURL { return artistPhotoURL }
+        let posters = wallpapers.compactMap { $0.posterURL }
+        if !posters.isEmpty {
+            // 按歌定一张，同一首歌不跳图；切歌换一张。
+            let seed = abs((track?.id ?? "").hashValue)
+            return posters[seed % posters.count]
+        }
+        return track?.coverURL
+    }
+
+    private func loadArtistPhoto() {
+        guard let track else { return }
+        let id = track.id
+        Task { @MainActor in
+            let url = await platforms.artistPhoto(for: track)
+            if self.track?.id == id {
+                artistPhotoURL = url
+                AppLog.info("播放页", url == nil
+                    ? "无歌手写真，背景用哲风壁纸补 《\(track.artist)》"
+                    : "背景用歌手写真 《\(track.artist)》")
+            }
+        }
+    }
+
+    /// 按屏幕比例铺满：aspect-fill 等比放大裁切，锁死屏宽高，
+    /// 横竖屏都不拉伸变形、不留黑边。
+    private func fillBackground(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
             Color(red: 0.02, green: 0.04, blue: 0.10)
-            if let url = track?.coverURL {
+            if let url = backgroundURL {
                 AsyncImage(url: url) { phase in
                     if case .success(let image) = phase {
-                        image.resizable().scaledToFill()
+                        image.resizable().aspectRatio(contentMode: .fill)
                     } else { Color.clear }
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
+                .frame(width: width, height: height)
                 .clipped()
             }
             LinearGradient(stops: [
@@ -123,8 +154,13 @@ private struct PlayerContentView: View {
                 .init(color: .black.opacity(0.96), location: 1),
             ], startPoint: .top, endPoint: .bottom)
         }
-        .frame(width: geo.size.width, height: geo.size.height)
+        .frame(width: width, height: height)
         .clipped()
+    }
+
+    private var coverBackground: some View {
+        GeometryReader { geo in
+            fillBackground(width: geo.size.width, height: geo.size.height)
         }
         .ignoresSafeArea()
     }
@@ -411,9 +447,7 @@ private struct PlayerContentView: View {
     private func landscapeLayout(width: CGFloat, height: CGFloat, inset: EdgeInsets) -> some View {
         let cover = min((height - inset.top - inset.bottom) * 0.78, width * 0.36)
         return ZStack {
-            LinearGradient(colors: [Color(red: 0.01, green: 0.10, blue: 0.13),
-                                    Color(red: 0.0, green: 0.05, blue: 0.07)],
-                           startPoint: .top, endPoint: .bottom)
+            fillBackground(width: width, height: height)
                 .ignoresSafeArea()
             VStack(spacing: 0) {
                 landscapeTopRow

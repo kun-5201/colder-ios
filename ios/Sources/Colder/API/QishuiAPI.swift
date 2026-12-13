@@ -812,6 +812,45 @@ extension QishuiAPIService {
 // MARK: - 评论（汽水 luna 接口里没找到评论端点，如实说明不编）
 extension QishuiAPIService {
     func comments(for track: Track) async throws -> [SongComment] {
+        // 逐个试 luna/pc 评论路径（Coda 同族 /luna/pc/*）；回包递归找
+        // 带 content+昵称的字典归一化。都拿不到如实说明，不编假评论。
+        for path in ["/luna/pc/comment/list", "/luna/pc/track/comment/list",
+                     "/luna/pc/comments"] {
+            guard let d = try? await platform(path: path, body: [
+                "track_id": track.sid, "id": track.sid,
+                "cursor": "0", "count": 30, "limit": 30]) else { continue }
+            let out = Self.extractComments(d)
+            AppLog.info("汽水", "评论试 \(path) 取到 \(out.count) 条")
+            if !out.isEmpty { return out }
+        }
         throw colderError("汽水音乐暂无评论接口（官方 luna 接口未提供评论端点）")
+    }
+
+    private static func extractComments(_ obj: Any) -> [SongComment] {
+        var out: [SongComment] = []; var seen = Set<String>()
+        func walk(_ v: Any) {
+            if let d = v as? [String: Any] {
+                let content = cdFirstStr(d, "content", "text", "comment_content")
+                let user = cdDict(d, "user")
+                let nick = cdFirstStr(d, "nickname", "user_name", "nick").isEmpty
+                    ? cdFirstStr(user, "nickname", "name") : cdFirstStr(d, "nickname", "user_name", "nick")
+                if !content.isEmpty && !nick.isEmpty && seen.insert(nick + content).inserted {
+                    out.append(SongComment(
+                        id: cdFirstStr(d, "id", "comment_id", "cid").isEmpty
+                            ? nick + content : cdFirstStr(d, "id", "comment_id", "cid"),
+                        nickname: nick,
+                        avatarURL: URL(string: cdFirstStr(user, "avatar_url", "avatar", "pic")),
+                        content: content,
+                        likedCount: cdFirstInt(d, "like_count", "digg_count", "praise_count"),
+                        time: TimeInterval(cdFirstInt(d, "create_time", "time")),
+                        hot: false))
+                }
+                for child in d.values { walk(child) }
+            } else if let a = v as? [Any] {
+                for child in a { walk(child) }
+            }
+        }
+        walk(obj)
+        return out
     }
 }

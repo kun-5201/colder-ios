@@ -113,6 +113,8 @@ protocol PlatformService {
     func playlistTracks(_ playlist: Playlist) async throws -> [Track]
     /// 歌曲评论（没有官方接口的平台抛错如实说明，不编假评论）
     func comments(for track: Track) async throws -> [SongComment]
+    /// 歌手写真（播放页背景）；没有返回 nil，界面拿哲风壁纸补。
+    func artistPhoto(for track: Track) async -> URL?
 }
 
 /// 一条歌曲评论（各平台归一化；字段没有就空/0，不编）。
@@ -134,6 +136,7 @@ extension PlatformService {
     func comments(for track: Track) async throws -> [SongComment] {
         throw colderError("\(platform.displayName)暂无评论接口")
     }
+    func artistPhoto(for track: Track) async -> URL? { nil }
 }
 
 // MARK: - 壁纸视频（动态壁纸）

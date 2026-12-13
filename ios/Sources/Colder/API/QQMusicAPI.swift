@@ -1320,6 +1320,17 @@ extension QQMusicAPIService {
     }
 }
 
+// MARK: - 歌手写真（详情 singer mid -> T001 大图）
+extension QQMusicAPIService {
+    func artistPhoto(for track: Track) async -> URL? {
+        guard let detail = await songDetail(mid: track.sid) else { return nil }
+        let singers = cdArr(detail, "singer")
+        guard let mid = singers.first.map({ cdStr($0, "mid") }), !mid.isEmpty else { return nil }
+        AppLog.info("QQ", "歌手写真取到 《\(track.artist)》")
+        return URL(string: "https://y.gtimg.cn/music/photo_new/T001R800x800M000\(mid).jpg")
+    }
+}
+
 // MARK: - 评论（官方 fcg_global_comment_h5，匿名实测通；topid 须数字 songid）
 extension QQMusicAPIService {
     func comments(for track: Track) async throws -> [SongComment] {
