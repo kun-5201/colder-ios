@@ -140,7 +140,7 @@ struct PlaylistsView: View {
         crudBusy = true
         defer { crudBusy = false }
         do {
-            try await PlatformRegistry.shared.createPlaylist(name: name, platform: platform)
+            try await state.platforms.createPlaylist(name: name, platform: platform)
             crudMessage = "已新建歌单《\(name)》"
             await reload(force: true)
         } catch {
@@ -154,7 +154,7 @@ struct PlaylistsView: View {
         crudBusy = true
         defer { crudBusy = false }
         do {
-            try await PlatformRegistry.shared.deletePlaylist(playlist)
+            try await state.platforms.deletePlaylist(playlist)
             crudMessage = "已删除歌单《\(playlist.name)》"
             await reload(force: true)
         } catch {

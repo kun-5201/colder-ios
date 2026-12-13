@@ -569,10 +569,10 @@ final class KugouAPIService: PlatformService {
                                     params: ["last_time": String(Int(Date().timeIntervalSince1970)),
                                              "last_area": "gztx"],
                                     body: body, xRouter: "cloudlist.service.kugou.com")
-        let status = cdInt(res.json, "status")
-        AppLog.info("歌单", "酷狗新建歌单《\(name)》status=\(status) err=\(cdInt(res.json, "error_code"))")
+        let status = cdInt(res.json ?? [:], "status")
+        AppLog.info("歌单", "酷狗新建歌单《\(name)》status=\(status) err=\(cdInt(res.json ?? [:], "error_code"))")
         guard status == 1 else {
-            throw colderError("酷狗新建歌单失败 status=\(status) err=\(cdInt(res.json, "error_code"))")
+            throw colderError("酷狗新建歌单失败 status=\(status) err=\(cdInt(res.json ?? [:], "error_code"))")
         }
     }
 
@@ -597,10 +597,10 @@ final class KugouAPIService: PlatformService {
                                             params: ["last_time": String(Int(Date().timeIntervalSince1970)),
                                                      "last_area": "gztx"],
                                             body: body, xRouter: "cloudlist.service.kugou.com")
-                let status = cdInt(res.json, "status")
-                AppLog.info("歌单", "酷狗删除歌单《\(playlist.name)》\(path) status=\(status) err=\(cdInt(res.json, "error_code"))")
+                let status = cdInt(res.json ?? [:], "status")
+                AppLog.info("歌单", "酷狗删除歌单《\(playlist.name)》\(path) status=\(status) err=\(cdInt(res.json ?? [:], "error_code"))")
                 if status == 1 { return }
-                lastErr = "status=\(status) err=\(cdInt(res.json, "error_code"))"
+                lastErr = "status=\(status) err=\(cdInt(res.json ?? [:], "error_code"))"
             } catch { lastErr = error.localizedDescription }
         }
         throw colderError("酷狗删除歌单失败 \(lastErr)")
