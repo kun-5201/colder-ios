@@ -297,6 +297,10 @@ actor WallpaperService {
     /// 文件；日志记原图分辨率与预览档，不冒充。用户本机填
     /// cookies 时请求带其账号（只存 Keychain、不记日志）。
     private var haoStaticCache: [Bool: (Date, [WallpaperVideo])] = [:]
+    /// 当前歌曲已取的播放器壁纸（按歌+方向）：进播放器/控制器
+    /// 复用同一张不重新调取，只有切歌才换新一张。
+    private var playerStaticByTrack: [String: WallpaperVideo] = [:]
+    private var playerStaticUsed: Set<URL> = []
     private var haoStaticCatalogTotal: [Bool: Int] = [:]
     /// 哲风静态全目录池：先拉第 1 页拿 total/pages，再从全部
     /// 页数里随机抽页（三种排序轮换）拼大池打乱，避免只看
@@ -414,9 +418,15 @@ actor WallpaperService {
     /// 播放器背景挑一张哲风静态图：每切一首换一张，排除已用
     /// 不重复上一张；全池随机，4K/设备适配好的优先档内随机。
     func fetchPlayerStaticWallpaper(landscape: Bool,
-                                    excluding: Set<URL> = []) async -> WallpaperVideo? {
+                                    excluding: Set<URL> = [],
+                                    trackKey: String = "") async -> WallpaperVideo? {
+        let cacheKey = "\(trackKey)-\(landscape)"
+        if !trackKey.isEmpty, let cached = playerStaticByTrack[cacheKey] {
+            AppLog.info("壁纸", "播放器壁纸复用当前歌曲已取那张，不重新调取 横屏=\(landscape)")
+            return cached
+        }
         let pool = await fetchHaoStaticImages(landscape: landscape)
-        let fresh = pool.filter { !excluding.contains($0.url) }
+        let fresh = pool.filter { !excluding.contains($0.url) && !playerStaticUsed.contains($0.url) }
         let candidates = fresh.isEmpty ? pool : fresh
         guard !candidates.isEmpty else {
             AppLog.warn("壁纸", "播放器哲风静态壁纸拿不到，退歌手写真/封面全屏垫底")
@@ -430,10 +440,14 @@ actor WallpaperService {
         let picked = head.randomElement() ?? ranked[0]
         let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
         AppLog.info("壁纸", "播放器哲风静态壁纸 池子总数=\(pool.count) 目录总数=\(haoStaticCatalogTotal[landscape] ?? 0) 已排除=\(excluding.count) 设备像素=\(dw)x\(dh) 横屏=\(landscape) 选中原图元数据=\(picked.width)x\(picked.height) rlevel=\(picked.rlevel) 已填cookies=\(HaoCookieStore.hasCookie)")
+        playerStaticUsed.insert(picked.url)
+        if playerStaticUsed.count > 200 { playerStaticUsed = [picked.url] }
         if let original = await Self.resolveHaoOriginal(picked, download: true) {
+            if !trackKey.isEmpty { playerStaticByTrack = [cacheKey: original] }
             return original
         }
         AppLog.warn("壁纸", "播放器哲风原图拿不到（未登录或接口失败），回previewPath约1100px档")
+        if !trackKey.isEmpty { playerStaticByTrack = [cacheKey: picked] }
         return picked
     }
 

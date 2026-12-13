@@ -40,6 +40,7 @@ final class NowPlayingCoordinator: ObservableObject {
     private var coverFailedTrackId: String?
     /// 正在飞的封面拉取属于哪首歌（在飞去重：同首歌最多一个 fetch 在跑）。
     private var artworkFetchInFlightTrackId: String?
+    private var lastLoggedPlaying: Bool?
 
     func bind(store: PlaybackStore) {
         self.store = store
@@ -92,6 +93,19 @@ final class NowPlayingCoordinator: ObservableObject {
                         ColderState.shared.showPlayer = true
                         AppLog.info("锁屏", "回前台有当前歌曲，进播放器页（点岛入口）playing=\(store.isPlaying)")
                     }
+                }
+            }
+            .store(in: &cancellables)
+        // 进后台再复写一次 Now Playing + 复核命令：系统灵动岛的
+        // 归属在切后台时定格，信息/状态/命令集必须在这一刻齐全，
+        // 点岛才激活 colder。
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.reassertRemoteCommands()
+                    self.writeNowPlaying()
+                    AppLog.info("锁屏", "进后台复写 Now Playing playing=\(self.store?.isPlaying ?? false) 有歌=\(self.store?.currentTrack != nil)")
                 }
             }
             .store(in: &cancellables)
@@ -149,6 +163,9 @@ final class NowPlayingCoordinator: ObservableObject {
         // 进度/状态；系统岛播放时自动显示，App 不能单独关掉。
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
+            // 持久 ID 让系统把这首歌与 colder 的 Now Playing 绑定，
+            // 点灵动岛/锁屏卡时激活本 App 而不是无归属展开。
+            MPMediaItemPropertyPersistentID: NSNumber(value: UInt64(bitPattern: Int64(track.id.hashValue))),
             MPNowPlayingInfoPropertyPlaybackRate: store.isPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyIsLiveStream: false,
@@ -169,6 +186,10 @@ final class NowPlayingCoordinator: ObservableObject {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = store.isPlaying ? .playing : .paused
+        if lastLoggedPlaying != store.isPlaying {
+            lastLoggedPlaying = store.isPlaying
+            AppLog.info("锁屏", "Now Playing 状态=\(store.isPlaying ? "playing" : "paused") 《\(track.title)》")
+        }
         if trackChanged {
             AppLog.info("锁屏", "Now Playing 更新《\(track.title)》-\(track.artist) 平台=\(track.platform.displayName) 播放=\(store.isPlaying) 时长=\(Int(duration)) 封面=\(info[MPMediaItemPropertyArtwork] != nil)")
         }

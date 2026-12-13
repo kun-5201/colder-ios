@@ -23,6 +23,8 @@ private struct PlayerContentView: View {
     @State private var showStagePage = false
     @State private var showComments = false
     @State private var showAddToPlaylist = false
+    @State private var showQuality = false
+    @State private var pendingAddToPlaylist = false
     @State private var addMessage: String?
     @State private var showArtist = false
     @State private var stageEnabled = true
@@ -112,6 +114,14 @@ private struct PlayerContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(
             for: AVAudioSession.routeChangeNotification)) { _ in updateRoute() }
+        .sheet(isPresented: $showQuality, onDismiss: {
+            if pendingAddToPlaylist {
+                pendingAddToPlaylist = false
+                showAddToPlaylist = true
+            }
+        }) {
+            qualitySheet
+        }
          .sheet(isPresented: $showAddToPlaylist) {
             NavigationStack {
                 List {
@@ -192,7 +202,8 @@ private struct PlayerContentView: View {
         haoStaticTrackKey = key
         Task { @MainActor in
             if let picked = await WallpaperService.shared.fetchPlayerStaticWallpaper(
-                landscape: landscape, excluding: usedHaoStatic) {
+                landscape: landscape, excluding: usedHaoStatic,
+                trackKey: track?.id ?? "") {
                 usedHaoStatic.insert(picked.url)
                 haoStatic = picked
             }
@@ -439,32 +450,80 @@ private struct PlayerContentView: View {
             }
             .accessibilityLabel("评论")
             .disabled(track == nil)
-            Menu {
-                Button { showAddToPlaylist = true } label: {
-                    Label("加入歌单", systemImage: "text.badge.plus")
-                }
-                Picker("音质", selection: Binding(
-                    get: { audioQuality },
-                    set: { q in
-                        audioQuality = q
-                        AudioQuality.select(q, source: "播放器菜单")
-                        engine.reloadCurrentForQualityChange()
-                    })) {
-                    ForEach(AudioQuality.allCases) { q in
-                        Text(q.displayName).tag(q)
-                    }
-                }
-            } label: {
+            Button { showQuality = true } label: {
                 VStack(spacing: 5) {
-                    Image(systemName: "ellipsis")
+                    Image(systemName: "waveform")
                         .font(.system(size: 20, weight: .light))
-                    Text("更多").font(.custom("Kun2017-Regular", size: 13))
+                    Text("音质").font(.custom("Kun2017-Regular", size: 13))
                 }
                 .foregroundStyle(.white.opacity(0.9))
                 .frame(maxWidth: .infinity, minHeight: 40)
             }
-            .accessibilityLabel("更多")
+            .accessibilityLabel("音质选择")
         }
+    }
+
+    /// 音质面板（用户定：播放器“更多”改音质选择）：7 档一列，
+    /// 顶部显示当前实际档（streamQuality，不拿所选档冒充），
+    /// 点一档即存档并重取当前歌保进度；“加入歌单”保留在面板里。
+    private var qualitySheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        Text("当前实际档")
+                        Spacer()
+                        Text(engine.streamQuality?.isEmpty == false
+                             ? engine.streamQuality! : "未知")
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("所选档")
+                        Spacer()
+                        Text(audioQuality.displayName)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section("选择音质") {
+                    ForEach(AudioQuality.allCases) { q in
+                        Button {
+                            guard q != audioQuality else { return }
+                            audioQuality = q
+                            AudioQuality.select(q, source: "播放器音质面板")
+                            engine.reloadCurrentForQualityChange()
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(q.displayName)
+                                        .foregroundStyle(.primary)
+                                    Text(q.detail)
+                                        .font(.custom("Kun2017-Regular", size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if q == audioQuality {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(.blue)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                    }
+                }
+                Section {
+                    Button {
+                        pendingAddToPlaylist = true
+                        showQuality = false
+                    } label: {
+                        Label("加入歌单", systemImage: "text.badge.plus")
+                    }
+                    .disabled(track == nil)
+                }
+            }
+            .navigationTitle("音质")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .presentationDetents([.medium, .large])
     }
 
     @State private var likeError: String?
@@ -789,6 +848,16 @@ private struct PlayerContentView: View {
                     .frame(maxWidth: .infinity, minHeight: 48)
             }
             .accessibilityLabel("下一首").disabled(track == nil)
+            Button { showQuality = true } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 22, weight: .light))
+                    Text("音质").font(.custom("Kun2017-Regular", size: 12))
+                }
+                .foregroundStyle(albumColor)
+                .frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .accessibilityLabel("音质选择")
         }
     }
 
