@@ -31,9 +31,11 @@ jobs:
       # 保证 archive 包含 project.yml 里的全部 target 与资源。
       - name: Generate Xcode project (XcodeGen)
         run: |
-          brew install xcodegen
+          # brew install 2026-12-13 多次卡死 20 分钟+，改直下 release 包
+          curl -fsSL --retry 3 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.45.4/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
           cd ios
-          xcodegen generate
+          /tmp/xcodegen/xcodegen/bin/xcodegen generate
 
       # archive 根因诊断：dump 生成的 scheme 与 pbxproj 关键段，
       # 和 limi 的逐项对照用。
