@@ -56,25 +56,56 @@ enum AppLog {
         // 信号 breadcrumb 用的裸 fd：预先打开，handler 里只 write()。
         AppLogSignalFD = open(logFileURL.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
 
-        let previousAbnormal = fm.fileExists(atPath: runningMarkerURL.path)
-        fm.createFile(atPath: runningMarkerURL.path, contents: Data("1".utf8))
+        // 运行标记存 版本|build|状态。旧版只存 "1"，更新覆盖安装 /
+        // 后台被系统回收 / 手动划掉都会误报“疑似崩溃”（2026-12-13
+        // 日志三次：两次是装新版覆盖、一次后台暂停后被回收，均无
+        // signal/异常行）。新口径：旧标记无版本=更新覆盖不判崩溃；
+        // 版本不同=更新覆盖；上次停在后台=系统回收/手动划掉；
+        // 同版本且停在前台无正常退出，才标疑似崩溃。
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        let previous = (try? String(contentsOf: runningMarkerURL, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        writeRunningMarker(version: version, build: build, state: "foreground")
 
         installCrashHandlers()
 
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
         let ios = UIDevice.current.systemVersion
         info("启动", "colder \(version) (build \(build)) iOS \(ios) 启动")
-        if previousAbnormal {
-            warn("启动", "上次疑似崩溃（上次运行没有正常退出标记），崩溃前最后日志就在本行上方")
+        if let previous, !previous.isEmpty {
+            let parts = previous.split(separator: "|").map(String.init)
+            if parts.count < 3 {
+                info("启动", "上次为旧版运行标记（更新覆盖安装），不判崩溃")
+            } else if parts[0] != version || parts[1] != build {
+                info("启动", "上次为 \(parts[0]) (build \(parts[1]))，本次更新覆盖启动，不判崩溃")
+            } else if parts[2] == "background" {
+                info("启动", "上次停在后台退出（系统回收/手动划掉），不判崩溃")
+            } else {
+                warn("启动", "上次疑似崩溃（同版本前台运行无正常退出标记），崩溃前最后日志就在本行上方")
+            }
         }
 
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+        ) { _ in
+            AppLog.writeRunningMarker(version: version, build: build, state: "background")
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
+        ) { _ in
+            AppLog.writeRunningMarker(version: version, build: build, state: "foreground")
+        }
         NotificationCenter.default.addObserver(
             forName: UIApplication.willTerminateNotification, object: nil, queue: nil
         ) { _ in
             AppLog.info("启动", "App 正常退出")
             try? FileManager.default.removeItem(at: AppLog.runningMarkerURL)
         }
+    }
+
+    private static func writeRunningMarker(version: String, build: String, state: String) {
+        try? Data("\(version)|\(build)|\(state)".utf8)
+            .write(to: runningMarkerURL, options: .atomic)
     }
 
     private static var previousExceptionHandler: NSUncaughtExceptionHandler?
@@ -233,6 +264,9 @@ enum AppLog {
         let pats = [
             "(?i)\\b(\(keys))\\s*[:=]\\s*[^\\s;,&\"']+",
             "(?i)\\b(Bearer)\\s+[^\\s\"']+",
+            // URL query 值全抹（直链 authSecret/源 key 常藏在 query 里，
+            // LX 脚本 console.log 会把完整直链打进日志）。
+            "(https?://[^\\s\"'?]+)\\?[^\\s\"']*",
         ]
         return pats.compactMap { try? NSRegularExpression(pattern: $0) }
     }()
@@ -240,10 +274,10 @@ enum AppLog {
     /// 抹掉消息里疑似凭证的值（key=value / key: value / Bearer xxx）。
     static func scrub(_ s: String) -> String {
         var out = s
-        for re in scrubPatterns {
+        for (i, re) in scrubPatterns.enumerated() {
             out = re.stringByReplacingMatches(
                 in: out, range: NSRange(out.startIndex..., in: out),
-                withTemplate: "$1=***")
+                withTemplate: i == scrubPatterns.count - 1 ? "$1?*" : "$1=***")
         }
         return out
     }

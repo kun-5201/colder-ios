@@ -214,12 +214,30 @@ final class NeteaseAPIService: PlatformService {
 
     private var csrf: String { ColderCredentials.fields(for: .netease)["__csrf"] ?? "" }
 
+    /// 整罐 Cookie：登录时下发的 NMTID 等 + 设备指纹 cookie 一起带，
+    /// 与登录 eapi 同一口径。旧版只带 MUSIC_U+__csrf 两项，VIP 歌
+    /// （fee=1/8 payed=1）官方给链但 CDN 全档 403、免费歌（fee=0）
+    /// 正常 206（2026-12-13 1.0.18–1.0.21 日志实证），疑会话不完整
+    /// 被上游当不可信客户端、直链签名不认。只记键数，绝不记值。
     private var cookieHeader: String {
         let f = ColderCredentials.fields(for: .netease)
-        var parts: [String] = []
-        if let m = f["MUSIC_U"], !m.isEmpty { parts.append("MUSIC_U=\(m)") }
-        if let c = f["__csrf"], !c.isEmpty { parts.append("__csrf=\(c)") }
-        return parts.joined(separator: "; ")
+        var jar: [String: String] = [:]
+        if let device = UserDefaults.standard.dictionary(forKey: "colder.netease.deviceCookies") as? [String: String] {
+            for (k, v) in device { jar[k] = v }
+        }
+        for pair in (f["cookie"] ?? "").split(separator: ";") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 {
+                jar[kv[0].trimmingCharacters(in: .whitespaces)] = String(kv[1])
+            }
+        }
+        if let m = f["MUSIC_U"], !m.isEmpty { jar["MUSIC_U"] = m }
+        if let c = f["__csrf"], !c.isEmpty { jar["__csrf"] = c }
+        return jar.keys.sorted().map { "\($0)=\(jar[$0] ?? "")" }.joined(separator: "; ")
+    }
+
+    private var cookieKeyCount: Int {
+        cookieHeader.split(separator: ";").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
     }
 
     // MARK: 传输
@@ -369,7 +387,7 @@ final class NeteaseAPIService: PlatformService {
     ///（lossless/hires 配 mp3 时上游只给 exhigh）。
     /// 未登录时上游降级到 exhigh 320k，level/br 原样透传。
     func streamURL(for track: Track) async throws -> StreamInfo {
-        AppLog.info("取链-网易", "开始取链 《\(track.title)》-\(track.artist) sid长度=\(track.sid.count) 请求档位=\(track.quality ?? "未指定") 已登录=\(!(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty)")
+        AppLog.info("取链-网易", "开始取链 《\(track.title)》-\(track.artist) sid长度=\(track.sid.count) 请求档位=\(track.quality ?? "未指定") 已登录=\(!(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty) cookie键数=\(cookieKeyCount)")
         guard let id = Int(track.sid) else {
             AppLog.error("取链-网易", "歌曲 id 无效（非数字） sid长度=\(track.sid.count)")
             throw colderError("网易歌曲 id 无效")
@@ -396,8 +414,11 @@ final class NeteaseAPIService: PlatformService {
             let level = ladder[i]
             AppLog.debug("取链-网易", "尝试档位 \(level)（ladder \(i)/\(ladder.count - 1)）")
             do {
+                // encodeType 按规格：standard/higher 配 mp3，其余配 flac
+                //（旧版恒 flac，低档回的 mp3 链形态与请求不一致）。
+                let encodeType = (level == "standard" || level == "higher") ? "mp3" : "flac"
                 let data = try await eapiRequest("/song/enhance/player/url/v1",
-                                                 ["ids": "[\(id)]", "level": level, "encodeType": "flac"])
+                                                 ["ids": "[\(id)]", "level": level, "encodeType": encodeType])
                 guard let item = cdArr(data, "data").first else {
                     AppLog.warn("取链-网易", "档位 \(level) 回包无 data 条目 code=\(cdInt(data, "code"))，降档继续")
                     continue
@@ -411,21 +432,21 @@ final class NeteaseAPIService: PlatformService {
                     AppLog.info("取链-网易", "fee=8 payed=0 档位=\(level) 有直链=\(!((item["url"] as? String) ?? "").isEmpty)，不误判未购，继续探活/降档")
                 }
                 if let rawURL = item["url"] as? String, !rawURL.isEmpty {
-                    // 直链升 https（http 直链真机 -1102）。
-                    let urlStr = rawURL.hasPrefix("http://")
-                        ? "https://" + rawURL.dropFirst("http://".count) : rawURL
-                    guard let url = URL(string: urlStr) else { continue }
-                    // 探活：取到链但 CDN 403 时当该档失败降档重取，
-                    // 全档 403 抛错落云盘→落雪，不停在死链上（真机实测）。
-                    let probe = await probeStreamURL(url)
+                    // 不再把 http 直链升 https：ATS 已放行任意加载，
+                    // LX 回的 http 同系 CDN 链探活 206 能播，官方链升
+                    // https 后 VIP 歌全档 403（2026-12-13 日志），疑
+                    // authSecret 按原 scheme 签发。探活多形态试，
+                    // 哪种通就用哪种地址播放（见 probeStreamURL）。
+                    guard let raw = URL(string: rawURL) else { continue }
+                    let (probe, url) = await probeStreamURL(raw)
                     let served = cdStr(item, "level")
                     let quality = served.isEmpty ? qualityFromBR(cdInt(item, "br")) : qualityFromLevel(served)
-                    AppLog.info("取链-网易", "档位=\(level) 实际level=\(served.isEmpty ? "缺失" : served) br=\(cdInt(item, "br")) fee=\(cdInt(item, "fee")) payed=\(cdInt(item, "payed")) 探活http=\(probe) 地址=\(AppLog.safeURLString(urlStr))")
+                    AppLog.info("取链-网易", "档位=\(level) 实际level=\(served.isEmpty ? "缺失" : served) br=\(cdInt(item, "br")) fee=\(cdInt(item, "fee")) payed=\(cdInt(item, "payed")) 探活http=\(probe) 地址=\(AppLog.safeURL(url))")
                     if probe == 200 || probe == 206 {
                         return StreamInfo(url: url, quality: quality, fromLX: false)
                     }
                     if probeFailedCandidate == nil {
-                        probeFailedCandidate = StreamInfo(url: url, quality: quality, fromLX: false)
+                        probeFailedCandidate = StreamInfo(url: raw, quality: quality, fromLX: false)
                     }
                     AppLog.warn("取链-网易", "档位 \(level) 直链探活失败 http=\(probe)，降档重取")
                     lastError = colderError("网易直链不可用（http \(probe)）")
@@ -448,34 +469,59 @@ final class NeteaseAPIService: PlatformService {
         throw lastError ?? colderError("网易取链失败")
     }
 
-    /// 直链探活：请求形态与音频代理播放一致（同 UA/Referer、
-    /// Range bytes=0-1023、私有 session 不带共享 Cookie 罐/缓存；
-    /// 旧版 URLSession.shared + bytes=0-1 与播放不一致，会员官方链
-    /// 探活全 403 被误杀）。首探 403 再带登录 Cookie 复探一次，
-    /// 两路状态都记日志。回 http 状态，网络失败回 0。
-    private func probeStreamURL(_ url: URL) async -> Int {
-        func probe(cookie: String?) async -> Int {
-            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+    /// 直链探活多形态：原址+Referer → 原址无Referer → 换scheme+Referer
+    /// → 换scheme无Referer → 原址+整罐Cookie。哪种通返回哪种地址，
+    /// 并记为本进程优先形态（后续档位/歌曲先试它，少探几轮）。
+    /// 背景：VIP 歌官方链升 https+Referer 全档 403，LX 的 http 同系
+    /// 链 206（2026-12-13 日志）；到底卡 scheme 还是 Referer 还是
+    /// Cookie，日志逐形态记状态，下次日志能定论。回 (状态, 地址)。
+    private static var preferredProbeVariant: String?
+    private static let probeVariantLock = NSLock()
+
+    private func probeStreamURL(_ url: URL) async -> (Int, URL) {
+        var alt = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        alt?.scheme = (url.scheme == "https") ? "http" : "https"
+        let altURL = alt?.url ?? url
+        var variants: [(name: String, url: URL, referer: Bool, cookie: Bool)] = [
+            ("原址+Referer", url, true, false),
+            ("原址无Referer", url, false, false),
+            ("换scheme+Referer", altURL, true, false),
+            ("换scheme无Referer", altURL, false, false),
+            ("原址+整罐Cookie", url, true, true),
+        ]
+        Self.probeVariantLock.lock()
+        let preferred = Self.preferredProbeVariant
+        Self.probeVariantLock.unlock()
+        if let preferred, let idx = variants.firstIndex(where: { $0.name == preferred }), idx > 0 {
+            variants.insert(variants.remove(at: idx), at: 0)
+        }
+        var firstStatus = 0
+        for (i, v) in variants.enumerated() {
+            var req = URLRequest(url: v.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
             req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-            req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+            if v.referer { req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer") }
             req.setValue(Self.neteaseUA, forHTTPHeaderField: "User-Agent")
-            if let cookie, !cookie.isEmpty {
-                req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            if v.cookie, !cookieHeader.isEmpty {
+                req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
             }
+            var status = 0
             do {
                 let (_, resp) = try await ColderHTTP.session.data(for: req)
-                return (resp as? HTTPURLResponse)?.statusCode ?? 0
+                status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             } catch {
-                return 0
+                status = 0
             }
+            if i == 0 { firstStatus = status }
+            AppLog.info("取链-网易", "探活形态=\(v.name) scheme=\(v.url.scheme ?? "-") host=\(v.url.host ?? "") http=\(status)")
+            if status == 200 || status == 206 {
+                Self.probeVariantLock.lock()
+                Self.preferredProbeVariant = v.name
+                Self.probeVariantLock.unlock()
+                return (status, v.url)
+            }
+            // 网络层失败（0）换形态多半也一样，但仍试完，日志留全貌。
         }
-        let first = await probe(cookie: nil)
-        if first == 200 || first == 206 { return first }
-        let cookie = cookieHeader
-        guard !cookie.isEmpty else { return first }
-        let second = await probe(cookie: cookie)
-        AppLog.info("取链-网易", "探活复探 host=\(url.host ?? "") 无Cookie=\(first) 带登录Cookie=\(second)")
-        return second == 200 || second == 206 ? second : first
+        return (firstStatus, url)
     }
 
     private func qualityFromLevel(_ level: String) -> String {

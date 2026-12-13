@@ -217,7 +217,10 @@ final class AudioProxyLoader: NSObject, AVAssetResourceLoaderDelegate {
 
     /// 凡实测支持 https 的音频域，代理取上游之前一律先升成 https；
     /// 没验过的域不动（汽水签名地址不在表里，原样拉）。
-    private static let audioHTTPSSuffixes = [".music.126.net", ".qq.com", ".kuwo.cn",
+    /// 网易 .music.126.net 已移出：VIP 链升 https 全档 403、http 原址
+    /// 同系链 206（2026-12-13 日志），疑 authSecret 按原 scheme 签发；
+    /// ATS 已放行任意加载，原址可直接拉。
+    private static let audioHTTPSSuffixes = [".qq.com", ".kuwo.cn",
                                              ".kugou.com", ".kglink.com"]
 
     private static func upgradedAudioURL(_ url: URL) -> URL {
