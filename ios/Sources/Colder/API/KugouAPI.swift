@@ -846,7 +846,7 @@ final class KugouAPIService: PlatformService {
                 "fmt": "krc", "charset": "utf8",
             ])
             let d = cdDict(download, "data")
-            let content = cdStr(download, "content").isEmpty ? cdStr(d, "content") : cdStr(download, "content")
+            let content = cdStr(d, "content").isEmpty ? cdStr(download, "content") : cdStr(d, "content")
             guard !content.isEmpty else { return [] }
             // 解码分支（Folia decodeKugouDownloadedLyric 同款）：content 两种
             // 情况都是 base64；先解码，contenttype == 2 或解码后无 krc1 头
@@ -859,7 +859,23 @@ final class KugouAPIService: PlatformService {
                 return parseLRC(text)
             }
             guard let decoded = Self.krcDecode(content) else {
-                AppLog.warn("歌词", "KRC 解码失败，歌词留空")
+                // KRC 解码失败（真机 1700 字节同型反复失败）退 fmt=lrc 明文。
+                AppLog.warn("歌词", "KRC 解码失败，退 fmt=lrc")
+                if let lrcDL = try? await lyricRequest(path: "/download", params: [
+                    "ver": "1", "client": "mobi", "id": id,
+                    "accesskey": accesskey, "fmt": "lrc", "charset": "utf8",
+                ]) {
+                    let ld = cdDict(lrcDL, "data")
+                    let lc = cdStr(ld, "content").isEmpty ? cdStr(lrcDL, "content") : cdStr(ld, "content")
+                    if let lb = Data(base64Encoded: lc, options: .ignoreUnknownCharacters),
+                       let lt = String(data: lb, encoding: .utf8), !lt.isEmpty {
+                        let lines = parseLRC(lt)
+                        if !lines.isEmpty { return lines }
+                    } else if !lc.isEmpty {
+                        let lines = parseLRC(lc)
+                        if !lines.isEmpty { return lines }
+                    }
+                }
                 return []
             }
             AppLog.debug("歌词", "KRC 解码完成")

@@ -32,6 +32,7 @@ final class LockLyricsActivityManager {
     private var coverThumbKey: String?
     private var coverFetchKey: String?
     private var lyricRGB: [Double]?
+    private var coverFailCount: [String: Int] = [:]
 
     init() {
         // 清上次残留活动（App 被杀后卡可能还挂在锁屏）。
@@ -132,16 +133,28 @@ final class LockLyricsActivityManager {
             coverThumb = nil; coverThumbKey = nil; lyricRGB = nil; return
         }
         let key = url.absoluteString
-        guard coverThumbKey != key, coverFetchKey != key else { return }
+        // 失败别每秒重试刷日志（真机日志 64 次）：同一封面最多试 3 次。
+        guard coverThumbKey != key, coverFetchKey != key,
+              (coverFailCount[key] ?? 0) < 3 else { return }
         coverFetchKey = key
         Task { @MainActor in
             defer { if self.coverFetchKey == key { self.coverFetchKey = nil } }
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  let image = UIImage(data: data),
+            // 先用封面磁盘缓存（播放器已下过的图），没有再下并存缓存。
+            var data = ColderDiskCache.data(kind: .cover, key: ColderDiskCache.coverKey(for: url))
+            var http = 0
+            if data == nil {
+                if let (d, resp) = try? await URLSession.shared.data(from: url) {
+                    data = d; http = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    if http == 200 { ColderDiskCache.store(d, kind: .cover, key: ColderDiskCache.coverKey(for: url)) }
+                }
+            }
+            guard let data, let image = UIImage(data: data),
                   let thumb = Self.makeThumb(image) else {
-                AppLog.warn("锁屏", "灵动岛封面缩略图生成失败")
+                self.coverFailCount[key, default: 0] += 1
+                AppLog.warn("锁屏", "灵动岛封面缩略图生成失败 http=\(http) 字节=\(data?.count ?? 0) 第\(self.coverFailCount[key] ?? 0)次")
                 return
             }
+            self.coverFailCount[key] = nil
             self.coverThumb = thumb
             self.coverThumbKey = key
             self.lyricRGB = Self.albumLyricRGB(image)
@@ -175,12 +188,12 @@ final class LockLyricsActivityManager {
 
     /// 72px 起步压 JPEG，超 1800 字节逐级降尺寸/质量（状态总限 4KB）。
     static func makeThumb(_ image: UIImage) -> String? {
-        for side in [72.0, 60.0, 48.0, 40.0] {
+        for side in [72.0, 60.0, 48.0, 40.0, 32.0, 24.0] {
             let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
             let scaled = renderer.image { _ in
                 image.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
             }
-            for quality in [0.55, 0.4, 0.3] {
+            for quality in [0.55, 0.4, 0.3, 0.2, 0.12] {
                 if let data = scaled.jpegData(compressionQuality: quality), data.count <= 1800 {
                     return data.base64EncodedString()
                 }

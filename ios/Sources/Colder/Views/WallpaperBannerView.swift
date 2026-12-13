@@ -28,6 +28,7 @@ actor WallpaperService {
     private var catalog: [String: CatalogEntry] = [:]
     private var loaded = false
     private var syncing = false
+    private var lastSyncAttempt: Date?
     private static let lastSyncKey = "colder.wallpaper.lastFullSync"
 
     private var catalogFile: URL? {
@@ -106,6 +107,9 @@ actor WallpaperService {
 
     private func startSyncIfNeeded(force: Bool) {
         guard !syncing else { return }
+        // 横幅每 20 秒调 fetchVideos 增量追加，别每次都增量查目录刷网络/日志。
+        if !force, let last = lastSyncAttempt, Date().timeIntervalSince(last) < 600 { return }
+        lastSyncAttempt = Date()
         syncing = true
         Task { await self.syncAll(force: force) }
     }
