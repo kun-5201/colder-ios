@@ -1628,6 +1628,31 @@ extension QQMusicAPIService {
         throw lastError ?? colderError("QQ 听歌时长上报失败")
     }
 
+
+    func addTrack(_ track: Track, to playlist: Playlist) async throws {
+        guard isLoggedIn else { throw colderError("QQ 未登录，先登录") }
+        guard let dirId = Int(playlist.ownerId), dirId > 0 else {
+            throw colderError("QQ 歌单缺 dirId，刷新我的歌单后再加")
+        }
+        var songId = Int(track.sid) ?? 0
+        if songId == 0, let detail = await songDetail(mid: track.sid) { songId = cdInt(detail, "id") }
+        guard songId > 0 else { throw colderError("QQ 加入歌单：没拿到歌曲数字 id") }
+        var last: Error?
+        for web in [false, true] {
+            do {
+                let param: [String: Any] = ["dirId": dirId, "v_songInfo": [["songId": songId, "songType": 0]]]
+                let data = web
+                    ? try await musicuWebAuth(module: "music.musicasset.PlaylistDetailWrite", method: "AddSonglist", param: param)
+                    : try await musicuAuth(module: "music.musicasset.PlaylistDetailWrite", method: "AddSonglist", param: param)
+                let ret = cdInt(data, "retCode")
+                AppLog.info("歌单", "QQ加入歌单《\(playlist.name)》retCode=\(ret)")
+                if ret == 0 { return }
+                last = colderError("QQ 加入歌单失败 retCode=\(ret)")
+            } catch { last = error }
+        }
+        throw last ?? colderError("QQ 加入歌单失败")
+    }
+
     func setLiked(track: Track, liked: Bool) async throws {
         guard isLoggedIn else { throw colderError("QQ 未登录，喜欢同步不了，先登录") }
         var songId = Int(track.sid) ?? 0

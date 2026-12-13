@@ -22,6 +22,8 @@ private struct PlayerContentView: View {
     @State private var showQueue = false
     @State private var showStagePage = false
     @State private var showComments = false
+    @State private var showAddToPlaylist = false
+    @State private var addMessage: String?
     @State private var showArtist = false
     @State private var stageEnabled = true
     @State private var isScrubbing = false
@@ -110,6 +112,32 @@ private struct PlayerContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(
             for: AVAudioSession.routeChangeNotification)) { _ in updateRoute() }
+         .sheet(isPresented: $showAddToPlaylist) {
+            NavigationStack {
+                List {
+                    if let addMessage { Text(addMessage).foregroundStyle(.secondary) }
+                    let mine = track.map { state.myPlaylists[$0.platform] ?? [] } ?? []
+                    if mine.isEmpty {
+                        Text("暂无我的歌单，先去歌单页新建或登录后刷新")
+                    }
+                    ForEach(mine) { pl in
+                        Button(pl.name) {
+                            guard let track else { return }
+                            Task { @MainActor in
+                                do {
+                                    try await platforms.addTrack(track, to: pl)
+                                    addMessage = "已加入《\(pl.name)》"
+                                } catch {
+                                    addMessage = error.localizedDescription
+                                }
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("加入歌单")
+            }
+            .task { if let track { await state.loadPlaylists(for: track.platform) } }
+        }
         .fullScreenCover(isPresented: $showStagePage) {
             StagePageView(engine: engine, bridge: bridge, stageEnabled: $stageEnabled)
         }
@@ -412,6 +440,9 @@ private struct PlayerContentView: View {
             .accessibilityLabel("评论")
             .disabled(track == nil)
             Menu {
+                Button { showAddToPlaylist = true } label: {
+                    Label("加入歌单", systemImage: "text.badge.plus")
+                }
                 Picker("音质", selection: Binding(
                     get: { audioQuality },
                     set: { q in

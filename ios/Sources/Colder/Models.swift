@@ -143,6 +143,7 @@ protocol PlatformService {
     func playlistTracks(_ playlist: Playlist) async throws -> [Track]
     func createPlaylist(name: String) async throws
     func deletePlaylist(_ playlist: Playlist) async throws
+    func addTrack(_ track: Track, to playlist: Playlist) async throws
     /// 歌曲评论（没有官方接口的平台抛错如实说明，不编假评论）
     func comments(for track: Track) async throws -> [SongComment]
     /// 评论分页（page 从 0 起，往下翻加载更多；默认只第一页）
@@ -185,6 +186,9 @@ extension PlatformService {
     }
     func deletePlaylist(_ playlist: Playlist) async throws {
         throw colderError("\(platform.displayName)暂无删除歌单接口")
+    }
+    func addTrack(_ track: Track, to playlist: Playlist) async throws {
+        throw colderError("\(platform.displayName)暂无加入歌单接口")
     }
     func comments(for track: Track, page: Int) async throws -> [SongComment] {
         page == 0 ? try await comments(for: track) : []

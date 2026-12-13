@@ -307,6 +307,18 @@ final class AppleMusicAPIService: PlatformService {
         }
     }
 
+
+    func addTrack(_ track: Track, to playlist: Playlist) async throws {
+        let body = try JSONSerialization.data(withJSONObject:
+            ["data": [["id": track.sid, "type": "songs"]]])
+        let (_, status) = await catalog("/v1/me/library/playlists/\(playlist.sid)/tracks",
+                                        method: "POST", body: body, userTokenRequired: true)
+        AppLog.info("歌单", "Apple Music 加入歌单《\(playlist.name)》HTTP=\(status)")
+        guard status == 200 || status == 201 || status == 204 else {
+            throw colderError("Apple Music 加入歌单失败 HTTP=\(status)（先在我的页授权登录）")
+        }
+    }
+
     func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
 
     func search(_ query: String, page: Int) async throws -> [Track] {

@@ -447,6 +447,27 @@ final class QishuiAPIService: PlatformService {
         throw colderError("汽水删除歌单失败：\(errors.joined(separator: "；"))")
     }
 
+
+    func addTrack(_ track: Track, to playlist: Playlist) async throws {
+        var errors: [String] = []
+        for path in ["/me/playlist/add_media/", "/me/playlist/add/"] {
+            do {
+                let data = try await platform(path: path,
+                    body: ["playlist_id": playlist.sid, "media_ids": [track.sid], "media_type": 1])
+                AppLog.info("歌单", "汽水加入歌单《\(playlist.name)》\(path) 成功")
+                _ = data
+                return
+            } catch { errors.append(error.localizedDescription) }
+        }
+        do {
+            _ = try await qishuiPC(path: "/luna/pc/me/playlist/add_media",
+                                   body: ["playlist_id": playlist.sid, "media_ids": [track.sid]])
+            AppLog.info("歌单", "汽水加入歌单《\(playlist.name)》pc 路成功")
+            return
+        } catch { errors.append(error.localizedDescription) }
+        throw colderError("汽水加入歌单失败：\(errors.joined(separator: "；"))")
+    }
+
     func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
 
     func search(_ query: String, page: Int) async throws -> [Track] {

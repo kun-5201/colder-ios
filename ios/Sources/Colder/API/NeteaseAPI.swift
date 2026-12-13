@@ -814,6 +814,16 @@ extension NeteaseAPIService {
     }
 
 
+
+    func addTrack(_ track: Track, to playlist: Playlist) async throws {
+        let data = try await weapiRequest("/playlist/manipulate/tracks",
+            ["op": "add", "pid": Int(playlist.sid) ?? 0,
+             "trackIds": "[\(track.sid)]", "tracks": "[\(track.sid)]"])
+        let code = cdInt(data, "code")
+        AppLog.info("歌单", "网易加入歌单《\(playlist.name)》code=\(code)")
+        guard code == 200 else { throw colderError("网易加入歌单失败 code=\(code) \(cdStr(data, "message"))") }
+    }
+
     func setLiked(track: Track, liked: Bool) async throws {
         guard !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty else {
             throw colderError("网易未登录，喜欢同步不了，先登录")

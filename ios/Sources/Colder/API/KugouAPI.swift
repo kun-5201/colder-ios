@@ -1646,6 +1646,41 @@ extension KugouAPIService {
         }
     }
 
+
+    func addTrack(_ track: Track, to playlist: Playlist) async throws {
+        guard isLoggedIn else { throw colderError("酷狗未登录，先登录") }
+        if device.dfid == "-" { _ = await registerDevice() }
+        var listId = playlist.kugouListId
+        if listId.isEmpty || listId == "0" {
+            let parts = playlist.sid.split(separator: "_")
+            if parts.count >= 4 { listId = String(parts[3]) }
+        }
+        guard let lid = Int(listId), lid > 0 else { throw colderError("酷狗歌单缺 listid，刷新后再加") }
+        let song: JVal = .o([("number", .i(1)), ("hash", .s(track.sid.lowercased())),
+                             ("mixsongid", .i(Int(track.extraId ?? "") ?? 0)),
+                             ("name", .s("\(track.artist) - \(track.title)")),
+                             ("size", .i(0)), ("sort", .i(0)), ("timelen", .i(0)),
+                             ("bitrate", .i(0)), ("album_id", .i(0))])
+        var lastErr = 0
+        for path in ["/v6/add_song", "/v5/add_song"] {
+            let body: JVal = .o([("userid", .i(Int(login.userid) ?? 0)), ("token", .s(login.token)),
+                                 ("listid", .i(lid)), ("list_ver", .i(0)), ("type", .i(0)),
+                                 ("slow_upload", .i(1)), ("scene", .s("false;null")),
+                                 ("data", .a([song]))])
+            do {
+                let res = try await gateway(path: path, method: "POST",
+                    params: ["last_time": String(Int(Date().timeIntervalSince1970)),
+                             "last_area": "gztx", "userid": login.userid, "token": login.token],
+                    body: body, xRouter: "cloudlist.service.kugou.com")
+                let status = Self.upstreamStatus(res.json)
+                lastErr = Self.upstreamErrorCode(res.json)
+                AppLog.info("歌单", "酷狗加入歌单《\(playlist.name)》\(path) http=\(res.httpStatus) status=\(status) err=\(lastErr)")
+                if res.httpStatus == 200, status == 1 { return }
+            } catch { AppLog.warn("歌单", "酷狗加入歌单 \(path) 失败：\(error.localizedDescription)") }
+        }
+        throw colderError("酷狗加入歌单失败 err=\(lastErr)")
+    }
+
     func setLiked(track: Track, liked: Bool) async throws {
         guard isLoggedIn else { throw colderError("酷狗未登录，喜欢同步不了，先登录") }
         // 先找「我喜欢」歌单 listid；旧路径 /cloudlist/v1/add_song

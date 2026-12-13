@@ -88,9 +88,9 @@ final class NowPlayingCoordinator: ObservableObject {
                     self.writeNowPlaying()
                     // 点系统灵动岛进 App：正在播放时直接进播放器页，
                     // 不停音乐（系统岛点按只前台 App，无 URL 回调）。
-                    if let store = self.store, store.currentTrack != nil, store.isPlaying {
+                    if let store = self.store, store.currentTrack != nil {
                         ColderState.shared.showPlayer = true
-                        AppLog.info("锁屏", "回前台且正在播放，进播放器页（点岛入口）")
+                        AppLog.info("锁屏", "回前台有当前歌曲，进播放器页（点岛入口）playing=\(store.isPlaying)")
                     }
                 }
             }
@@ -101,6 +101,7 @@ final class NowPlayingCoordinator: ObservableObject {
                 MPNowPlayingInfoCenter.default().playbackState = .stopped
             }
             .store(in: &cancellables)
+        UIApplication.shared.beginReceivingRemoteControlEvents()
         reassertRemoteCommands()
         writeNowPlaying()
     }

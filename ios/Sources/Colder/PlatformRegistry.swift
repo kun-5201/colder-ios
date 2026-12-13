@@ -141,6 +141,11 @@ final class PlatformRegistry {
         ListDiskCache.invalidate(prefix: "playlist-\(playlist.platform.rawValue)-\(playlist.sid)")
     }
 
+    func addTrack(_ track: Track, to playlist: Playlist) async throws {
+        try await service(for: playlist.platform).addTrack(track, to: playlist)
+        ListDiskCache.invalidate(prefix: "playlist-\(playlist.platform.rawValue)-\(playlist.sid)")
+    }
+
     /// 歌词来源（用户定选平台跨平台取词）：跟随当前平台，或指定
     /// 平台按歌名+歌手+时长匹配同一首取其官方歌词；匹配不到/
     /// 无词回当前平台并记日志说明。
