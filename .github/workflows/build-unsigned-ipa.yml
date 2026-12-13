@@ -157,13 +157,10 @@ jobs:
             strings "$APP_PATH/Colder" | grep -q "$m" || { echo "::error::CarPlay marker missing: $m"; exit 1; }
           done
           echo "CarPlay markers ok"
-          echo "--- lock lyrics Live Activity extension (v1.0.15) ---"
-          test -d "$APP_PATH/PlugIns/ColderLiveActivity.appex" || { echo "::error::ColderLiveActivity.appex missing"; exit 1; }
-          /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP_PATH/PlugIns/ColderLiveActivity.appex/Info.plist"
-          test "$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP_PATH/PlugIns/ColderLiveActivity.appex/Info.plist")" = "com.kun5201.colder.ColderLiveActivity" || { echo "::error::extension bundle id mismatch"; exit 1; }
-          test "$(/usr/libexec/PlistBuddy -c "Print NSSupportsLiveActivities" "$APP_PATH/Info.plist")" = "true" || { echo "::error::NSSupportsLiveActivities missing"; exit 1; }
-          strings "$APP_PATH/Colder" | grep -q "LockLyricsAttributes" || { echo "::error::lock lyrics marker missing in app"; exit 1; }
-          echo "lock lyrics extension ok"
+          echo "--- Dynamic Island / Live Activity removed (user 2026-12-13) ---"
+          test ! -d "$APP_PATH/PlugIns/ColderLiveActivity.appex" || { echo "::error::ColderLiveActivity.appex still present"; exit 1; }
+          if /usr/libexec/PlistBuddy -c "Print NSSupportsLiveActivities" "$APP_PATH/Info.plist" >/dev/null 2>&1; then echo "::error::NSSupportsLiveActivities still declared"; exit 1; fi
+          echo "live activity removed ok"
           echo "--- platform + login markers present ---"
           for m in netease qq kugou qishui bodian lx musickey Passport; do
             if ! strings "$APP_PATH/Colder" 2>/dev/null | grep -qi "$m"; then echo "::warning::marker missing: $m"; fi
@@ -181,8 +178,6 @@ jobs:
           cp -R "$APP_PATH" Payload/
           # v1.0.6 CarPlay：ad-hoc 签名把 carplay-audio 权限嵌进包，
           # 给全能签等重签工具保留权限的机会（能否过系统校验真机实测）。
-          # 嵌套扩展先签、再签主 App（只签外层会弄坏 appex 的封印）。
-          codesign --force --sign - Payload/Colder.app/PlugIns/ColderLiveActivity.appex
           codesign --force --sign - --entitlements ios/Colder.entitlements Payload/Colder.app
           echo "--- embedded entitlements ---"
           codesign -d --entitlements :- Payload/Colder.app 2>/dev/null | grep -A1 "carplay-audio" || { echo "::error::carplay-audio not embedded"; exit 1; }

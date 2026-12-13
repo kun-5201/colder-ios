@@ -24,8 +24,6 @@ import UIKit
 final class NowPlayingCoordinator: ObservableObject {
     private weak var store: PlaybackStore?
     private var cancellables: Set<AnyCancellable> = []
-    /// 锁屏三行歌词卡（Live Activity，v1.0.15 照酷狗截图）。
-    private let lockLyrics = LockLyricsActivityManager()
 
     private var lastArtwork: MPMediaItemArtwork?
     /// lastArtwork 属于哪首歌：只挂归属本歌的那一张，新歌封面下载窗口里
@@ -117,12 +115,8 @@ final class NowPlayingCoordinator: ObservableObject {
         guard let store, let track = store.currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             lastTrackId = nil
-            lockLyrics.end()
             return
         }
-        // 锁屏三行歌词卡同步（行没变时 manager 内部去重，不刷系统）。
-        lockLyrics.push(track: track, lyrics: store.lyrics,
-                        index: store.currentLyricIndex, isPlaying: store.isPlaying)
         reassertRemoteCommandsIfNeeded()
         let trackChanged = lastTrackId != track.id
         if trackChanged {
@@ -132,27 +126,19 @@ final class NowPlayingCoordinator: ObservableObject {
             lastCoverURL = nil
             coverFailedTrackId = nil
         }
-        // 酷狗锁屏样式（用户 2026-12-13 截图）：系统卡标题=当前歌词行，
-        // 副标题=歌名 - 歌手。没歌词/还没开唱时标题回落歌名、副标题歌手，
-        // 不编假词。注：控制中心/CarPlay 的标题跟着一起变（同一份
-        // Now Playing，iOS 不给分开设）。
-        let lyricLines = LockLyricsActivityManager.lines(
-            lyrics: store.lyrics, index: store.currentLyricIndex,
-            fallbackTitle: track.title)
-        let hasLyric = !store.lyrics.isEmpty
+        // 系统播放岛/锁屏卡（用户 2026-12-13 补图定：删自定义
+        // 歌词 Live Activity，只留 iOS 系统 Now Playing 卡）：
+        // 标题=歌名、副标题=歌手，不再塞当前歌词行。卡的布局/
+        // 波形/星/AirPlay 由 iOS 绘制，App 只供歌名/歌手/封面/
+        // 进度/状态；系统岛播放时自动显示，App 不能单独关掉。
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: hasLyric ? lyricLines.current : track.title,
+            MPMediaItemPropertyTitle: track.title,
             MPNowPlayingInfoPropertyPlaybackRate: store.isPlaying ? 1.0 : 0.0,
-            // CarPlay 正在播放页/锁屏按音频媒体识别（v1.0.6 补齐，
-            // 不用任何权限）：媒体类型音频、非直播、默认速率 1。
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyIsLiveStream: false,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
-        if hasLyric {
-            info[MPMediaItemPropertyArtist] = track.artist.isEmpty
-                ? track.title : "\(track.title) - \(track.artist)"
-        } else if !track.artist.isEmpty {
+        if !track.artist.isEmpty {
             info[MPMediaItemPropertyArtist] = track.artist
         }
         if !track.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = track.album }
@@ -314,9 +300,18 @@ final class NowPlayingCoordinator: ObservableObject {
         center.skipBackwardCommand.isEnabled = false
         center.skipForwardCommand.removeTarget(nil)
         center.skipForwardCommand.isEnabled = false
-        // colder 没有喜欢功能，锁屏星标关死（lizikun 是开的，不搬）。
+        // 收藏星：接现有喜欢同步（本地 likedIDs + 平台 setLiked，
+        // 失败回滚），星的亮灭跟当前歌喜欢状态走。
         center.likeCommand.removeTarget(nil)
-        center.likeCommand.isEnabled = false
+        center.likeCommand.isEnabled = true
+        center.likeCommand.isActive = store.currentTrack.map {
+            (UserDefaults.standard.string(forKey: "colder.player.liked") ?? "")
+                .split(separator: ",").contains(Substring($0.id))
+        } ?? false
+        center.likeCommand.addTarget { [weak store] _ in
+            Task { @MainActor in store?.toggleLikeFromRemote() }
+            return .success
+        }
         center.playCommand.removeTarget(nil)
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak store] _ in

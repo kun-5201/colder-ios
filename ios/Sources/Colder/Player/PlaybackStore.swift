@@ -83,6 +83,8 @@ final class PlaybackStore: ObservableObject {
     var lxStreamResolver: ((Track) async throws -> StreamInfo)?
     /// 听歌时长同步：实际收听秒数上报平台账号（bind 时接 registry）。
     var listeningReporter: ((Track, Int) async throws -> Void)?
+    /// 喜欢同步（锁屏/灵动岛收藏星用，bind 时接 registry）。
+    var likeHandler: ((Track, Bool) async throws -> Void)?
     private var listenedTrack: Track?
     private var listenedSeconds: Double = 0
     private var lastTickTime: Double?
@@ -104,6 +106,10 @@ final class PlaybackStore: ObservableObject {
         listeningReporter = { [weak registry] track, seconds in
             guard let registry else { return }
             try await registry.reportListening(track: track, seconds: seconds)
+        }
+        likeHandler = { [weak registry] track, liked in
+            guard let registry else { return }
+            try await registry.setLiked(track: track, liked: liked)
         }
     }
 
@@ -478,6 +484,32 @@ final class PlaybackStore: ObservableObject {
 
     func setVolume(_ value: Double) {
         volume = min(max(value, 0), 1)
+    }
+
+    /// 系统播放卡收藏星：本地 likedIDs 立即翻转 + 平台同步，
+    /// 失败回滚（与播放页 toggleLike 同一口径）。
+    func toggleLikeFromRemote() {
+        guard let track = currentTrack else { return }
+        let key = "colder.player.liked"
+        var ids = (UserDefaults.standard.string(forKey: key) ?? "")
+            .split(separator: ",").map(String.init)
+        let nowLiked = !ids.contains(track.id)
+        if nowLiked { ids.append(track.id) } else { ids.removeAll { $0 == track.id } }
+        UserDefaults.standard.set(ids.joined(separator: ","), forKey: key)
+        nowPlaying.writeNowPlaying()
+        AppLog.info("喜欢", "系统卡收藏星 《\(track.title)》 -> \(nowLiked ? "喜欢" : "取消")")
+        Task { @MainActor in
+            do {
+                try await likeHandler?(track, nowLiked)
+            } catch {
+                var cur = (UserDefaults.standard.string(forKey: key) ?? "")
+                    .split(separator: ",").map(String.init)
+                if nowLiked { cur.removeAll { $0 == track.id } } else { cur.append(track.id) }
+                UserDefaults.standard.set(cur.joined(separator: ","), forKey: key)
+                nowPlaying.writeNowPlaying()
+                AppLog.warn("喜欢", "系统卡收藏同步失败已回滚：\(error.localizedDescription)")
+            }
+        }
     }
 
     func retry() {
