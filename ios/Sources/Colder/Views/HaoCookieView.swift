@@ -19,8 +19,12 @@ enum HaoCookieStore {
     }
     static func clear() { ColderKeychain.deleteString(account: account) }
 
-    /// 从 cookies 里抠 token：userData（可能双重编码 JSON）里的 token，
-    /// 或裸 token=...。抠不到回 nil（列表请求退匿名 token 头+Cookie）。
+    /// 从 cookies 里抠 token：userData（站方双重编码：百分号编码的
+    /// JSON 字符串，解一层是 String、再解一层才是字典，哲风 App/
+    /// limi 实测同款）里的 token，或裸 token 键。抠不到回 nil。
+    /// 旧写法只认一层字典，双重编码时 token 抠不到、原图接口
+    /// 静默失败（v1.0.37 真机 cookies=true 却原视频 0/36、原图
+    /// 拿不到且无 HTTP 日志，就是这条）。
     static func token(from cookie: String) -> String? {
         for part in cookie.split(separator: ";") {
             let kv = part.split(separator: "=", maxSplits: 1)
@@ -28,20 +32,43 @@ enum HaoCookieStore {
             let name = kv[0].trimmingCharacters(in: .whitespaces)
             let value = String(kv[1]).trimmingCharacters(in: .whitespaces)
             if name == "token", !value.isEmpty { return value }
-            if name == "userData" {
-                var text = value.removingPercentEncoding ?? value
-                for _ in 0..<3 {
-                    if let data = text.data(using: .utf8),
-                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                        if let t = obj["token"] as? String, !t.isEmpty { return t }
-                        break
-                    }
-                    guard let decoded = text.removingPercentEncoding, decoded != text else { break }
-                    text = decoded
-                }
+            if name == "userData", let t = tokenFromUserData(value) { return t }
+        }
+        // 整串就是 userData 值 / JSON 本身时也认（用户可能只粘了值）。
+        return tokenFromUserData(cookie.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private static func tokenFromUserData(_ raw: String) -> String? {
+        var text = raw
+        for _ in 0..<4 {
+            guard let decoded = text.removingPercentEncoding, decoded != text else { break }
+            text = decoded
+        }
+        // 逐层剥：JSON 字典直接取 token；JSON 字符串再解一层。
+        for _ in 0..<4 {
+            guard let data = text.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) else { return nil }
+            if let dict = obj as? [String: Any] {
+                if let t = dict["token"] as? String, !t.isEmpty { return t }
+                return nil
             }
+            if let inner = obj as? String {
+                text = inner.removingPercentEncoding ?? inner
+                continue
+            }
+            return nil
         }
         return nil
+    }
+
+    /// cookies 里有哪些键名（只记键名不记值，诊断 token 抠不到用）。
+    static func cookieNames(_ cookie: String) -> [String] {
+        cookie.split(separator: ";").compactMap { part in
+            let kv = part.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { return nil }
+            let name = kv[0].trimmingCharacters(in: .whitespaces)
+            return name.isEmpty ? nil : name
+        }
     }
 }
 
@@ -73,7 +100,7 @@ struct HaoCookieView: View {
                         saved = true
                         text = ""
                         message = "已保存，下次拉壁纸生效"
-                        AppLog.info("壁纸", "哲风 cookies 已保存到本机钥匙串（长度=\(v.count)）")
+                        AppLog.info("壁纸", "哲风 cookies 已保存到本机钥匙串（长度=\(v.count) 键名=\(HaoCookieStore.cookieNames(v).joined(separator: ",")) token抠到=\(HaoCookieStore.token(from: v) != nil)）")
                     } else {
                         message = "保存失败"
                     }

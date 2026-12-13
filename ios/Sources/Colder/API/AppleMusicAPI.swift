@@ -19,27 +19,53 @@ final class AppleMusicAPIService: PlatformService {
     // MARK: - catalog 请求
 
     /// catalog GET：自贴 token 被 401/403 拒时改公开网页 token 再试一次。
+    /// 最近一次 catalog 失败的真实原因（HTTP=0 时区分开发者
+    /// token 拿不到/网络错误码/取消，不再只记一个 0）。
+    private(set) var lastCatalogError = ""
+
     private func catalog(_ path: String, method: String = "GET",
                          body: Data? = nil, userTokenRequired: Bool = false)
         async -> (obj: [String: Any]?, status: Int) {
         for attempt in 0..<2 {
             let devToken = await auth.developerToken(skipPasted: attempt == 1)
-            guard !devToken.isEmpty else { return (nil, 0) }
+            guard !devToken.isEmpty else {
+                lastCatalogError = "开发者 token 拿不到（公开网页 token 现抠失败）"
+                return (nil, 0)
+            }
             if attempt == 1, !auth.hasPastedDevToken { return (nil, 401) }
             var headers = ["Authorization": "Bearer \(devToken)",
                            "Origin": "https://music.apple.com"]
             let userToken = auth.userToken
             if !userToken.isEmpty { headers["Music-User-Token"] = userToken }
-            if userTokenRequired, userToken.isEmpty { return (nil, 401) }
+            if userTokenRequired, userToken.isEmpty {
+                lastCatalogError = "缺 Music-User-Token（未登录）"
+                return (nil, 401)
+            }
             if body != nil { headers["Content-Type"] = "application/json" }
-            guard let url = URL(string: "https://api.music.apple.com\(path)"),
-                  let (data, resp) = try? await ColderHTTP.fetch(
-                      url: url, headers: headers, method: method, body: body, timeout: 20)
-            else { return (nil, 0) }
+            guard let url = URL(string: "https://api.music.apple.com\(path)") else {
+                lastCatalogError = "请求 URL 构造失败"
+                return (nil, 0)
+            }
+            let data: Data
+            let resp: HTTPURLResponse
+            do {
+                (data, resp) = try await ColderHTTP.fetch(
+                    url: url, headers: headers, method: method, body: body, timeout: 20)
+            } catch {
+                let ns = error as NSError
+                lastCatalogError = "网络失败 域=\(ns.domain) 码=\(ns.code) \(error.localizedDescription)"
+                AppLog.warn("AppleMusic", "catalog \(path) \(lastCatalogError)")
+                return (nil, 0)
+            }
             if (resp.statusCode == 401 || resp.statusCode == 403), attempt == 0,
                auth.hasPastedDevToken {
                 AppLog.warn("AppleMusic", "自贴开发者 token 被拒 HTTP=\(resp.statusCode)，改公开网页 token 重试")
                 continue
+            }
+            if resp.statusCode != 200 {
+                lastCatalogError = "HTTP \(resp.statusCode)"
+            } else {
+                lastCatalogError = ""
             }
             return (ColderHTTP.jsonObject(data), resp.statusCode)
         }
@@ -356,8 +382,15 @@ final class AppleMusicAPIService: PlatformService {
             Playlist(sid: "recent-played", platform: .apple, name: "最近播放",
                      creator: "Apple Music"),
         ]
-        let (obj, status) = await catalog("/v1/me/library/playlists?limit=100",
+        var (obj, status) = await catalog("/v1/me/library/playlists?limit=100",
                                           userTokenRequired: true)
+        if status != 200 {
+            // 瞬时失败（取消/网络抖动）后台重试一次再判。
+            AppLog.warn("AppleMusic", "资料库歌单首试失败 HTTP=\(status) 原因=\(lastCatalogError)，重试一次")
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            (obj, status) = await catalog("/v1/me/library/playlists?limit=100",
+                                          userTokenRequired: true)
+        }
         if status == 200, let obj {
             for d in cdArr(obj, "data") {
                 let attrs = cdDict(d, "attributes")
@@ -370,9 +403,18 @@ final class AppleMusicAPIService: PlatformService {
             }
             ColderLoadErrors.clear(platform: .apple, kind: .myPlaylists)
         } else {
-            ColderLoadErrors.record("Apple Music 资料库歌单拉取失败 HTTP \(status)（登录可能过期）",
+            // 部分失败不覆盖完整缓存：资料库拉不到时保留上次缓存的
+            // 资料库歌单（v1.0.37 真机 4 张被失败结果覆盖成 2 张）。
+            let cached = ListDiskCache.load("my-playlists-apple", as: Playlist.self)
+                .filter { $0.sid.hasPrefix("lib:") }
+            if !cached.isEmpty {
+                lists.append(contentsOf: cached)
+                AppLog.warn("AppleMusic", "资料库歌单拉取失败 HTTP=\(status) 原因=\(lastCatalogError)，保留缓存 \(cached.count) 张不覆盖")
+            } else {
+                AppLog.warn("AppleMusic", "资料库歌单拉取失败 HTTP=\(status) 原因=\(lastCatalogError)，无缓存可保留")
+            }
+            ColderLoadErrors.record("Apple Music 资料库歌单拉取失败 HTTP \(status) \(lastCatalogError)（已保留本地缓存，后台重试）",
                                     platform: .apple, kind: .myPlaylists)
-            AppLog.warn("AppleMusic", "资料库歌单 HTTP=\(status)")
         }
         AppLog.info("AppleMusic", "我的歌单取到 \(lists.count) 张（含资料库/最近播放）")
         return lists

@@ -982,9 +982,13 @@ final class QQMusicAPIService: PlatformService {
     /// `uniform_get_Dissinfo` 分页（song_begin/song_num/hasmore）；
     /// 仍空且 ownerId 带 dirId 时走 `music.srfDissInfo.DissInfo` /
     /// `CgiGetDiss`（disstid 0 + dirid）。三路都空回空，不编假数据。
+    /// 本次取曲是否有接口明确回「歌单存在但 0 首」（新建空歌单）。
+    private var qqConfirmedEmpty = false
+
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
         let disstid = playlist.sid
         guard !disstid.isEmpty else { return [] }
+        qqConfirmedEmpty = false
         if let tracks = await qqPlaylistTracksCGI(disstid: disstid), !tracks.isEmpty {
             return tracks
         }
@@ -1009,7 +1013,29 @@ final class QQMusicAPIService: PlatformService {
            let tracks = await qqPlaylistTracksCgiDiss(tid: tid), !tracks.isEmpty {
             return tracks
         }
-        AppLog.warn("QQ歌单", "四路取曲都空 sid长度=\(disstid.count) ownerId长度=\(playlist.ownerId.count) 已登录=\(isLoggedIn)")
+        // 区分新建空歌单与接口失败：接口明确回 0 首、或自建歌单
+        // 列表里这张 songNum=0，都是真空歌单，显示暂无歌曲；
+        // 应有歌曲却四路都空才是取曲失败报错。
+        if qqConfirmedEmpty || playlist.trackCount == 0 {
+            if playlist.trackCount == 0, !qqConfirmedEmpty, isLoggedIn {
+                // trackCount=0 也可能是解析缺字段：回自建列表核对，
+                // 列表里有这张且仍 0 首才判空，列表里应有歌则报错。
+                let mine = (try? await myPlaylists()) ?? []
+                if let row = mine.first(where: { $0.sid == disstid }) {
+                    if row.trackCount > 0 {
+                        AppLog.warn("QQ歌单", "四路取曲都空但自建列表显示应有 \(row.trackCount) 首 sid长度=\(disstid.count)，判取曲失败")
+                        throw colderError("QQ 歌单歌曲取不到（接口回空/10006），点重试或换一张歌单")
+                    }
+                    AppLog.info("QQ歌单", "自建空歌单《\(playlist.name)》songNum=0，显示暂无歌曲")
+                    return []
+                }
+                AppLog.warn("QQ歌单", "四路取曲都空且不在自建列表 sid长度=\(disstid.count) trackCount=0，判取曲失败")
+                throw colderError("QQ 歌单歌曲取不到（接口回空/10006），点重试或换一张歌单")
+            }
+            AppLog.info("QQ歌单", "空歌单《\(playlist.name)》接口明确回0首，显示暂无歌曲")
+            return []
+        }
+        AppLog.warn("QQ歌单", "四路取曲都空 sid长度=\(disstid.count) ownerId长度=\(playlist.ownerId.count) 应有=\(playlist.trackCount)首 已登录=\(isLoggedIn)")
         throw colderError("QQ 歌单歌曲取不到（接口回空/10006），点重试或换一张歌单")
     }
 
@@ -1046,11 +1072,20 @@ final class QQMusicAPIService: PlatformService {
         }
         do {
             let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers, timeout: 20)
-            guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data),
-                  cdInt(obj, "code") == 0,
-                  let cd = cdArr(obj, "cdlist").first else { return nil }
-            return cdArr(cd, "songlist").compactMap { qqTrack($0) }
+            guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) else {
+                AppLog.warn("QQ歌单", "CGI取曲 http=\(resp.statusCode) 回包无法解析")
+                return nil
+            }
+            let code = cdInt(obj, "code")
+            let cd = cdArr(obj, "cdlist").first
+            let songNum = cd.map { max(cdInt($0, "songnum"), cdInt($0, "total_song_num")) } ?? -1
+            AppLog.info("QQ歌单", "CGI取曲 code=\(code) cdlist=\(cdArr(obj, "cdlist").count) songnum=\(songNum) songlist=\(cd.map { cdArr($0, "songlist").count } ?? -1)")
+            guard code == 0, let cd else { return nil }
+            let tracks = cdArr(cd, "songlist").compactMap { qqTrack($0) }
+            if tracks.isEmpty && songNum == 0 { qqConfirmedEmpty = true }
+            return tracks
         } catch {
+            AppLog.warn("QQ歌单", "CGI取曲网络失败：\(error.localizedDescription)")
             return nil
         }
     }
@@ -1091,7 +1126,12 @@ final class QQMusicAPIService: PlatformService {
                 module: "music.srfDissInfo.DissInfo", method: "CgiGetDiss",
                 param: param) else { break }
             let batch = cdArr(data, "songlist")
-            if batch.isEmpty { break }
+            if batch.isEmpty {
+                let total = max(cdInt(data, "total_song_num"), cdInt(data, "songnum"))
+                AppLog.info("QQ歌单", "CgiGetDiss 回空 total_song_num=\(total) 数据键=\(data.keys.sorted().joined(separator: ","))")
+                if total == 0 && data["songlist"] != nil { qqConfirmedEmpty = true }
+                break
+            }
             songs.append(contentsOf: batch)
             begin += batch.count
             if cdInt(data, "hasmore") != 1 { break }

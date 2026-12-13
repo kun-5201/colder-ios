@@ -77,6 +77,8 @@ final class QishuiAPIService: PlatformService {
     /// feed 请求计数：旧版每次都 is_first_request=true + count=1，
     /// 上游每次回同一首批；照 lizi feed 状态递增才往下翻新批。
     private var feedRequestCount = 0
+    /// 无封面补图失败的歌单 sid（会话内负缓存）。
+    private var coverFillFailed: Set<String> = []
 
     private func deviceId() -> String {
         ColderDevice.persistedID(key: "colder.qishui.deviceId") {
@@ -130,7 +132,7 @@ final class QishuiAPIService: PlatformService {
             // 所以这里必须把码留在文案里，不能直接判成登录失效。
             if code == 28001008 { throw colderError(msg.isEmpty ? "汽水会话过期（28001008）" : "\(msg)（28001008）") }
             if Self.authCodes.contains(code) { throw colderError("汽水登录已失效（业务码 \(code)），请重新登录") }
-            throw colderError(msg.isEmpty ? "汽水接口失败（\(code)）" : msg)
+            throw colderError(msg.isEmpty ? "汽水接口失败（业务码 \(code)）" : "\(msg)（业务码 \(code)）")
         }
         return obj
     }
@@ -186,12 +188,13 @@ final class QishuiAPIService: PlatformService {
 
     /// platform(path)：POST open.douyin.com/api/luna/v1/platform{path}?{公共查询}。
     /// body 平铺业务参数 + common_params（登录时含 user_id）；28001008 仅可重试路径重试一次。
-    private func platform(path: String, body: [String: Any] = [:], attempt: Int = 0) async throws -> [String: Any] {
+    private func platform(path: String, body: [String: Any] = [:], attempt: Int = 0,
+                          forceLogin: Bool = false) async throws -> [String: Any] {
         // ticket 只用于账号接口（/me/*）；公开读接口（搜索/推荐/歌单详情/
         // mget 等）照 Lizi 用 client_token——登录后误用 ticket 调
         // /playlist/detail/ 真机被拒 28001003，/me/playlist/ 却正常。
         // 评论发表/时长上报是账号写接口，同样走 ticket guard 登录态。
-        let needsLogin = path.hasPrefix("/me/") || path.contains("comments/create")
+        let needsLogin = forceLogin || path.hasPrefix("/me/") || path.contains("comments/create")
             || path.contains("/action")
         let cred = needsLogin ? session : nil
         let devId = cred?["deviceId"]?.isEmpty == false ? cred!["deviceId"]! : deviceId()
@@ -216,8 +219,21 @@ final class QishuiAPIService: PlatformService {
             }
         }
         do {
-            let data = try await qsFetch(url: url, headers: headers, method: "POST", body: bodyData)
-            guard let obj = ColderHTTP.jsonObject(data) else { throw colderError("汽水返回无法解析") }
+            let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers,
+                                                          method: "POST", body: bodyData, timeout: 25)
+            if resp.statusCode == 429 { throw colderError("汽水接口限流（429）\(path)") }
+            if resp.statusCode == 401 || resp.statusCode == 403 {
+                throw colderError("汽水登录已失效（HTTP \(resp.statusCode) \(path)），请重新登录")
+            }
+            guard (200...299).contains(resp.statusCode) else {
+                AppLog.warn("汽水", "platform \(path) http=\(resp.statusCode) 字节=\(data.count) 登录态=\(cred != nil ? "ticket" : "client_token")")
+                throw colderError("汽水 HTTP \(resp.statusCode)（\(path)）")
+            }
+            guard let obj = ColderHTTP.jsonObject(data) else {
+                let ctype = resp.value(forHTTPHeaderField: "Content-Type") ?? "无"
+                AppLog.warn("汽水", "platform \(path) 回包无法解析 http=\(resp.statusCode) 字节=\(data.count) 类型=\(ctype) 登录态=\(cred != nil ? "ticket" : "client_token")")
+                throw colderError("汽水返回无法解析（\(path) http=\(resp.statusCode) 字节=\(data.count)）")
+            }
             let checked = try checkResponse(obj)
             guard let d = checked["data"] as? [String: Any] else { throw colderError("汽水返回缺 data") }
             return d
@@ -225,7 +241,7 @@ final class QishuiAPIService: PlatformService {
             // err_no 28001008：清 token 重试一次（仅可重试路径）。
             if e.localizedDescription.contains("28001008"), attempt == 0, Self.retryableReads.contains(path) {
                 clientTokenCache = nil
-                return try await platform(path: path, body: body, attempt: 1)
+                return try await platform(path: path, body: body, attempt: 1, forceLogin: forceLogin)
             }
             throw e
         }
@@ -344,20 +360,91 @@ final class QishuiAPIService: PlatformService {
         return try await search("周杰伦")
     }
 
+    /// luna/pc 网页接口（api.qishui.com，Coda 同路径）：新建/删除
+    /// 歌单走这里要网页 cookie；旧写法把 /luna/pc/me/playlist
+    /// 拼到 platform 基址后走 client_token，真机恒无法解析。
+    private func qishuiPC(path: String, body: [String: Any]) async throws -> [String: Any] {
+        var comps = URLComponents(string: "https://api.qishui.com" + path)
+        comps?.queryItems = [
+            URLQueryItem(name: "aid", value: "386088"),
+            URLQueryItem(name: "app_name", value: "luna_pc"),
+            URLQueryItem(name: "device_platform", value: "windows"),
+            URLQueryItem(name: "version_code", value: "30030000"),
+        ]
+        guard let url = comps?.url, let bodyData = ColderHTTP.jsonData(body) else {
+            throw colderError("汽水 pc 请求构造失败（\(path)）")
+        }
+        var headers: [String: String] = [
+            "user-agent": "LunaPC/3.3.0(359450208)",
+            "referer": "https://www.qishui.com/",
+            "origin": "https://www.qishui.com",
+            "accept": "application/json",
+            "content-type": "application/json",
+        ]
+        if hasWebSession { headers["cookie"] = webCookie }
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers,
+                                                      method: "POST", body: bodyData, timeout: 25)
+        guard let obj = ColderHTTP.jsonObject(data) else {
+            AppLog.warn("歌单", "汽水 pc \(path) 回包无法解析 http=\(resp.statusCode) 字节=\(data.count) 网页cookie=\(hasWebSession ? "有" : "无")")
+            throw colderError("汽水 pc 返回无法解析（\(path) http=\(resp.statusCode)）")
+        }
+        let code = cdInt(obj, "status_code")
+        AppLog.info("歌单", "汽水 pc \(path) http=\(resp.statusCode) status_code=\(code) 键=\(obj.keys.sorted().joined(separator: ","))")
+        guard resp.statusCode == 200, code == 0 else {
+            throw colderError("汽水 pc 失败（\(path) http=\(resp.statusCode) status_code=\(code)）")
+        }
+        return obj
+    }
+
     func createPlaylist(name: String) async throws {
-        let data = try await platform(path: "/luna/pc/me/playlist",
-                                      body: ["name": name, "is_private": false])
-        let code = cdInt(data, "status_code")
-        AppLog.info("歌单", "汽水新建歌单《\(name)》status_code=\(code) 键=\(data.keys.sorted().joined(separator: ","))")
-        guard code == 0 else { throw colderError("汽水新建歌单失败 status_code=\(code)") }
+        // 多路依次试、逐路记码：ticket 平台路、pc 网页路。
+        var errors: [String] = []
+        for path in ["/me/playlist/create/", "/me/playlist/create"] {
+            do {
+                let data = try await platform(path: path,
+                                              body: ["name": name, "is_private": false])
+                AppLog.info("歌单", "汽水新建歌单《\(name)》\(path) 成功 键=\(data.keys.sorted().joined(separator: ","))")
+                return
+            } catch {
+                errors.append(error.localizedDescription)
+                AppLog.warn("歌单", "汽水新建歌单 \(path) 失败：\(error.localizedDescription)")
+            }
+        }
+        do {
+            _ = try await qishuiPC(path: "/luna/pc/me/playlist",
+                                   body: ["name": name, "is_private": false])
+            AppLog.info("歌单", "汽水新建歌单《\(name)》pc 路成功")
+            return
+        } catch {
+            errors.append(error.localizedDescription)
+            AppLog.warn("歌单", "汽水新建歌单 pc 路失败：\(error.localizedDescription) 网页cookie=\(hasWebSession ? "有" : "无")")
+        }
+        throw colderError("汽水新建歌单失败：\(errors.joined(separator: "；"))\(hasWebSession ? "" : "（无网页登录 cookie，pc 路需网页登录）")")
     }
 
     func deletePlaylist(_ playlist: Playlist) async throws {
-        let data = try await platform(path: "/luna/pc/me/playlist/delete",
-                                      body: ["playlist_ids": [playlist.sid]])
-        let code = cdInt(data, "status_code")
-        AppLog.info("歌单", "汽水删除歌单《\(playlist.name)》status_code=\(code)")
-        guard code == 0 else { throw colderError("汽水删除歌单失败 status_code=\(code)") }
+        var errors: [String] = []
+        for path in ["/me/playlist/delete/", "/me/playlist/delete"] {
+            do {
+                let data = try await platform(path: path,
+                                              body: ["playlist_ids": [playlist.sid]])
+                AppLog.info("歌单", "汽水删除歌单《\(playlist.name)》\(path) 成功 键=\(data.keys.sorted().joined(separator: ","))")
+                return
+            } catch {
+                errors.append(error.localizedDescription)
+                AppLog.warn("歌单", "汽水删除歌单 \(path) 失败：\(error.localizedDescription)")
+            }
+        }
+        do {
+            _ = try await qishuiPC(path: "/luna/pc/me/playlist/delete",
+                                   body: ["playlist_ids": [playlist.sid]])
+            AppLog.info("歌单", "汽水删除歌单《\(playlist.name)》pc 路成功")
+            return
+        } catch {
+            errors.append(error.localizedDescription)
+            AppLog.warn("歌单", "汽水删除歌单 pc 路失败：\(error.localizedDescription)")
+        }
+        throw colderError("汽水删除歌单失败：\(errors.joined(separator: "；"))")
     }
 
     func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
@@ -667,8 +754,10 @@ final class QishuiAPIService: PlatformService {
         var seen = Set<String>()
         // 自建 + 收藏（含抖音收藏歌单）：mixed 收藏多路试，item_types
         // 只给 playlist 拿不到时再试不带类型/全类型，行结构递归找。
-        for path in ["/me/playlist/", "/me/collection/mixed/",
-                     "/me/collection/playlist/", "/me/favorite/playlist/"] {
+        // 只走实测通的两路（自建 /me/playlist/ + 收藏 mixed）；
+        // 猜测的 /me/collection/playlist/、/me/favorite/playlist/
+        // 真机恒回无法解析（v1.0.37 日志），删掉不再打死路。
+        for path in ["/me/playlist/", "/me/collection/mixed/"] {
             var cursor = ""
             for _ in 0..<20 {
                 do {
@@ -706,9 +795,13 @@ final class QishuiAPIService: PlatformService {
                 }
             }
         }
-        // 无封面歌单拿第一首封面补头像，不留占位。
+        // 无封面歌单拿第一首封面补头像，不留占位；详情拉不到的
+        // 会话内记负缓存，不每次刷新都四组合重打（v1.0.37 日志
+        // 同一张单每次刷新都报四遍记录不存在）。
         for i in playlists.indices where playlists[i].coverURL == nil {
+            if coverFillFailed.contains(playlists[i].sid) { continue }
             let tracks = (try? await playlistTracks(playlists[i])) ?? []
+            if tracks.isEmpty { coverFillFailed.insert(playlists[i].sid) }
             if let cover = tracks.first?.coverURL {
                 playlists[i].coverURL = cover
                 AppLog.info("歌单", "汽水歌单《\(playlists[i].name)》无封面，已用首曲封面补")
@@ -736,17 +829,25 @@ final class QishuiAPIService: PlatformService {
             let tracks = await qishuiPlaylistTracks(playlist, type: type, ownerId: owner)
             if !tracks.isEmpty { return tracks }
         }
-        // Coda 汽水走 luna/pc 网页接口（bff-pc/api.qishui.com + 网页
-        // cookie）；ticket 详情被拒（28003048 等）时退 pc 详情。
-        if hasWebSession {
-            let pc = await qishuiPlaylistTracksPC(playlist)
-            if !pc.isEmpty { return pc }
+        // 自建歌单 client_token 详情回记录不存在时，再带 ticket
+        // 登录态试一组合（type+owner / null+owner）。
+        if isLoggedIn {
+            for (type, owner) in combos.prefix(2) {
+                let tracks = await qishuiPlaylistTracks(playlist, type: type,
+                                                        ownerId: owner, forceLogin: true)
+                if !tracks.isEmpty { return tracks }
+            }
         }
+        // Coda 汽水走 luna/pc 网页接口；无网页 cookie 也试一次
+        // （公开歌单 pc 详情可能免登录），逐路记码。
+        let pc = await qishuiPlaylistTracksPC(playlist)
+        if !pc.isEmpty { return pc }
         AppLog.error("歌单", "汽水歌单详情全组合无歌 sid长度=\(playlist.sid.count) type=\(playlist.qishuiType) owner长度=\(playlist.ownerId.count) 网页cookie=\(hasWebSession ? "有" : "无")")
         return []
     }
 
-    private func qishuiPlaylistTracks(_ playlist: Playlist, type: Int?, ownerId: String) async -> [Track] {
+    private func qishuiPlaylistTracks(_ playlist: Playlist, type: Int?, ownerId: String,
+                                      forceLogin: Bool = false) async -> [Track] {
         var tracks: [Track] = []
         var seen = Set<String>()
         var cursor = "0"
@@ -756,7 +857,7 @@ final class QishuiAPIService: PlatformService {
                     "playlist_id": playlist.sid, "owner_id": ownerId,
                     "count": 100, "cursor": cursor,
                     "type": type.map { $0 as Any } ?? NSNull(),
-                ])
+                ], forceLogin: forceLogin)
                 var rows = cdArr(data, "media_entities")
                 if rows.isEmpty { rows = cdArr(data, "media_list") }
                 if rows.isEmpty { rows = cdArr(data, "tracks") }
@@ -775,7 +876,7 @@ final class QishuiAPIService: PlatformService {
                 guard hasMore, !next.isEmpty, next != cursor, !rows.isEmpty else { break }
                 cursor = next
             } catch {
-                AppLog.error("歌单", "汽水歌单详情失败 type=\(type.map(String.init) ?? "null") owner长度=\(ownerId.count) 页=\(page) 错误=\(error.localizedDescription)")
+                AppLog.error("歌单", "汽水歌单详情失败 type=\(type.map(String.init) ?? "null") owner长度=\(ownerId.count) 登录态=\(forceLogin ? "ticket" : "client_token") 页=\(page) 错误=\(error.localizedDescription)")
                 break
             }
         }

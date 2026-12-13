@@ -559,21 +559,44 @@ final class KugouAPIService: PlatformService {
     func createPlaylist(name: String) async throws {
         guard isLoggedIn else { throw colderError("酷狗未登录，先登录") }
         if device.dfid == "-" { _ = await registerDevice() }
-        let body: JVal = .o([("userid", .i(Int(login.userid) ?? 0)),
-                             ("token", .s(login.token)), ("total_ver", .i(0)),
-                             ("name", .s(name)), ("type", .i(0)), ("source", .i(1)),
-                             ("is_pri", .i(0)), ("from_shupinmv", .i(0)),
-                             ("list_create_userid", .s(login.userid)),
-                             ("list_create_listid", .s("0")), ("list_create_gid", .s(""))])
-        let res = try await gateway(path: "/cloudlist.service/v5/add_list", method: "POST",
-                                    params: ["last_time": String(Int(Date().timeIntervalSince1970)),
-                                             "last_area": "gztx"],
-                                    body: body, xRouter: "cloudlist.service.kugou.com")
-        let status = cdInt(res.json ?? [:], "status")
-        AppLog.info("歌单", "酷狗新建歌单《\(name)》status=\(status) err=\(cdInt(res.json ?? [:], "error_code"))")
-        guard status == 1 else {
-            throw colderError("酷狗新建歌单失败 status=\(status) err=\(cdInt(res.json ?? [:], "error_code"))")
+        // v1.0.37 真机：/cloudlist.service/v5/add_list 带 x-router
+        // 回 http=404（加歌同款教训：带 x-router 时路径不带服务
+        // 前缀，/v6/add_song 才通）。多路依次试、逐路记
+        // http/status/err/msg：无前缀+x-router、带前缀不带
+        // x-router（Folia 构造）、userid 字符串版 body。
+        func body(useridAsString: Bool) -> JVal {
+            .o([("userid", useridAsString ? .s(login.userid) : .i(Int(login.userid) ?? 0)),
+                ("token", .s(login.token)), ("total_ver", .i(0)),
+                ("name", .s(name)), ("type", .i(0)), ("source", .i(1)),
+                ("is_pri", .i(0)), ("from_shupinmv", .i(0)),
+                ("list_create_userid", .s(login.userid)),
+                ("list_create_listid", .s("0")), ("list_create_gid", .s(""))])
         }
+        let attempts: [(String, String?, Bool)] = [
+            ("/v5/add_list", "cloudlist.service.kugou.com", false),
+            ("/cloudlist.service/v5/add_list", nil, true),
+            ("/v5/add_list", "cloudlist.service.kugou.com", true),
+        ]
+        var lastErr = ""
+        for (path, router, uidStr) in attempts {
+            do {
+                let res = try await gateway(path: path, method: "POST",
+                    params: ["last_time": String(Int(Date().timeIntervalSince1970)),
+                             "last_area": "gztx",
+                             "userid": login.userid, "token": login.token],
+                    body: body(useridAsString: uidStr), xRouter: router)
+                let status = Self.upstreamStatus(res.json)
+                let err = Self.upstreamErrorCode(res.json)
+                let msg = cdFirstStr(res.json ?? [:], "error", "error_msg", "msg")
+                AppLog.info("歌单", "酷狗新建歌单《\(name)》\(path) x-router=\(router ?? "无") userid字符串=\(uidStr) http=\(res.httpStatus) status=\(status) err=\(err) msg=\(msg.isEmpty ? "无" : msg)")
+                if res.httpStatus == 200, status == 1 { return }
+                lastErr = "\(path) http=\(res.httpStatus) status=\(status) err=\(err)\(msg.isEmpty ? "" : " msg=\(msg)")"
+            } catch {
+                lastErr = "\(path) \(error.localizedDescription)"
+                AppLog.warn("歌单", "酷狗新建歌单 \(path) 请求失败：\(error.localizedDescription)")
+            }
+        }
+        throw colderError("酷狗新建歌单失败（\(lastErr)）")
     }
 
     func deletePlaylist(_ playlist: Playlist) async throws {
@@ -591,19 +614,24 @@ final class KugouAPIService: PlatformService {
                              ("token", .s(login.token)),
                              ("listid", .i(lid)), ("total_ver", .i(0)), ("type", .i(0))])
         var lastErr = ""
-        for path in ["/cloudlist.service/v2/delete_list", "/v2/delete_list"] {
+        // 同新建：带 x-router 用无前缀路径优先，带前缀不带 x-router 兜底。
+        for (path, router) in [("/v2/delete_list", "cloudlist.service.kugou.com"),
+                               ("/cloudlist.service/v2/delete_list", nil)] as [(String, String?)] {
             do {
                 let res = try await gateway(path: path, method: "POST",
-                                            params: ["last_time": String(Int(Date().timeIntervalSince1970)),
-                                                     "last_area": "gztx"],
-                                            body: body, xRouter: "cloudlist.service.kugou.com")
-                let status = cdInt(res.json ?? [:], "status")
-                AppLog.info("歌单", "酷狗删除歌单《\(playlist.name)》\(path) status=\(status) err=\(cdInt(res.json ?? [:], "error_code"))")
-                if status == 1 { return }
-                lastErr = "status=\(status) err=\(cdInt(res.json ?? [:], "error_code"))"
-            } catch { lastErr = error.localizedDescription }
+                    params: ["last_time": String(Int(Date().timeIntervalSince1970)),
+                             "last_area": "gztx",
+                             "userid": login.userid, "token": login.token],
+                    body: body, xRouter: router)
+                let status = Self.upstreamStatus(res.json)
+                let err = Self.upstreamErrorCode(res.json)
+                let msg = cdFirstStr(res.json ?? [:], "error", "error_msg", "msg")
+                AppLog.info("歌单", "酷狗删除歌单《\(playlist.name)》\(path) http=\(res.httpStatus) status=\(status) err=\(err) msg=\(msg.isEmpty ? "无" : msg)")
+                if res.httpStatus == 200, status == 1 { return }
+                lastErr = "\(path) http=\(res.httpStatus) status=\(status) err=\(err)"
+            } catch { lastErr = "\(path) \(error.localizedDescription)" }
         }
-        throw colderError("酷狗删除歌单失败 \(lastErr)")
+        throw colderError("酷狗删除歌单失败（\(lastErr)）")
     }
 
     func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
