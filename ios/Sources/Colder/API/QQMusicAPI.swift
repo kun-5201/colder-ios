@@ -667,7 +667,7 @@ final class QQMusicAPIService: PlatformService {
                             CCOptions(kCCOptionECBMode),
                             keyPtr.baseAddress, key.count, nil,
                             inPtr.baseAddress, bytes.count,
-                            outPtr.baseAddress, out.count, &moved)
+                            outPtr.baseAddress, bytes.count + 8, &moved)
                 }
             }
         }
