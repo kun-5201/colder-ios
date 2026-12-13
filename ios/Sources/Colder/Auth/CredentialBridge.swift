@@ -64,7 +64,7 @@ final class ColderCredentialBridge: ColderCredentialProvider {
         case .bodian:
             guard let c: BodianAuth.Credential = ColderKeychain.load(BodianAuth.Credential.self, for: .bodian) else { return [:] }
             return ["uid": c.uid, "token": c.token]
-        case .lx:
+        case .apple, .lx:
             return [:]
         }
     }
@@ -112,7 +112,7 @@ final class ColderCredentialBridge: ColderCredentialProvider {
         case .kugou: KugouAuth().logout(auth: auth)
         case .qishui: QishuiAuth().logout(auth: auth)
         case .bodian: BodianAuth().logout(auth: auth)
-        case .lx: break
+        case .apple, .lx: break
         }
     }
 }

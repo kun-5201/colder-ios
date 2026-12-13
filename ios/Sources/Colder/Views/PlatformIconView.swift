@@ -17,6 +17,7 @@ struct PlatformIconView: View {
         case .kugou: return "PlatformKugou"
         case .qishui: return "PlatformQishui"
         case .bodian: return "PlatformBodian"
+        case .apple: return nil
         case .lx: return nil
         }
     }

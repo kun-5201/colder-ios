@@ -413,24 +413,61 @@ final class PlaybackStore: ObservableObject {
     }
 
     /// 播放页下载：当前直链整首落盘到歌曲缓存（显式下载打开缓存开关）。
+    /// 下载当前歌曲到本地缓存（照 Coda 下载：取链后整首下到本地，
+    /// 之后同歌直接播本地）。旧版只认 currentDirectURL：播缓存/
+    /// 代理时它为空直接失败，且下载不带平台 Referer 被 CDN 拒、
+    /// 全程无日志（用户报「无法下载」，2026-12-13）。改：已有
+    /// 缓存直接成功；无直链先重新取链（官方失败走 LX）；带
+    /// Referer/UA 下载；逐路记日志。
     func downloadCurrent(completion: @escaping (Bool) -> Void) {
-        guard let track = currentTrack, let src = currentDirectURL,
-              src.scheme == "http" || src.scheme == "https" else {
-            completion(false); return
-        }
+        guard let track = currentTrack else { completion(false); return }
         ColderDiskCache.setEnabled(true)
         let key = ColderDiskCache.audioKey(platform: track.platform.rawValue,
                                            id: track.sid,
                                            quality: AudioQuality.current.rawValue)
-        if ColderDiskCache.cachedAudioFile(key: key) != nil { completion(true); return }
-        Task.detached(priority: .userInitiated) {
-            var ok = false
-            if let (tmp, resp) = try? await URLSession.shared.download(from: src),
-               (resp as? HTTPURLResponse)?.statusCode == 200 {
-                ColderDiskCache.storeFile(at: tmp, kind: .audio, key: key)
-                ok = ColderDiskCache.cachedAudioFile(key: key) != nil
+        if ColderDiskCache.cachedAudioFile(key: key) != nil {
+            AppLog.info("下载", "《\(track.title)》已在本地缓存，无需重下")
+            completion(true); return
+        }
+        let direct = currentDirectURL
+        Task { @MainActor in
+            var src = direct
+            if src == nil {
+                AppLog.info("下载", "《\(track.title)》无现成直链，重新取链")
+                src = try? await self.streamResolver?(track).url
+                if src == nil {
+                    src = try? await self.lxStreamResolver?(track).url
+                }
             }
-            await MainActor.run { completion(ok) }
+            guard let src, src.scheme == "http" || src.scheme == "https" else {
+                AppLog.error("下载", "《\(track.title)》取链失败，下载不了")
+                completion(false); return
+            }
+            AppLog.info("下载", "开始下载 《\(track.title)》 host=\(src.host ?? "-")")
+            var req = URLRequest(url: src)
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                         forHTTPHeaderField: "User-Agent")
+            let referers: [Platform: String] = [
+                .netease: "https://music.163.com/", .qq: "https://y.qq.com/",
+                .kugou: "https://www.kugou.com/", .qishui: "https://music.douyin.com/",
+                .bodian: "https://www.kuwo.cn/", .apple: "https://music.apple.com/",
+                .lx: "https://music.163.com/"]
+            if let r = referers[track.platform] {
+                req.setValue(r, forHTTPHeaderField: "Referer")
+            }
+            var ok = false
+            do {
+                let (tmp, resp) = try await URLSession.shared.download(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200 {
+                    ColderDiskCache.storeFile(at: tmp, kind: .audio, key: key)
+                    ok = ColderDiskCache.cachedAudioFile(key: key) != nil
+                }
+                AppLog.info("下载", "《\(track.title)》下载 http=\(code) 结果=\(ok ? "成功" : "失败")")
+            } catch {
+                AppLog.error("下载", "《\(track.title)》下载失败：\(error.localizedDescription)")
+            }
+            completion(ok)
         }
     }
 

@@ -43,7 +43,7 @@ struct SearchView: View {
             // 平台选择（默认当前平台）
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(Platform.allCases) { platform in
+                    ForEach(Platform.allCases.filter { $0 != .lx }) { platform in
                         Button {
                             state.searchPlatform = platform
                             Task { await doSearch() }

@@ -58,7 +58,7 @@ actor WallpaperService {
     }
 
     private func resolvedVideos(landscape: Bool) -> [WallpaperVideo] {
-        let platforms = Platform.allCases
+        let platforms = Platform.allCases.filter { $0 != .lx }
         let entries = catalog.values
             .filter { $0.landscape == landscape && $0.url != nil }
             .sorted { $0.slug < $1.slug }
@@ -259,7 +259,7 @@ actor WallpaperService {
         }
         var out: [WallpaperVideo] = []
         var seen = Set<URL>()
-        let platforms = Platform.allCases
+        let platforms = Platform.allCases.filter { $0 != .lx }
         for page in 1...3 {
             if page > 1 { try? await Task.sleep(nanoseconds: 1_300_000_000) }
             let plain: [String: Any] = ["page": page, "rows": 12, "sortType": 3,
@@ -366,7 +366,7 @@ actor WallpaperService {
             ("/media/dh/files/1674102511-1674102511-silence-short-1130x2000.mp4", 2160, 3840),
             ("/media/dh/files/tn2JIcPRys-wallpaper.mp4", 2160, 3840),
         ]
-        let platforms = Platform.allCases
+        let platforms = Platform.allCases.filter { $0 != .lx }
         return (landscape ? wide : tall).enumerated().compactMap { i, item in
             guard let url = URL(string: "https://www.looksets.com" + item.0) else { return nil }
             return WallpaperVideo(url: url, posterURL: nil, title: "seed",
@@ -579,7 +579,7 @@ struct WallpaperBannerView: View {
     @State private var musicPlaying = false
     @State private var lastWallpaperIndex = 0
 
-    private var platforms: [Platform] { Platform.allCases }
+    private var platforms: [Platform] { Platform.allCases.filter { $0 != .lx } }
 
     /// 当前页显示的视频：切歌时 wallpaperIndex 变化，切到下一个视频。
     private func video(for page: Int) -> WallpaperVideo? {

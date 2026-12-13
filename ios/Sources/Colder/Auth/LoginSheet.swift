@@ -202,7 +202,7 @@ struct LoginSheet: View {
         case .kugou: return KugouAuth()
         case .qishui: return QishuiAuth()
         case .bodian: return BodianAuth()
-        case .lx: return nil
+        case .apple, .lx: return nil
         }
     }
 

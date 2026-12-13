@@ -25,7 +25,7 @@ struct MeView: View {
 
     /// 账号登录只算五平台（落雪不用登录，不算进平台数）。
     private var loginPlatforms: [Platform] {
-        Platform.allCases.filter { $0 != .lx }
+        Platform.allCases.filter { $0 != .lx && $0 != .apple }
     }
 
     private var loggedInCount: Int {

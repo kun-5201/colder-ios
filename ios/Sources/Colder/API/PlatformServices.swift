@@ -12,6 +12,7 @@ enum PlatformServices {
         registry.register(KugouAPIService())
         registry.register(QishuiAPIService())
         registry.register(BodianAPIService())
+        registry.register(AppleMusicAPIService())
         registry.register(LXService())
     }
 }

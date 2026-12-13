@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - 平台
 enum Platform: String, CaseIterable, Identifiable, Codable {
-    case netease, qq, kugou, qishui, bodian, lx
+    case netease, qq, kugou, qishui, bodian, apple, lx
 
     var id: String { rawValue }
 
@@ -14,6 +14,7 @@ enum Platform: String, CaseIterable, Identifiable, Codable {
         case .kugou: return "酷狗音乐"
         case .qishui: return "汽水音乐"
         case .bodian: return "波点音乐"
+        case .apple: return "Apple Music"
         case .lx: return "落雪自定义源"
         }
     }

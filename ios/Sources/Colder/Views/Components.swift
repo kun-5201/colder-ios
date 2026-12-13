@@ -30,6 +30,7 @@ func platformColor(_ platform: Platform) -> Color {
     case .kugou: return .blue
     case .qishui: return .orange
     case .bodian: return .purple
+    case .apple: return .pink
     case .lx: return .teal
     }
 }
