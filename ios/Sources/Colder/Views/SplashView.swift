@@ -80,7 +80,10 @@ struct SplashView: View {
     }
 
     static func isWallpaperHost(_ host: String?) -> Bool {
-        host?.hasSuffix("looksets.com") == true || host?.hasSuffix("haowallpaper.com") == true
+        host?.hasSuffix("looksets.com") == true
+            || host?.hasSuffix("haowallpaper.com") == true
+            || host?.hasSuffix("moewalls.com") == true
+            || host?.hasSuffix("mylivewallpapers.com") == true
     }
 
     /// 旧源缓存清理：只认 looksets.com 的视频，旧缓存里残留的

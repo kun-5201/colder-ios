@@ -78,17 +78,23 @@ actor WallpaperService {
         }
     }
 
-    /// 首页横幅池：已解析全量池 + 种子合并去重；后台全量同步。
+    /// 首页横幅池：MoeWalls/MyLiveWallpapers/Looksets 多源竞速
+    /// 混排（快的先用、慢的兜底）；全失败才走哲风最后兜底
+    /// （账号已冻结，只用匿名列表/缓存，不调原图接口）。
     func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
         loadIfNeeded()
         startSyncIfNeeded(force: forceRefresh)
-        // 哲风动态壁纸直链为主（匿名 ack token，不内置用户 cookies），
-        // Looksets 已解析池+种子兜底追加。
-        let hao = await Self.resolveHaoOriginalURLs(await fetchHaoVideos(landscape: true), scene: "首页横幅")
-        let pool = hao + resolvedVideos(landscape: true)
-        var seen = Set(pool.map { $0.url })
-        let merged = pool + Self.seedVideos(landscape: true).filter { seen.insert($0.url).inserted }
-        AppLog.info("壁纸", "横幅池 已解析=\(pool.count) 合并种子共\(merged.count)条 目录总条数=\(catalog.count)")
+        let raced = await raceDynamicPool(
+            landscape: true, scene: "首页横幅",
+            looksets: resolvedVideos(landscape: true) + Self.seedVideos(landscape: true))
+        if !raced.isEmpty {
+            AppLog.info("壁纸", "横幅池竞速共\(raced.count)条 目录总条数=\(catalog.count)")
+            return raced
+        }
+        AppLog.warn("壁纸", "横幅多源全失败，走哲风最后兜底")
+        let hao = await fetchHaoVideos(landscape: true)
+        let merged = hao + Self.seedVideos(landscape: true)
+        AppLog.info("壁纸", "横幅池哲风兜底共\(merged.count)条")
         return merged
     }
 
@@ -97,15 +103,22 @@ actor WallpaperService {
     func fetchSplashVideos(landscape: Bool) async -> [WallpaperVideo] {
         loadIfNeeded()
         startSyncIfNeeded(force: false)
-        let hao = await Self.resolveHaoOriginalURLs(await fetchHaoVideos(landscape: landscape), scene: "开幕")
-        var pool = hao + resolvedVideos(landscape: landscape)
-        if pool.isEmpty && !landscape {
-            pool = resolvedVideos(landscape: true)
-            AppLog.info("开幕", "竖屏池无2K条目，用横屏池裁切铺满 \(pool.count) 条")
+        // 开幕同首页多源竞速；竖屏无竖版池时横版 aspectFill 裁切。
+        var looksets = resolvedVideos(landscape: landscape)
+        if looksets.isEmpty && !landscape {
+            looksets = resolvedVideos(landscape: true)
         }
-        var seen = Set(pool.map { $0.url })
-        let merged = pool + Self.seedVideos(landscape: landscape).filter { seen.insert($0.url).inserted }
-        AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")池 \(merged.count) 条 目录总条数=\(catalog.count)")
+        let raced = await raceDynamicPool(
+            landscape: landscape, scene: "开幕",
+            looksets: looksets + Self.seedVideos(landscape: landscape))
+        if !raced.isEmpty {
+            AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")竞速池 \(raced.count) 条 目录总条数=\(catalog.count)")
+            return raced
+        }
+        AppLog.warn("开幕", "多源全失败，走哲风最后兜底")
+        let hao = await fetchHaoVideos(landscape: landscape)
+        let merged = hao + Self.seedVideos(landscape: landscape)
+        AppLog.info("开幕", "哲风兜底池 \(merged.count) 条")
         return merged
     }
 
@@ -415,8 +428,10 @@ actor WallpaperService {
         }.shuffled()
     }
 
-    /// 播放器背景挑一张哲风静态图：每切一首换一张，排除已用
-    /// 不重复上一张；全池随机，4K/设备适配好的优先档内随机。
+    /// 播放器背景挑一张静态图：bizhi99 为主竞速（竖屏优先
+    /// 5K/4K 横图 aspectFill 裁切、横屏 4K/5K），哲风账号已
+    /// 冻结只作最后兜底且只用落盘缓存、不调原图接口。每切
+    /// 一首换一张不重复，进控制器复用当前歌那张。
     func fetchPlayerStaticWallpaper(landscape: Bool,
                                     excluding: Set<URL> = [],
                                     trackKey: String = "") async -> WallpaperVideo? {
@@ -425,28 +440,48 @@ actor WallpaperService {
             AppLog.info("壁纸", "播放器壁纸复用当前歌曲已取那张，不重新调取 横屏=\(landscape)")
             return cached
         }
-        let pool = await fetchHaoStaticImages(landscape: landscape)
-        let fresh = pool.filter { !excluding.contains($0.url) && !playerStaticUsed.contains($0.url) }
-        let candidates = fresh.isEmpty ? pool : fresh
-        guard !candidates.isEmpty else {
-            AppLog.warn("壁纸", "播放器哲风静态壁纸拿不到，退歌手写真/封面全屏垫底")
+        let start = Date()
+        let pool = await bizhiStaticPool(landscape: landscape)
+        let bizhiMs = Int(Date().timeIntervalSince(start) * 1000)
+        if !pool.isEmpty {
+            Self.recordSourceSpeed("bizhi99", ms: bizhiMs, count: pool.count)
+            let fresh = pool.filter { !excluding.contains($0.url) && !playerStaticUsed.contains($0.url) }
+            let candidates = fresh.isEmpty ? pool : fresh
+            // 竖屏裁横图优先 5K 档（裁完仍锐），横屏 4K 档优先省流量。
+            let preferred = landscape
+                ? candidates.filter { $0.width == 3840 }
+                : candidates.filter { $0.width >= 5120 }
+            let tier = preferred.count >= 12 ? preferred : candidates
+            let ranked = Self.sortedForDevice(tier, landscape: landscape)
+            let head = Array(ranked.prefix(max(ranked.count / 2, 1)))
+            // 逐个试下载验像素，失败换下一张（最多 3 张）。
+            for picked in head.shuffled().prefix(3) {
+                let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
+                AppLog.info("壁纸", "播放器bizhi99静态壁纸 池子总数=\(pool.count) 已排除=\(excluding.count) 设备像素=\(dw)x\(dh) 横屏=\(landscape) 选中标注=\(picked.width)x\(picked.height)")
+                if let downloaded = await Self.downloadBizhiImage(picked) {
+                    playerStaticUsed.insert(picked.url)
+                    if playerStaticUsed.count > 200 { playerStaticUsed = [picked.url] }
+                    if !trackKey.isEmpty { playerStaticByTrack = [cacheKey: downloaded] }
+                    return downloaded
+                }
+            }
+            AppLog.warn("壁纸", "bizhi99 静态图下载/验像素失败，走哲风缓存最后兜底")
+        } else {
+            AppLog.warn("壁纸", "bizhi99 静态池为空，走哲风缓存最后兜底")
+        }
+        // 哲风最后兜底：只读落盘池，不拉目录、不调原图接口
+        // （账号冻结，避免加重）。预览档如实记日志。
+        guard let haoPool = Self.loadHaoStaticPool(landscape: landscape), !haoPool.isEmpty else {
+            AppLog.warn("壁纸", "播放器静态壁纸全源拿不到，退歌手写真/封面全屏垫底")
             return nil
         }
-        let fourK = candidates.filter { max($0.width, $0.height) >= 3840 || $0.rlevel >= 4 }
-        let tier = fourK.count >= 20 ? fourK : candidates
-        // 档内按设备适配取前半再随机，兼顾比例与不重复。
-        let ranked = Self.sortedForDevice(tier, landscape: landscape)
-        let head = Array(ranked.prefix(max(ranked.count / 2, 1)))
-        let picked = head.randomElement() ?? ranked[0]
-        let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
-        AppLog.info("壁纸", "播放器哲风静态壁纸 池子总数=\(pool.count) 目录总数=\(haoStaticCatalogTotal[landscape] ?? 0) 已排除=\(excluding.count) 设备像素=\(dw)x\(dh) 横屏=\(landscape) 选中原图元数据=\(picked.width)x\(picked.height) rlevel=\(picked.rlevel) 已填cookies=\(HaoCookieStore.hasCookie)")
+        let fresh = haoPool.filter { !excluding.contains($0.url) && !playerStaticUsed.contains($0.url) }
+        let candidates = fresh.isEmpty ? haoPool : fresh
+        let ranked = Self.sortedForDevice(candidates, landscape: landscape)
+        let picked = Array(ranked.prefix(max(ranked.count / 2, 1))).randomElement() ?? ranked[0]
+        AppLog.info("壁纸", "播放器哲风缓存兜底 池子=\(haoPool.count) 选中元数据=\(picked.width)x\(picked.height)（预览档，未调原图接口）")
         playerStaticUsed.insert(picked.url)
         if playerStaticUsed.count > 200 { playerStaticUsed = [picked.url] }
-        if let original = await Self.resolveHaoOriginal(picked, download: true) {
-            if !trackKey.isEmpty { playerStaticByTrack = [cacheKey: original] }
-            return original
-        }
-        AppLog.warn("壁纸", "播放器哲风原图拿不到（未登录或接口失败），回previewPath约1100px档")
         if !trackKey.isEmpty { playerStaticByTrack = [cacheKey: picked] }
         return picked
     }
@@ -934,22 +969,23 @@ actor WallpaperService {
     /// 控制器壁纸：哲风动态壁纸优先（用户本机 cookies 只存
     /// Keychain、请求时带上，不埋包不记日志），哲风拿不到才
     /// Looksets 兜底并如实记日志。
+    /// 控制器壁纸：多源竞速（MoeWalls/MyLiveWallpapers/
+    /// Looksets）按设备适配挑一条；全失败才哲风最后兜底
+    /// （只用匿名列表，不调原图接口，账号已冻结）。
     func fetchControllerWallpaper(landscape: Bool,
                                   excluding: Set<URL> = []) async -> WallpaperVideo? {
         loadIfNeeded()
-        let hao = await fetchHaoVideos(landscape: landscape)
-        if let picked = Self.pickForDevice(from: hao, landscape: landscape,
-                                           excluding: excluding, scene: "控制器哲风") {
-            if let original = await Self.resolveHaoOriginal(picked, download: true) {
-                return original
-            }
-            AppLog.warn("壁纸", "控制器哲风原视频拿不到，回video_reduce预览档")
+        let raced = await raceDynamicPool(
+            landscape: landscape, scene: "控制器",
+            looksets: resolvedVideos(landscape: landscape) + Self.seedVideos(landscape: landscape))
+        if let picked = Self.pickForDevice(from: raced, landscape: landscape,
+                                           excluding: excluding, scene: "控制器竞速") {
             return picked
         }
-        AppLog.warn("壁纸", "控制器哲风壁纸拿不到（横屏=\(landscape)），退 Looksets 兜底")
-        let fallback = resolvedVideos(landscape: landscape) + Self.seedVideos(landscape: landscape)
-        return Self.pickForDevice(from: fallback, landscape: landscape,
-                                  excluding: excluding, scene: "控制器兜底")
+        AppLog.warn("壁纸", "控制器多源全失败，走哲风最后兜底 横屏=\(landscape)")
+        let hao = await fetchHaoVideos(landscape: landscape)
+        return Self.pickForDevice(from: hao, landscape: landscape,
+                                  excluding: excluding, scene: "控制器哲风兜底")
     }
 
     nonisolated static func pickSplashVideo(from videos: [WallpaperVideo], landscape: Bool) -> WallpaperVideo? {
@@ -1047,9 +1083,15 @@ struct LoopingVideoView: UIViewRepresentable {
     private func load(url: URL, into view: PlayerLayerView, coordinator: Coordinator) {
         // 带 Referer/UA 请求头建 asset（CDN 防盗链时裸 AVPlayer(url:) 会被拒）；
         // 静音 + 不等缓冲攒够就播，ready 后再 play 一次确保真播放。
+        let host = url.host ?? ""
+        let referer: String
+        if host.hasSuffix("haowallpaper.com") { referer = "https://haowallpaper.com/" }
+        else if host.hasSuffix("moewalls.com") { referer = "https://moewalls.com/" }
+        else if host.hasSuffix("mylivewallpapers.com") { referer = "https://mylivewallpapers.com/" }
+        else { referer = "https://www.looksets.com/" }
         let asset = AVURLAsset(url: url, options: [
             "AVURLAssetHTTPHeaderFieldsKey": [
-                "Referer": url.host?.hasSuffix("haowallpaper.com") == true ? "https://haowallpaper.com/" : "https://www.looksets.com/",
+                "Referer": referer,
                 "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
             ],
         ])
@@ -1201,19 +1243,13 @@ struct WallpaperBannerView: View {
             if !videos.isEmpty {
                 var seen = Set<URL>()
                 let dedup = videos.filter { seen.insert($0.url).inserted }
-                // 哲风优先：整池打乱会把哲风 36 条淹没在 Looksets
-                // 3000+ 条里，4K 大文件真机连败 18 条（2026-12-13
-                // 日志）。哲风段打乱排前，Looksets 段打乱在后。
-                let hao = dedup.filter { $0.url.host?.contains("haowallpaper") == true }
-                let rest = dedup.filter { $0.url.host?.contains("haowallpaper") != true }
-                // 按设备屏幕适配排序（横幅为横版）：哲风段在前，
-                // 段内比例/分辨率越贴设备越靠前，前列打乱防恒定。
-                func deviceOrdered(_ pool: [WallpaperVideo]) -> [WallpaperVideo] {
-                    let ranked = WallpaperService.sortedForDevice(pool, landscape: true)
-                    return Array(ranked.prefix(24)).shuffled() + Array(ranked.dropFirst(24))
-                }
-                state.wallpapers = deviceOrdered(hao) + deviceOrdered(rest)
-                AppLog.info("壁纸", "横幅池就绪 条数=\(state.wallpapers.count)（全量目录后台解析中，池子持续长大）")
+                // 多源竞速混排已在服务层按速度排好（快的占比高、
+                // 慢的兜底、哲风最后）；前 60 条打乱防恒定顺序，
+                // 不再把哲风排前（账号冻结，最后兜底）。
+                state.wallpapers = Array(dedup.prefix(60)).shuffled() + Array(dedup.dropFirst(60))
+                let byHost = Dictionary(grouping: state.wallpapers) { $0.url.host ?? "-" }
+                    .map { "\($0.key)=\($0.value.count)" }.sorted().joined(separator: " ")
+                AppLog.info("壁纸", "横幅池就绪 条数=\(state.wallpapers.count) 来源分布 \(byHost)")
             } else {
                 AppLog.warn("壁纸", "壁纸列表为空，横幅走封面/渐变兜底")
             }

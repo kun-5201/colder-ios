@@ -11,8 +11,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    MARKETING_VERSION: "1.0.40"
-    CURRENT_PROJECT_VERSION: "49"
+    MARKETING_VERSION: "1.0.41"
+    CURRENT_PROJECT_VERSION: "50"
 
 targets:
   Colder:
@@ -73,7 +73,6 @@ targets:
             # 锁屏卡激活 App 找不到窗口场景配置，进不了软件。
             UIWindowSceneSessionRoleApplication:
               - UISceneConfigurationName: Default Configuration
-                UISceneDelegateClassName: Colder.AppSceneDelegate
             CPTemplateApplicationSceneSessionRoleApplication:
               - UISceneConfigurationName: CarPlay
                 UISceneClassName: CPTemplateApplicationScene
