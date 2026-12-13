@@ -69,6 +69,25 @@ struct AccountInfoSheet: View {
                         .disabled(membership.checking.contains(platform))
                     }
 
+                    Section("听歌时长同步") {
+                        HStack {
+                            Text("colder 累计收听")
+                            Spacer()
+                            Text(Self.listeningText(platform))
+                                .foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Text("平台同步")
+                            Spacer()
+                            Text(UserDefaults.standard.string(
+                                forKey: "colder.listening.status.\(platform.rawValue)")
+                                ?? "播放满 10 秒自动同步")
+                                .font(.custom("Kun2017-Regular", size: 13))
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    }
+
                     Section {
                         Button("退出登录", role: .destructive) {
                             confirmingLogout = true
@@ -111,6 +130,14 @@ struct AccountInfoSheet: View {
                 }
             }
         }
+    }
+
+    private static func listeningText(_ platform: Platform) -> String {
+        let total = UserDefaults.standard.integer(
+            forKey: "colder.listening.total.\(platform.rawValue)")
+        if total < 60 { return "\(total) 秒" }
+        if total < 3600 { return "\(total / 60) 分钟" }
+        return String(format: "%.1f 小时", Double(total) / 3600)
     }
 
     @ViewBuilder

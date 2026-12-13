@@ -471,15 +471,16 @@ final class BodianAPIService: PlatformService {
 
 // MARK: - 评论（酷我 comment.kuwo.cn，波点 sid 即酷我 rid）
 extension BodianAPIService {
-    func comments(for track: Track) async throws -> [SongComment] {
+    func comments(for track: Track) async throws -> [SongComment] { try await comments(for: track, page: 0) }
+    func comments(for track: Track, page: Int) async throws -> [SongComment] {
         var comps = URLComponents(string: "https://ncomment.kuwo.cn/com.s")!
         comps.queryItems = [
             // aapiver=1 + prod 10.5.2.0 + uid=0 是通的口径（2026-12-13
             // 本地实测 code=200 有热评）；旧口径真机回 code=600 评论失败。
             ("f", "web"), ("type", "get_rec_comment"), ("aapiver", "1"),
             ("prod", "kwplayer_ar_10.5.2.0"), ("digest", "15"),
-            ("sid", track.sid), ("start", "0"), ("msgflag", "1"),
-            ("count", "30"), ("newver", "3"), ("uid", "0"),
+            ("sid", track.sid), ("start", String(page * 50)), ("msgflag", "1"),
+            ("count", "50"), ("newver", "3"), ("uid", session?.uid ?? "0"),
         ].map { URLQueryItem(name: $0.0, value: $0.1) }
         guard let url = comps.url else { throw colderError("波点评论请求构造失败") }
         let (data, resp) = try await ColderHTTP.fetch(url: url, headers: [
@@ -517,5 +518,39 @@ extension BodianAPIService {
                 : "波点评论：\(msg)（code \(cdStrOrNum(obj, "code"))）")
         }
         return out
+    }
+
+    func postComment(for track: Track, content: String) async throws {
+        guard let sess = session else { throw colderError("波点未登录，登录后才能发评论") }
+        var comps = URLComponents(string: "https://ncomment.kuwo.cn/com.s")!
+        comps.queryItems = [
+            ("f", "web"), ("type", "add_comment"), ("aapiver", "1"),
+            ("prod", "kwplayer_ar_10.5.2.0"), ("digest", "15"),
+            ("sid", track.sid), ("uid", sess.uid), ("token", sess.token),
+            ("msg", content), ("newver", "3"),
+        ].map { URLQueryItem(name: $0.0, value: $0.1) }
+        guard let url = comps.url else { throw colderError("波点发评论请求构造失败") }
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: [
+            "Referer": "https://www.kuwo.cn/", "User-Agent": "Mozilla/5.0",
+            "uid": sess.uid, "token": sess.token,
+        ], timeout: 15)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) else {
+            throw colderError("波点发评论 HTTP \(resp.statusCode)")
+        }
+        let code = cdStrOrNum(obj, "code")
+        AppLog.info("波点", "发评论 code=\(code) msg=\(cdStr(obj, "msg"))")
+        guard code == "200" else {
+            throw colderError("波点发评论失败（code \(code)）\(cdStr(obj, "msg"))")
+        }
+    }
+
+    func reportListening(track: Track, seconds: Int) async throws {
+        guard session != nil else { throw colderError("波点未登录，听歌时长不上报") }
+        // 播放上报走 bd-api 签名通道，带实际收听秒数；回码记日志核对。
+        let obj = try await call(path: "/api/play/report", params: [
+            ("rid", track.sid), ("playTime", String(seconds)),
+            ("duration", String(Int(track.duration))),
+        ], signed: true)
+        AppLog.info("波点", "听歌时长上报 \(seconds)s code=\(cdInt(obj, "code"))")
     }
 }

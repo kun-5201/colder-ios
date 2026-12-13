@@ -81,6 +81,11 @@ final class PlaybackStore: ObservableObject {
     var cloudStreamResolver: ((Track) async throws -> (url: URL, quality: String))?
     /// LX 自定义源兜底：总协调接线 `LXFallback.resolve(track:)`。
     var lxStreamResolver: ((Track) async throws -> StreamInfo)?
+    /// 听歌时长同步：实际收听秒数上报平台账号（bind 时接 registry）。
+    var listeningReporter: ((Track, Int) async throws -> Void)?
+    private var listenedTrack: Track?
+    private var listenedSeconds: Double = 0
+    private var lastTickTime: Double?
 
     /// 把一个 PlatformRegistry 接进来（总协调在 ColderState.init 里调一次）：
     /// `player.bind(registry: platforms)`。
@@ -95,6 +100,10 @@ final class PlaybackStore: ObservableObject {
         lyricsResolver = { [weak registry] track in
             guard let registry else { return [] }
             return try await registry.service(for: track.platform).lyrics(for: track)
+        }
+        listeningReporter = { [weak registry] track, seconds in
+            guard let registry else { return }
+            try await registry.reportListening(track: track, seconds: seconds)
         }
     }
 
@@ -304,6 +313,7 @@ final class PlaybackStore: ObservableObject {
     }
 
     func pause() {
+        flushListening()
         player.pause()
         isPlaying = false
         nowPlaying.writeNowPlaying()
@@ -525,6 +535,7 @@ final class PlaybackStore: ObservableObject {
         }
         let track = qualityTrack(queue[queueIndex])
         AppLog.info("播放", "开始取链 \(track.platform.displayName)《\(track.title)》- \(track.artist) sid长度=\(track.sid.count) 选档=\(AudioQuality.current.displayName) 请求音质=\(track.quality ?? "默认")")
+        if currentTrack?.id != track.id { flushListening() }
         let gen = advanceGeneration()
         currentTrack = track
         currentTime = resumeAt
@@ -852,12 +863,50 @@ final class PlaybackStore: ObservableObject {
         }
     }
 
+    /// 听歌时长同步结算：实际收听满 10 秒才上报（防误触刷时长），
+    /// 本地按平台累计，平台上报结果记日志/账号页状态，不假装计入。
+    private func flushListening() {
+        guard let track = listenedTrack else { return }
+        let seconds = Int(listenedSeconds)
+        listenedTrack = nil; listenedSeconds = 0; lastTickTime = nil
+        guard seconds >= 10 else { return }
+        let key = "colder.listening.total.\(track.platform.rawValue)"
+        let total = UserDefaults.standard.integer(forKey: key) + seconds
+        UserDefaults.standard.set(total, forKey: key)
+        AppLog.info("听歌时长", "\(track.platform.displayName)《\(track.title)》实际收听 \(seconds)s，本地累计 \(total)s，上报中")
+        guard let reporter = listeningReporter else { return }
+        Task { @MainActor in
+            do {
+                try await reporter(track, seconds)
+                UserDefaults.standard.set("已同步 \(seconds) 秒",
+                    forKey: "colder.listening.status.\(track.platform.rawValue)")
+                AppLog.info("听歌时长", "\(track.platform.displayName) 上报成功 \(seconds)s")
+            } catch {
+                UserDefaults.standard.set("同步失败：\(error.localizedDescription)",
+                    forKey: "colder.listening.status.\(track.platform.rawValue)")
+                AppLog.warn("听歌时长", "\(track.platform.displayName) 上报失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     // MARK: - 进度与歌词当前行
 
     private func handleTimeUpdate(_ time: CMTime) {
         guard let item = player.currentItem, item.status == .readyToPlay else { return }
         let seconds = time.seconds
         guard seconds.isFinite else { return }
+        if isPlaying, let track = currentTrack {
+            if listenedTrack?.id != track.id {
+                listenedTrack = track; listenedSeconds = 0; lastTickTime = nil
+            }
+            if let last = lastTickTime {
+                let delta = seconds - last
+                if delta > 0, delta < 2 { listenedSeconds += delta }
+            }
+            lastTickTime = seconds
+        } else {
+            lastTickTime = nil
+        }
         currentTime = seconds
         if duration <= 0 {
             let d = item.duration.seconds

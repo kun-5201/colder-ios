@@ -190,7 +190,10 @@ final class QishuiAPIService: PlatformService {
         // ticket 只用于账号接口（/me/*）；公开读接口（搜索/推荐/歌单详情/
         // mget 等）照 Lizi 用 client_token——登录后误用 ticket 调
         // /playlist/detail/ 真机被拒 28001003，/me/playlist/ 却正常。
-        let cred = path.hasPrefix("/me/") ? session : nil
+        // 评论发表/时长上报是账号写接口，同样走 ticket guard 登录态。
+        let needsLogin = path.hasPrefix("/me/") || path.contains("comments/create")
+            || path.contains("/action")
+        let cred = needsLogin ? session : nil
         let devId = cred?["deviceId"]?.isEmpty == false ? cred!["deviceId"]! : deviceId()
         var fullBody = body
         if let uid = cred?["userId"], !uid.isEmpty {
@@ -858,19 +861,74 @@ extension QishuiAPIService {
 
 // MARK: - 评论（汽水 luna 接口里没找到评论端点，如实说明不编）
 extension QishuiAPIService {
+    private var commentCursor: [String: String] = [:]
+
     func comments(for track: Track) async throws -> [SongComment] {
-        // 逐个试 luna/pc 评论路径（Coda 同族 /luna/pc/*）；回包递归找
-        // 带 content+昵称的字典归一化。都拿不到如实说明，不编假评论。
-        for path in ["/luna/pc/comment/list", "/luna/pc/track/comment/list",
-                     "/luna/pc/comments"] {
-            guard let d = try? await platform(path: path, body: [
-                "track_id": track.sid, "id": track.sid,
-                "cursor": "0", "count": 30, "limit": 30]) else { continue }
-            let out = Self.extractComments(d)
-            AppLog.info("汽水", "评论试 \(path) 取到 \(out.count) 条")
-            if !out.isEmpty { return out }
+        try await comments(for: track, page: 0)
+    }
+
+    func comments(for track: Track, page: Int) async throws -> [SongComment] {
+        // 官方评论：GET /luna/pc/comments group_id=track_id group_type=0
+        // cursor 分页 count=50；本通道走 platform POST 同名路径，
+        // 回包 comments[]/count/cursor/has_more，递归归一化兜底。
+        if page == 0 { commentCursor[track.sid] = "" }
+        let cursor = commentCursor[track.sid] ?? ""
+        var lastError: Error?
+        for path in ["/pc/comments/", "/comments/", "/pc/comments"] {
+            do {
+                let d = try await platform(path: path, body: [
+                    "group_id": track.sid, "group_type": 0,
+                    "cursor": cursor, "count": 50, "image_strategy": 2])
+                let out = Self.extractComments(d)
+                if let next = d["cursor"] as? String, !next.isEmpty {
+                    commentCursor[track.sid] = next
+                } else if let n = d["cursor"] as? NSNumber {
+                    commentCursor[track.sid] = n.stringValue
+                }
+                AppLog.info("汽水", "评论取到 \(out.count) 条 page=\(page) total=\(cdInt(d, "count")) has_more=\(cdInt(d, "has_more"))")
+                if !out.isEmpty || page > 0 { return out }
+                lastError = colderError("汽水评论接口没回数据")
+            } catch { lastError = error }
         }
-        throw colderError("汽水音乐暂无评论接口（官方 luna 接口未提供评论端点）")
+        throw lastError ?? colderError("汽水评论接口没回数据")
+    }
+
+    func postComment(for track: Track, content: String) async throws {
+        guard isLoggedIn || hasWebSession else {
+            throw colderError("汽水未登录，登录后才能发评论")
+        }
+        // 官方发表：POST /luna/pc/comments/create group_id/group_type=0/text
+        var lastError: Error?
+        for path in ["/pc/comments/create/", "/pc/comments/create"] {
+            do {
+                let d = try await platform(path: path, body: [
+                    "group_id": track.sid, "group_type": 0, "comment_type": 0,
+                    "text": content, "hashtags": [String](), "reply_id": "",
+                    "reply_to_reply_id": "", "reply_to_user_id": "",
+                    "text_extra": [String]()])
+                AppLog.info("汽水", "发评论回包键=\(d.keys.sorted().joined(separator: ","))")
+                return
+            } catch { lastError = error }
+        }
+        throw lastError ?? colderError("汽水发评论失败")
+    }
+
+    func reportListening(track: Track, seconds: Int) async throws {
+        guard isLoggedIn || hasWebSession else {
+            throw colderError("汽水未登录，听歌时长不上报")
+        }
+        // 行为上报 /luna/pc/action 带实际收听秒数；回包记日志核对。
+        var lastError: Error?
+        for path in ["/pc/action/", "/action/"] {
+            do {
+                let d = try await platform(path: path, body: [
+                    "action": "play", "track_id": track.sid,
+                    "play_duration": seconds, "duration": Int(track.duration)])
+                AppLog.info("汽水", "听歌时长上报 \(seconds)s 回包键=\(d.keys.sorted().joined(separator: ","))")
+                return
+            } catch { lastError = error }
+        }
+        throw lastError ?? colderError("汽水听歌时长上报失败")
     }
 
     private static func extractComments(_ obj: Any) -> [SongComment] {

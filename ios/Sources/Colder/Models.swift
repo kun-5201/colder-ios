@@ -113,6 +113,12 @@ protocol PlatformService {
     func playlistTracks(_ playlist: Playlist) async throws -> [Track]
     /// 歌曲评论（没有官方接口的平台抛错如实说明，不编假评论）
     func comments(for track: Track) async throws -> [SongComment]
+    /// 评论分页（page 从 0 起，往下翻加载更多；默认只第一页）
+    func comments(for track: Track, page: Int) async throws -> [SongComment]
+    /// 登录后发表评论；没接通抛错如实说明，不假装发出
+    func postComment(for track: Track, content: String) async throws
+    /// 听歌时长同步：把实际收听秒数上报平台账号；失败抛错记日志
+    func reportListening(track: Track, seconds: Int) async throws
     /// 歌手写真（播放页背景）；没有返回 nil，界面拿哲风壁纸补。
     func artistPhoto(for track: Track) async -> URL?
 }
@@ -137,6 +143,18 @@ extension PlatformService {
         throw colderError("\(platform.displayName)暂无评论接口")
     }
     func artistPhoto(for track: Track) async -> URL? { nil }
+    func comments(for track: Track, page: Int) async throws -> [SongComment] {
+        page == 0 ? try await comments(for: track) : []
+    }
+    func postComment(for track: Track, content: String) async throws {
+        throw NSError(domain: "colder", code: 404,
+                      userInfo: [NSLocalizedDescriptionKey: "\(track.platform.displayName)发评论接口未接通"])
+    }
+    func reportListening(track: Track, seconds: Int) async throws {
+        throw NSError(domain: "colder", code: 404,
+                      userInfo: [NSLocalizedDescriptionKey: "\(track.platform.displayName)听歌时长上报接口未接通"])
+    }
+
 }
 
 // MARK: - 壁纸视频（动态壁纸）

@@ -39,6 +39,15 @@ final class PlatformRegistry {
     func comments(for track: Track) async throws -> [SongComment] {
         try await service(for: track.platform).comments(for: track)
     }
+    func comments(for track: Track, page: Int) async throws -> [SongComment] {
+        try await service(for: track.platform).comments(for: track, page: page)
+    }
+    func postComment(for track: Track, content: String) async throws {
+        try await service(for: track.platform).postComment(for: track, content: content)
+    }
+    func reportListening(track: Track, seconds: Int) async throws {
+        try await service(for: track.platform).reportListening(track: track, seconds: seconds)
+    }
 
     /// 歌手写真：先本平台，拿不到按歌手名去网易歌手库查（写真是歌手
     /// 本人的图，跨平台同一人）；再没有界面拿哲风壁纸补。

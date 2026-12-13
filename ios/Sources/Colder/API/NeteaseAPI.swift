@@ -740,6 +740,36 @@ extension NeteaseAPIService {
     }
 }
 
+
+    func postComment(for track: Track, content: String) async throws {
+        guard !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty else {
+            throw colderError("网易未登录，登录后才能发评论")
+        }
+        let data = try await weapiRequest("/resource/comments/add",
+            ["threadId": "R_SO_4_\(track.sid)", "content": content])
+        let code = cdInt(data, "code")
+        AppLog.info("网易", "发评论 code=\(code)")
+        guard code == 200 else {
+            throw colderError("网易发评论失败（code \(code)）\(cdStr(data, "message"))")
+        }
+    }
+
+    func reportListening(track: Track, seconds: Int) async throws {
+        guard !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty else {
+            throw colderError("网易未登录，听歌时长不上报")
+        }
+        let log: [String: Any] = ["action": "play", "json": [
+            "download": 0, "end": "playend", "id": Int(track.sid) ?? 0,
+            "sourceId": "", "time": seconds, "type": "song", "wifi": 0,
+            "source": "list", "mainsite": "1"] as [String: Any]]
+        let logsData = ColderHTTP.jsonData([log]) ?? Data()
+        let logs = String(data: logsData, encoding: .utf8) ?? "[]"
+        let data = try await weapiRequest("/feedback/weblog", ["logs": logs])
+        let code = cdInt(data, "code")
+        AppLog.info("网易", "听歌时长上报 \(seconds)s code=\(code)")
+        guard code == 200 else { throw colderError("网易听歌时长上报失败（code \(code)）") }
+    }
+
 // MARK: - 歌手写真（eapi cloudsearch type=100 歌手 picUrl 大图）
 extension NeteaseAPIService {
     func artistPhoto(for track: Track) async -> URL? {
@@ -764,8 +794,9 @@ extension NeteaseAPIService {
 
 // MARK: - 评论（官方接口 music.163.com/api/v1/resource/comments，匿名实测通）
 extension NeteaseAPIService {
-    func comments(for track: Track) async throws -> [SongComment] {
-        guard let url = URL(string: "https://music.163.com/api/v1/resource/comments/R_SO_4_\(track.sid)?limit=30&offset=0") else {
+    func comments(for track: Track) async throws -> [SongComment] { try await comments(for: track, page: 0) }
+    func comments(for track: Track, page: Int) async throws -> [SongComment] {
+        guard let url = URL(string: "https://music.163.com/api/v1/resource/comments/R_SO_4_\(track.sid)?limit=50&offset=\(page * 50)") else {
             throw colderError("网易评论请求构造失败")
         }
         let (data, resp) = try await ColderHTTP.fetch(url: url, headers: [
@@ -794,7 +825,7 @@ extension NeteaseAPIService {
         for c in map(cdArr(obj, "hotComments"), hot: true) + map(cdArr(obj, "comments"), hot: false) {
             if seen.insert(c.id + c.content).inserted { out.append(c) }
         }
-        AppLog.info("网易", "评论取到 \(out.count) 条")
+        AppLog.info("网易", "评论取到 \(out.count) 条 page=\(page) total=\(cdInt(obj, "total"))")
         return out
     }
 }

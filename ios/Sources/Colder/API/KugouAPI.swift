@@ -1397,12 +1397,13 @@ extension KugouAPIService {
 
 // MARK: - 评论（网关 /mcomment/v1/cmtlist，须 mixsongid）
 extension KugouAPIService {
-    func comments(for track: Track) async throws -> [SongComment] {
+    func comments(for track: Track) async throws -> [SongComment] { try await comments(for: track, page: 0) }
+    func comments(for track: Track, page: Int) async throws -> [SongComment] {
         // 主路：mcomment 旧接口 extdata=歌曲 hash（=sid），匿名实测通
         // （2026-12-13 本地实测回 list）。网关 cmtlist 真机回 15 字节
         // 空包 status=0，只作兜底。
         if track.sid.count == 32,
-           let url = URL(string: "https://mcomment.kugou.com/index.php?r=commentsv2/getCommentWithLike&code=fc4be23b4e972707f36b8a828a93ba8a&extdata=\(track.sid)&p=1&pagesize=30"),
+           let url = URL(string: "https://mcomment.kugou.com/index.php?r=commentsv2/getCommentWithLike&code=fc4be23b4e972707f36b8a828a93ba8a&extdata=\(track.sid)&p=\(page + 1)&pagesize=50"),
            let (data, resp) = try? await ColderHTTP.fetch(url: url, headers: [
                "Referer": "https://www.kugou.com/", "User-Agent": "Mozilla/5.0"], timeout: 15),
            resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) {
@@ -1423,7 +1424,7 @@ extension KugouAPIService {
         }
         let res = try await gateway(path: "/mcomment/v1/cmtlist", method: "POST",
             params: ["ver": "6", "mixsongid": mix, "need_show_image": "1",
-                     "p": "1", "pagesize": "30", "show_classify": "1",
+                     "p": String(page + 1), "pagesize": "50", "show_classify": "1",
                      "show_hotword_list": "1", "extdata": "0",
                      "code": "fc4be23b4e972707f36b8a828a93ba8a"],
             xRouter: "mcomment.kugou.com")
@@ -1475,5 +1476,52 @@ extension KugouAPIService {
         }
         walk(obj)
         return out
+    }
+
+    func postComment(for track: Track, content: String) async throws {
+        guard isLoggedIn else { throw colderError("酷狗未登录，登录后才能发评论") }
+        guard track.sid.count == 32 else { throw colderError("酷狗发评论：这首歌没有 hash") }
+        var comps = URLComponents(string: "https://mcomment.kugou.com/index.php")!
+        comps.queryItems = [
+            ("r", "commentsv2/addcomment"),
+            ("code", "fc4be23b4e972707f36b8a828a93ba8a"),
+            ("extdata", track.sid), ("content", content),
+            ("userid", login.userid), ("token", login.token),
+            ("clienttime", String(Int(Date().timeIntervalSince1970))),
+            ("mid", device.mid), ("appid", Self.liteAppid),
+        ].map { URLQueryItem(name: $0.0, value: $0.1) }
+        guard let url = comps.url else { throw colderError("酷狗发评论请求构造失败") }
+        var headers = ["Referer": "https://www.kugou.com/", "User-Agent": "Mozilla/5.0"]
+        if let cookie = webCookieHeader { headers["Cookie"] = cookie }
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers, timeout: 15)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) else {
+            throw colderError("酷狗发评论 HTTP \(resp.statusCode)")
+        }
+        let status = Self.upstreamStatus(obj)
+        AppLog.info("酷狗", "发评论 status=\(status) err=\(Self.upstreamErrorCode(obj)) msg=\(cdStr(obj, "msg"))")
+        guard status == 1 else {
+            throw colderError("酷狗发评论失败\(cdStr(obj, "msg").isEmpty ? "" : "：\(cdStr(obj, "msg"))")（err \(Self.upstreamErrorCode(obj))）")
+        }
+    }
+
+    func reportListening(track: Track, seconds: Int) async throws {
+        guard isLoggedIn else { throw colderError("酷狗未登录，听歌时长不上报") }
+        // 播放历史上报：client_playlist 行 A=3 长播(>120s)/A=4 短播，
+        // 带实际收听秒数；回码记日志核对是否计入。
+        let action = seconds > 120 ? 3 : 4
+        let res = try await gateway(path: "/persnfm/v1/report_history", method: "POST",
+            params: [:],
+            body: .o([("clienttime", .i(Int(Date().timeIntervalSince1970))),
+                      ("userid", .s(login.userid)), ("token", .s(login.token)),
+                      ("client_playlist", .a([.o([
+                          ("A", .i(action)), ("h", .s(track.sid)),
+                          ("m", .s(track.extraId ?? "")), ("s", .i(seconds)),
+                          ("f", .i(0))])]))]),
+            xRouter: "gateway.kugou.com")
+        let status = Self.upstreamStatus(res.json)
+        AppLog.info("酷狗", "听歌时长上报 \(seconds)s http=\(res.httpStatus) status=\(status) err=\(Self.upstreamErrorCode(res.json))")
+        guard res.httpStatus == 200, status == 1 else {
+            throw colderError("酷狗听歌时长上报失败（http \(res.httpStatus) err \(Self.upstreamErrorCode(res.json))）")
+        }
     }
 }

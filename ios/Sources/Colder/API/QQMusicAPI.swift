@@ -1333,7 +1333,8 @@ extension QQMusicAPIService {
 
 // MARK: - 评论（官方 fcg_global_comment_h5，匿名实测通；topid 须数字 songid）
 extension QQMusicAPIService {
-    func comments(for track: Track) async throws -> [SongComment] {
+    func comments(for track: Track) async throws -> [SongComment] { try await comments(for: track, page: 0) }
+    func comments(for track: Track, page: Int) async throws -> [SongComment] {
         var songId = Int(track.sid) != nil ? track.sid : ""
         if songId.isEmpty, let detail = await songDetail(mid: track.sid) {
             songId = cdStrOrNum(detail, "id")
@@ -1346,7 +1347,7 @@ extension QQMusicAPIService {
             ("outCharset", "GB2312"), ("notice", "0"), ("platform", "yqq.json"),
             ("needNewCode", "0"), ("cid", "205360772"), ("reqtype", "2"),
             ("biztype", "1"), ("topid", songId), ("cmd", "8"),
-            ("pagenum", "0"), ("pagesize", "30"),
+            ("pagenum", String(page)), ("pagesize", "50"),
         ].map { URLQueryItem(name: $0.0, value: $0.1) }
         guard let url = comps.url else { throw colderError("QQ 评论请求构造失败") }
         var headers = ["Referer": "https://y.qq.com/", "User-Agent": "Mozilla/5.0"]
@@ -1358,7 +1359,7 @@ extension QQMusicAPIService {
         guard cdInt(obj, "code") == 0 else {
             throw colderError("QQ 评论被拒（code \(cdInt(obj, "code"))）")
         }
-        let list = cdArr(cdDict(obj, "comment"), "commentlist")
+        let list = (page == 0 ? cdArr(cdDict(obj, "hot_comment"), "commentlist") : []) + cdArr(cdDict(obj, "comment"), "commentlist")
         let out: [SongComment] = list.compactMap { c in
             let content = cdStr(c, "rootcommentcontent").isEmpty
                 ? cdStr(c, "middlecommentcontent") : cdStr(c, "rootcommentcontent")
@@ -1370,7 +1371,63 @@ extension QQMusicAPIService {
                 time: TimeInterval(cdInt(c, "time")),
                 hot: cdInt(c, "is_hot") == 1)
         }
-        AppLog.info("QQ", "评论取到 \(out.count) 条")
-        return out
+        var seen = Set<String>(); let deduped = out.filter { seen.insert($0.id + $0.content).inserted }
+        AppLog.info("QQ", "评论取到 \(out.count) 条 page=\(page) total=\(cdInt(cdDict(obj, "comment"), "commenttotal"))")
+        return deduped
+    }
+
+    func postComment(for track: Track, content: String) async throws {
+        guard isLoggedIn else { throw colderError("QQ 未登录，登录后才能发评论") }
+        var songId = Int(track.sid) != nil ? track.sid : ""
+        if songId.isEmpty, let detail = await songDetail(mid: track.sid) {
+            songId = cdStrOrNum(detail, "id")
+        }
+        guard !songId.isEmpty else { throw colderError("QQ 发评论：没拿到歌曲数字 id") }
+        var comps = URLComponents(string: "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg")!
+        comps.queryItems = [
+            ("g_tk", String(qqGtk())), ("loginUin", credentialMusicId()),
+            ("hostUin", "0"), ("format", "json"), ("inCharset", "utf8"),
+            ("outCharset", "GB2312"), ("notice", "0"), ("platform", "yqq.json"),
+            ("needNewCode", "0"), ("cid", "205360772"), ("reqtype", "2"),
+            ("biztype", "1"), ("topid", songId), ("cmd", "1"),
+            ("content", content), ("rootcommentid", ""), ("commentid", ""),
+        ].map { URLQueryItem(name: $0.0, value: $0.1) }
+        guard let url = comps.url else { throw colderError("QQ 发评论请求构造失败") }
+        var headers = ["Referer": "https://y.qq.com/", "User-Agent": "Mozilla/5.0"]
+        if let cookie = ColderCredentials.cookieHeader(for: .qq) { headers["Cookie"] = cookie }
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers, timeout: 15)
+        guard resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data) else {
+            throw colderError("QQ 发评论 HTTP \(resp.statusCode)")
+        }
+        let code = cdInt(obj, "code")
+        AppLog.info("QQ", "发评论 code=\(code) msg=\(cdStr(obj, "msg"))")
+        guard code == 0 else { throw colderError("QQ 发评论失败（code \(code)）\(cdStr(obj, "msg"))") }
+    }
+
+    func reportListening(track: Track, seconds: Int) async throws {
+        guard isLoggedIn else { throw colderError("QQ 未登录，听歌时长不上报") }
+        // 最近播放上报（musicu）：带实际收听秒数；上游回码记日志核对。
+        let comm: [String: Any] = ["ct": 24, "cv": 0, "uin": credentialMusicId(),
+            "qq": credentialMusicId(), "authst": credential["musickey"] ?? "",
+            "tmeLoginType": qqLoginType, "g_tk": qqGtk()]
+        let body: [String: Any] = ["comm": comm, "req_1": [
+            "module": "music.recentPlay.RecentPlay", "method": "ReportRecentPlay",
+            "param": ["songmid": track.sid, "play_time": seconds,
+                      "duration": Int(track.duration), "source": 1] as [String: Any]]]
+        guard let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg"),
+              let bodyData = ColderHTTP.jsonData(body) else {
+            throw colderError("QQ 听歌时长上报构造失败")
+        }
+        var headers = ["Referer": "https://y.qq.com/", "User-Agent": "Mozilla/5.0",
+                       "Content-Type": "application/json"]
+        if let cookie = ColderCredentials.cookieHeader(for: .qq) { headers["Cookie"] = cookie }
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers,
+                                                      method: "POST", body: bodyData, timeout: 15)
+        let obj = ColderHTTP.jsonObject(data) ?? [:]
+        let code = cdInt(cdDict(obj, "req_1"), "code")
+        AppLog.info("QQ", "听歌时长上报 \(seconds)s http=\(resp.statusCode) code=\(code)")
+        guard resp.statusCode == 200, code == 0 else {
+            throw colderError("QQ 听歌时长上报失败（http \(resp.statusCode) code \(code)）")
+        }
     }
 }

@@ -144,10 +144,11 @@ private struct PlayerContentView: View {
                     if case .success(let image) = phase {
                         ZStack {
                             image.resizable().aspectRatio(contentMode: .fill)
-                                .frame(width: width, height: height)
+                                .frame(width: width * 1.25, height: height * 1.25)
                                 .clipped()
-                                .blur(radius: 42)
-                                .overlay(Color.black.opacity(0.35))
+                                .blur(radius: 36)
+                                .saturation(1.15)
+                                .overlay(Color.black.opacity(0.12))
                             image.resizable().aspectRatio(contentMode: .fit)
                                 .frame(width: width, height: height,
                                        alignment: width > height ? .center : .top)
@@ -160,9 +161,9 @@ private struct PlayerContentView: View {
             LinearGradient(stops: [
                 .init(color: .black.opacity(0.28), location: 0),
                 .init(color: .clear, location: 0.30),
-                .init(color: .black.opacity(0.35), location: 0.58),
-                .init(color: .black.opacity(0.88), location: 0.84),
-                .init(color: .black.opacity(0.96), location: 1),
+                .init(color: .black.opacity(0.18), location: 0.58),
+                .init(color: .black.opacity(0.45), location: 0.84),
+                .init(color: .black.opacity(0.62), location: 1),
             ], startPoint: .top, endPoint: .bottom)
         }
         .frame(width: width, height: height)
@@ -755,6 +756,12 @@ private struct CommentsSheet: View {
     @State private var comments: [SongComment] = []
     @State private var loading = true
     @State private var errorText: String?
+    @State private var page = 0
+    @State private var hasMore = true
+    @State private var loadingMore = false
+    @State private var draft = ""
+    @State private var posting = false
+    @State private var postError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -821,20 +828,84 @@ private struct CommentsSheet: View {
                         }
                     }
                     .padding(.vertical, 4)
+                    .onAppear {
+                        if c.id == comments.last?.id { Task { await loadMore() } }
+                    }
                 }
                 .listStyle(.plain)
             }
+            if let postError {
+                Text(postError)
+                    .font(.custom("Kun2017-Regular", size: 13))
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Divider()
+            HStack(spacing: 10) {
+                TextField("写评论…", text: $draft, axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(.custom("Kun2017-Regular", size: 15))
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 18)
+                        .fill(Color.secondary.opacity(0.12)))
+                Button { Task { await post() } } label: {
+                    if posting { ProgressView() }
+                    else { Text("发送").font(.custom("Kun2017-Regular", size: 15)) }
+                }
+                .disabled(posting || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
         }
         .task { await load() }
     }
 
     private func load() async {
         guard let track else { loading = false; errorText = "未在播放"; return }
+        page = 0; hasMore = true
         do {
-            comments = try await platforms.comments(for: track)
+            comments = try await platforms.comments(for: track, page: 0)
+            hasMore = comments.count >= 20
         } catch {
             errorText = error.localizedDescription
         }
         loading = false
+    }
+
+    private func loadMore() async {
+        guard let track, hasMore, !loadingMore, !loading else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        do {
+            let next = try await platforms.comments(for: track, page: page + 1)
+            page += 1
+            var seen = Set(comments.map { $0.id + $0.content })
+            let fresh = next.filter { seen.insert($0.id + $0.content).inserted }
+            comments += fresh
+            hasMore = !next.isEmpty && !fresh.isEmpty
+        } catch {
+            hasMore = false
+            AppLog.warn("评论", "加载更多失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func post() async {
+        guard let track else { return }
+        let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty else { return }
+        posting = true; postError = nil
+        defer { posting = false }
+        do {
+            try await platforms.postComment(for: track, content: content)
+            draft = ""
+            // 发出后刷新第一页，新评论在最前能看到。
+            page = 0; hasMore = true
+            if let fresh = try? await platforms.comments(for: track, page: 0),
+               !fresh.isEmpty {
+                comments = fresh
+            }
+        } catch {
+            postError = error.localizedDescription
+        }
     }
 }
