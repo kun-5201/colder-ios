@@ -23,12 +23,16 @@ struct PlaylistsView: View {
     @State private var newName = ""
     @State private var deleteTarget: Playlist?
     @State private var crudMessage: String?
+    @State private var crudPlatform: Platform?
     @State private var crudBusy = false
 
     private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
 
     private var myPlaylists: [Playlist] {
-        state.myPlaylists[platform] ?? []
+        var seen = Set<String>()
+        return (state.myPlaylists[platform] ?? []).filter {
+            seen.insert($0.id + "|" + $0.name).inserted
+        }
     }
 
     private var recommendedPlaylists: [Playlist] {
@@ -73,7 +77,7 @@ struct PlaylistsView: View {
                         .padding(.trailing, 20)
                         .padding(.top, 16)
                     }
-                    if let crudMessage {
+                    if let crudMessage, crudPlatform == platform {
                         Text(crudMessage)
                             .font(.custom("Kun2017-Regular", size: 13))
                             .foregroundStyle(.secondary)
@@ -134,17 +138,17 @@ struct PlaylistsView: View {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !crudBusy else { return }
         guard state.auth.isLoggedIn(platform) else {
-            crudMessage = "先登录\(platform.displayName)再新建歌单，去“我”页登录"
+            crudPlatform = platform; crudMessage = "先登录\(platform.displayName)再新建歌单，去“我”页登录"
             return
         }
         crudBusy = true
         defer { crudBusy = false }
         do {
             try await state.platforms.createPlaylist(name: name, platform: platform)
-            crudMessage = "已新建歌单《\(name)》"
+            crudPlatform = platform; crudMessage = "已新建歌单《\(name)》"
             await reload(force: true)
         } catch {
-            crudMessage = error.localizedDescription
+            crudPlatform = platform; crudMessage = error.localizedDescription
             AppLog.warn("歌单", "新建失败 \(platform.displayName) \(error.localizedDescription)")
         }
     }
@@ -155,10 +159,10 @@ struct PlaylistsView: View {
         defer { crudBusy = false }
         do {
             try await state.platforms.deletePlaylist(playlist)
-            crudMessage = "已删除歌单《\(playlist.name)》"
+            crudPlatform = playlist.platform; crudMessage = "已删除歌单《\(playlist.name)》"
             await reload(force: true)
         } catch {
-            crudMessage = error.localizedDescription
+            crudPlatform = playlist.platform; crudMessage = error.localizedDescription
             AppLog.warn("歌单", "删除失败 \(playlist.platform.displayName) \(error.localizedDescription)")
         }
     }

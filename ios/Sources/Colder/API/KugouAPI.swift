@@ -610,19 +610,25 @@ final class KugouAPIService: PlatformService {
         guard let lid = Int(listId), lid > 0 else {
             throw colderError("酷狗歌单缺 listid，刷新我的歌单后再删")
         }
-        let body: JVal = .o([("userid", .i(Int(login.userid) ?? 0)),
-                             ("token", .s(login.token)),
-                             ("listid", .i(lid)), ("total_ver", .i(0)), ("type", .i(0))])
+        func body(uidStr: Bool, lidStr: Bool) -> JVal {
+            .o([("userid", uidStr ? .s(login.userid) : .i(Int(login.userid) ?? 0)),
+                ("token", .s(login.token)),
+                ("listid", lidStr ? .s(String(lid)) : .i(lid)),
+                ("total_ver", .i(0)), ("type", .i(0)), ("source", .i(1))])
+        }
         var lastErr = ""
-        // 同新建：带 x-router 用无前缀路径优先，带前缀不带 x-router 兜底。
-        for (path, router) in [("/v2/delete_list", "cloudlist.service.kugou.com"),
-                               ("/cloudlist.service/v2/delete_list", nil)] as [(String, String?)] {
+        // err=20010 参数错误：userid/listid 字符串版多路试。
+        for (path, router, uidStr, lidStr) in [
+            ("/v2/delete_list", "cloudlist.service.kugou.com", false, false),
+            ("/cloudlist.service/v2/delete_list", nil, true, false),
+            ("/v2/delete_list", "cloudlist.service.kugou.com", true, true),
+        ] as [(String, String?, Bool, Bool)] {
             do {
                 let res = try await gateway(path: path, method: "POST",
                     params: ["last_time": String(Int(Date().timeIntervalSince1970)),
                              "last_area": "gztx",
                              "userid": login.userid, "token": login.token],
-                    body: body, xRouter: router)
+                    body: body(uidStr: uidStr, lidStr: lidStr), xRouter: router)
                 let status = Self.upstreamStatus(res.json)
                 let err = Self.upstreamErrorCode(res.json)
                 let msg = cdFirstStr(res.json ?? [:], "error", "error_msg", "msg")

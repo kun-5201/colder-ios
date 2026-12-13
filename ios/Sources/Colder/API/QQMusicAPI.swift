@@ -243,6 +243,13 @@ final class QQMusicAPIService: PlatformService {
                 if ret == 0 { return }
                 last = colderError("QQ 新建歌单失败 retCode=\(ret)")
             } catch { last = error }
+            // 第一路可能已建成功但回包判失败（真机重复建《开车》+
+            // 《开车_时间戳》）：走第二路前先回读列表，有同名即停。
+            if web, let mine = try? await myPlaylists(),
+               mine.contains(where: { $0.name == name }) {
+                AppLog.info("歌单", "QQ新建歌单《\(name)》回读已存在，不走第二路")
+                return
+            }
         }
         throw last ?? colderError("QQ 新建歌单失败")
     }
@@ -265,6 +272,11 @@ final class QQMusicAPIService: PlatformService {
                 if ret == 0 { return }
                 last = colderError("QQ 删除歌单失败 retCode=\(ret)")
             } catch { last = error }
+            if web, let mine = try? await myPlaylists(),
+               !mine.contains(where: { Int($0.ownerId) == dirId }) {
+                AppLog.info("歌单", "QQ删除歌单《\(playlist.name)》回读已消失，不走第二路")
+                return
+            }
         }
         throw last ?? colderError("QQ 删除歌单失败")
     }
