@@ -428,8 +428,8 @@ actor WallpaperService {
         }.shuffled()
     }
 
-    /// 播放器背景挑一张静态图：bizhi99 为主竞速（竖屏优先
-    /// 5K/4K 横图 aspectFill 裁切、横屏 4K/5K），哲风账号已
+    /// 播放器背景挑一张静态图：动态源海报帧为主（bizhi99
+    /// 已删），哲风账号已
     /// 冻结只作最后兜底且只用落盘缓存、不调原图接口。每切
     /// 一首换一张不重复，进控制器复用当前歌那张。
     func fetchPlayerStaticWallpaper(landscape: Bool,
@@ -440,34 +440,32 @@ actor WallpaperService {
             AppLog.info("壁纸", "播放器壁纸复用当前歌曲已取那张，不重新调取 横屏=\(landscape)")
             return cached
         }
-        let start = Date()
-        let pool = await bizhiStaticPool(landscape: landscape)
-        let bizhiMs = Int(Date().timeIntervalSince(start) * 1000)
-        if !pool.isEmpty {
-            Self.recordSourceSpeed("bizhi99", ms: bizhiMs, count: pool.count)
-            let fresh = pool.filter { !excluding.contains($0.url) && !playerStaticUsed.contains($0.url) }
-            let candidates = fresh.isEmpty ? pool : fresh
-            // 竖屏裁横图优先 5K 档（裁完仍锐），横屏 4K 档优先省流量。
-            let preferred = landscape
-                ? candidates.filter { $0.width == 3840 }
-                : candidates.filter { $0.width >= 5120 }
-            let tier = preferred.count >= 12 ? preferred : candidates
-            let ranked = Self.sortedForDevice(tier, landscape: landscape)
-            let head = Array(ranked.prefix(max(ranked.count / 2, 1)))
-            // 逐个试下载验像素，失败换下一张（最多 3 张）。
-            for picked in head.shuffled().prefix(3) {
+        // 动态源海报帧作静态壁纸（bizhi99 已删）：竞速池里
+        // 有海报图的条目逐个试下载验像素，失败换下一张。
+        loadIfNeeded()
+        let raced = await raceDynamicPool(
+            landscape: landscape, scene: "播放器静态",
+            looksets: resolvedVideos(landscape: landscape) + Self.seedVideos(landscape: landscape))
+        let withPoster = raced.filter { $0.posterURL != nil }
+        if !withPoster.isEmpty {
+            let fresh = withPoster.filter {
+                !excluding.contains($0.posterURL!) && !playerStaticUsed.contains($0.posterURL!)
+            }
+            let candidates = fresh.isEmpty ? withPoster : fresh
+            for picked in candidates.shuffled().prefix(3) {
+                guard let poster = picked.posterURL else { continue }
                 let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
-                AppLog.info("壁纸", "播放器bizhi99静态壁纸 池子总数=\(pool.count) 已排除=\(excluding.count) 设备像素=\(dw)x\(dh) 横屏=\(landscape) 选中标注=\(picked.width)x\(picked.height)")
-                if let downloaded = await Self.downloadBizhiImage(picked) {
-                    playerStaticUsed.insert(picked.url)
-                    if playerStaticUsed.count > 200 { playerStaticUsed = [picked.url] }
+                AppLog.info("壁纸", "播放器静态壁纸 动态海报池=\(withPoster.count) 已排除=\(excluding.count) 设备像素=\(dw)x\(dh) 横屏=\(landscape) 来源=\(poster.host ?? "-")")
+                if let downloaded = await Self.downloadStaticImage(picked, poster: poster) {
+                    playerStaticUsed.insert(poster)
+                    if playerStaticUsed.count > 200 { playerStaticUsed = [poster] }
                     if !trackKey.isEmpty { playerStaticByTrack = [cacheKey: downloaded] }
                     return downloaded
                 }
             }
-            AppLog.warn("壁纸", "bizhi99 静态图下载/验像素失败，走哲风缓存最后兜底")
+            AppLog.warn("壁纸", "动态海报静态图下载失败，走哲风缓存最后兜底")
         } else {
-            AppLog.warn("壁纸", "bizhi99 静态池为空，走哲风缓存最后兜底")
+            AppLog.warn("壁纸", "动态海报池为空，走哲风缓存最后兜底")
         }
         // 哲风最后兜底：只读落盘池，不拉目录、不调原图接口
         // （账号冻结，避免加重）。预览档如实记日志。
@@ -1089,12 +1087,23 @@ struct LoopingVideoView: UIViewRepresentable {
         else if host.hasSuffix("moewalls.com") { referer = "https://moewalls.com/" }
         else if host.hasSuffix("mylivewallpapers.com") { referer = "https://mylivewallpapers.com/" }
         else { referer = "https://www.looksets.com/" }
-        let asset = AVURLAsset(url: url, options: [
-            "AVURLAssetHTTPHeaderFieldsKey": [
-                "Referer": referer,
-                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-            ],
-        ])
+        // MoeWalls download.php 回 octet-stream+附件头，
+        // AVPlayer 直播 Cannot Open；走代理强制 video/mp4。
+        let asset: AVURLAsset
+        if host == "go.moewalls.com" {
+            let proxy = WallpaperProxyLoader.shared.proxyURL(for: url)
+            asset = AVURLAsset(url: proxy)
+            asset.resourceLoader.setDelegate(WallpaperProxyLoader.shared,
+                                             queue: DispatchQueue(label: "colder.wallproxy"))
+            AppLog.info("壁纸", "MoeWalls 走代理喂流（octet-stream 转 video/mp4）")
+        } else {
+            asset = AVURLAsset(url: url, options: [
+                "AVURLAssetHTTPHeaderFieldsKey": [
+                    "Referer": referer,
+                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                ],
+            ])
+        }
         let item = AVPlayerItem(asset: asset)
         let player = AVPlayer(playerItem: item)
         player.isMuted = true

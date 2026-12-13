@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import ImageIO
 
@@ -6,8 +7,8 @@ import ImageIO
 // 哪个速度快先用哪个、慢的兜底，记录各源耗时（EMA 落
 // UserDefaults）动态排序；哲风账号已冻结，只作最后兜底且
 // 尽量不调——其他源全失败才走哲风，且只用本地缓存/匿名
-// 列表，禁止频繁请求原图接口。控制器静态：bizhi99 为主
-// 竞速，哲风静态只用落盘缓存最后兜底。界面不显示来源标签，
+// 列表，禁止频繁请求原图接口。控制器静态：动态源海报帧，
+// 哲风静态只用落盘缓存最后兜底。界面不显示来源标签，
 // 日志记各源池数量/耗时/选中分辨率（不记敏感值）。
 //
 // 实抓证据（2026-12-14，kun 机器只读探测）：
@@ -21,16 +22,15 @@ import ImageIO
 //   预览 PREVIEW-*.mp4 只有 720p 不当正片，原文件在详情
 //   content 的下载链接里；站前有 Sucuri JS 挑战，机房 IP 被
 //   拦回挑战页——App 内撞挑战就跳过该源竞速兜底并记日志。
-// - bizhi99：列表免登录，pic.bizhi66.com/pic/<hash> 裸链只回
-//   1275px 缩略档，必须带 ?imageMogr2/thumbnail/3840x2160/
-//   quality/95 才回真 3840x2159（实测像素）；8K 类目请求
-//   7680 宽回 400，上限取 5120x2880（实测 5120x2879）。
+// - bizhi99 已删（用户 2026-12-14 定），不再调取。
 
 private final class ExtWallpaperCache {
     static let shared = ExtWallpaperCache()
     private let lock = NSLock()
     private var pools: [String: (Date, [WallpaperVideo])] = [:]
     private var refreshing: Set<String> = []
+    private var lastFailure: [String: Date] = [:]
+    private var raceCache: [String: (Date, [WallpaperVideo])] = [:]
 
     func get(_ key: String) -> (Date, [WallpaperVideo])? {
         lock.lock(); defer { lock.unlock() }
@@ -50,6 +50,24 @@ private final class ExtWallpaperCache {
     func endRefresh(_ key: String) {
         lock.lock(); defer { lock.unlock() }
         refreshing.remove(key)
+    }
+    func markFailure(_ key: String) {
+        lock.lock(); defer { lock.unlock() }
+        lastFailure[key] = Date()
+    }
+    func recentlyFailed(_ key: String, within: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let t = lastFailure[key] else { return false }
+        return Date().timeIntervalSince(t) < within
+    }
+    func raceGet(_ key: String) -> [WallpaperVideo]? {
+        lock.lock(); defer { lock.unlock() }
+        guard let hit = raceCache[key], Date().timeIntervalSince(hit.0) < 1800 else { return nil }
+        return hit.1
+    }
+    func raceSet(_ key: String, _ videos: [WallpaperVideo]) {
+        lock.lock(); defer { lock.unlock() }
+        raceCache[key] = (Date(), videos)
     }
 }
 
@@ -184,10 +202,19 @@ extension WallpaperService {
             }
             return disk
         }
+        // 失败退避：无缓存且 1 小时内刚失败过（如 MLW 撞
+        // Sucuri 307 挑战）不再重试，避免每 20 秒刷一轮请求。
+        if cache.recentlyFailed(name, within: 3600) {
+            return Self.loadExtPool(name) ?? []
+        }
         let fresh = await refresh()
-        if !fresh.isEmpty {
+        if fresh.count >= minCount {
             cache.set(name, fresh)
             Self.saveExtPool(name, fresh)
+        } else {
+            cache.markFailure(name)
+            AppLog.warn("壁纸", "外部源 \(name) 本轮条数不足（\(fresh.count)），1 小时内不重试")
+            if !fresh.isEmpty { return fresh }
         }
         return fresh
     }
@@ -313,74 +340,33 @@ extension WallpaperService {
         return pool
     }
 
-    // MARK: bizhi99 静态池（控制器背景）
+    // MARK: 播放器静态图下载验像素（动态源海报帧）
+    // bizhi99 已删（用户 2026-12-14 定）：播放器静态壁纸改用
+    // 动态源（MoeWalls/Looksets）海报帧，哲风缓存最后兜底，
+    // 日志不再出现 bizhi99。
 
-    func bizhiStaticPool(landscape: Bool) async -> [WallpaperVideo] {
-        await cachedExtPool(name: "bizhi99", minCount: 24) {
-            await Self.fetchBizhiPool()
-        }
-    }
-
-    nonisolated static func fetchBizhiPool() async -> [WallpaperVideo] {
-        let platforms = Platform.allCases.filter { $0 != .lx }
-        var out: [WallpaperVideo] = []
-        var seen = Set<String>()
-        // 8K 类目请求上限 5120 宽（7680 回 400 实测），4K 类目
-        // 请求 3840 宽；低于 2K 不选。竖屏背景 aspectFill 裁
-        // 横图，8K/5K 档裁完仍够锐。
-        for (cat, reqW, reqH, pages) in [("7680x4320", 5120, 2880, 60),
-                                         ("3840x2160", 3840, 2160, 278)] {
-            for _ in 0..<2 {
-                let page = Int.random(in: 1...pages)
-                let listURL = page == 1
-                    ? "https://www.bizhi99.com/\(cat)/"
-                    : "https://www.bizhi99.com/\(cat)/\(page).html"
-                guard let html = await extFetchText(listURL, referer: "https://www.bizhi99.com/")
-                else { continue }
-                for hash in extMatches(html, #"pic\.bizhi66\.com/pic/([0-9a-f]{32})"#)
-                where seen.insert(hash).inserted {
-                    let urlString = "https://pic.bizhi66.com/pic/\(hash)?imageMogr2/thumbnail/\(reqW)x\(reqH)/quality/95"
-                    guard let url = URL(string: urlString) else { continue }
-                    out.append(WallpaperVideo(
-                        url: url, posterURL: url, title: "bizhi99",
-                        platform: platforms[out.count % platforms.count],
-                        width: reqW, height: reqH, rlevel: reqW >= 3840 ? 4 : 3))
-                }
-            }
-        }
-        if let old = loadExtPool("bizhi99") {
-            var seenURLs = Set(out.map { $0.url })
-            out += old.filter { seenURLs.insert($0.url).inserted }
-        }
-        let pool = Array(out.shuffled().prefix(600))
-        AppLog.info("壁纸", "bizhi99 静态池 \(pool.count) 条（5K档=\(pool.filter { $0.width >= 5120 }.count) 4K档=\(pool.filter { $0.width == 3840 }.count)）")
-        return pool
-    }
-
-    /// bizhi99 选中图下载落盘并验实际像素（日志记像素，
-    /// 低于 2K 判定失败回 nil 走兜底）。
-    nonisolated static func downloadBizhiImage(_ item: WallpaperVideo) async -> WallpaperVideo? {
-        let hash = item.url.pathComponents.last ?? "img"
+    nonisolated static func downloadStaticImage(_ item: WallpaperVideo,
+                                                poster: URL) async -> WallpaperVideo? {
+        let name = poster.lastPathComponent.isEmpty ? "img" : poster.lastPathComponent
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("bizhi99", isDirectory: true)
+            .appendingPathComponent("player-static", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dest = dir.appendingPathComponent("\(hash)-\(item.width).jpg")
+        let dest = dir.appendingPathComponent(name)
         if !FileManager.default.fileExists(atPath: dest.path) {
-            var req = URLRequest(url: item.url, timeoutInterval: 60)
-            req.setValue("https://www.bizhi99.com/", forHTTPHeaderField: "Referer")
+            var req = URLRequest(url: poster, timeoutInterval: 60)
             req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
                          forHTTPHeaderField: "User-Agent")
             do {
                 let (tmp, resp) = try await URLSession.shared.download(for: req)
                 let http = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 guard http == 200 else {
-                    AppLog.warn("壁纸", "bizhi99 图片下载 http=\(http)，走兜底")
+                    AppLog.warn("壁纸", "播放器静态图下载 http=\(http)，走兜底")
                     return nil
                 }
                 try? FileManager.default.removeItem(at: dest)
                 guard (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil else { return nil }
             } catch {
-                AppLog.warn("壁纸", "bizhi99 图片下载失败：\(error.localizedDescription)，走兜底")
+                AppLog.warn("壁纸", "播放器静态图下载失败：\(error.localizedDescription)，走兜底")
                 return nil
             }
         }
@@ -391,11 +377,7 @@ extension WallpaperService {
            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
            let pw = (props[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
            let ph = (props[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue {
-            AppLog.info("壁纸", "bizhi99 静态图已下载 实际像素=\(pw)x\(ph) 标注=\(item.width)x\(item.height)")
-            if max(pw, ph) < 2560 {
-                AppLog.warn("壁纸", "bizhi99 实际像素低于2K，弃用走兜底")
-                return nil
-            }
+            AppLog.info("壁纸", "播放器静态图已下载 来源=\(poster.host ?? "-") 实际像素=\(pw)x\(ph)")
             out.width = pw
             out.height = ph
         }
@@ -409,6 +391,12 @@ extension WallpaperService {
     /// 返回空，调用方才走哲风最后兜底。
     func raceDynamicPool(landscape: Bool, scene: String,
                          looksets: [WallpaperVideo]) async -> [WallpaperVideo] {
+        // 竞速结果缓存 30 分钟：池子顺序稳定，切歌序号推进
+        // 才真换一张；不再每 20 秒重排导致切歌换到同一张。
+        let raceKey = "\(scene)-\(landscape)"
+        if let cached = ExtWallpaperCache.shared.raceGet(raceKey), !cached.isEmpty {
+            return cached
+        }
         let start = Date()
         async let moeTask: [WallpaperVideo] = moePool()
         async let mlwTask: [WallpaperVideo] = mlwPool()
@@ -448,6 +436,98 @@ extension WallpaperService {
                 }
             }
         }
+        ExtWallpaperCache.shared.raceSet(raceKey, merged)
         return merged
+    }
+}
+
+// MARK: - MoeWalls 视频代理（octet-stream 附件头 AVPlayer 拒播）
+// go.moewalls.com/download.php 回 Content-Type:
+// application/octet-stream + Content-Disposition: attachment，
+// AVPlayer 直接 Cannot Open -11828（2026-12-14 真机日志 5/5
+// 全失败）。改走自定义 scheme 资源加载器：URLSession 带
+// Referer/UA 拉 Range 分段，内容类型强制 video/mp4 喂给
+// AVPlayer。只放行 go.moewalls.com。
+final class WallpaperProxyLoader: NSObject, AVAssetResourceLoaderDelegate {
+    static let shared = WallpaperProxyLoader()
+    static let scheme = "colder-wall"
+    private var jobs: [String: URL] = [:]
+    private var totals: [String: Int64] = [:]
+    private let lock = NSLock()
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 120
+        return URLSession(configuration: config)
+    }()
+
+    func proxyURL(for original: URL) -> URL {
+        let id = UUID().uuidString
+        lock.lock(); jobs[id] = original; lock.unlock()
+        var c = URLComponents()
+        c.scheme = Self.scheme; c.host = "wall"; c.path = "/\(id).mp4"
+        return c.url ?? original
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
+                        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
+        guard let url = loadingRequest.request.url, url.scheme == Self.scheme else { return false }
+        let id = url.deletingPathExtension().lastPathComponent
+        lock.lock(); let original = jobs[id]; lock.unlock()
+        guard let original, original.host == "go.moewalls.com" else {
+            loadingRequest.finishLoading(with: NSError(domain: "ColderWallProxy", code: 403,
+                userInfo: [NSLocalizedDescriptionKey: "host not allowed"]))
+            return true
+        }
+        Task { await serve(loadingRequest, original: original, id: id) }
+        return true
+    }
+
+    private func serve(_ loadingRequest: AVAssetResourceLoadingRequest, original: URL, id: String) async {
+        guard let dataRequest = loadingRequest.dataRequest else {
+            loadingRequest.finishLoading(with: NSError(domain: "ColderWallProxy", code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "no data request"]))
+            return
+        }
+        let offset = dataRequest.requestedOffset
+        let length = Int64(dataRequest.requestedLength)
+        var req = URLRequest(url: original, timeoutInterval: 30)
+        req.setValue("https://moewalls.com/", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        req.setValue(length > 0 ? "bytes=\(offset)-\(offset + length - 1)" : "bytes=\(offset)-",
+                     forHTTPHeaderField: "Range")
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                AppLog.warn("壁纸", "MoeWalls 代理上游 HTTP \(code)")
+                loadingRequest.finishLoading(with: NSError(domain: "ColderWallProxy", code: code,
+                    userInfo: [NSLocalizedDescriptionKey: "upstream HTTP \(code)"]))
+                return
+            }
+            if let contentRequest = loadingRequest.contentInformationRequest {
+                lock.lock(); let known = totals[id]; lock.unlock()
+                var total = known
+                if let range = http.value(forHTTPHeaderField: "Content-Range"),
+                   let tail = range.split(separator: "/").last, let n = Int64(tail) {
+                    total = n
+                } else if http.statusCode == 200,
+                          let len = http.value(forHTTPHeaderField: "Content-Length"), let n = Int64(len) {
+                    total = n
+                }
+                if let total {
+                    contentRequest.contentType = "video/mp4"
+                    contentRequest.contentLength = total
+                    contentRequest.isByteRangeAccessSupported = true
+                    lock.lock(); totals[id] = total; lock.unlock()
+                }
+            }
+            dataRequest.respond(with: data)
+            loadingRequest.finishLoading()
+        } catch {
+            AppLog.warn("壁纸", "MoeWalls 代理取流失败 \(error.localizedDescription)")
+            loadingRequest.finishLoading(with: error)
+        }
     }
 }

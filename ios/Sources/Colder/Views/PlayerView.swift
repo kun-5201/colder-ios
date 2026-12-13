@@ -36,6 +36,9 @@ private struct PlayerContentView: View {
     /// 播放器背景：哲风 4K 静态壁纸（用户定静态、全屏铺满无横缝）。
     @State private var haoStatic: WallpaperVideo?
     @State private var haoStaticTrackKey = ""
+    /// 壁纸已确认拿不到才允许歌手写真垫底（壁纸为准，
+    /// 写真不覆盖壁纸、也不抢先闪现）。
+    @State private var haoStaticFailed = false
     @State private var usedHaoStatic: Set<URL> = []
     @State private var playerLandscape = false
     @State private var lyricsOn = LyricsSettings.enabled
@@ -169,7 +172,7 @@ private struct PlayerContentView: View {
     /// 背景图：歌手写真优先，没有拿哲风壁纸图补，再没有用封面。
     private var backgroundURL: URL? {
         if let haoStatic { return haoStatic.url }
-        if let artistPhotoURL { return artistPhotoURL }
+        if haoStaticFailed, let artistPhotoURL { return artistPhotoURL }
         let posters = wallpapers.compactMap { $0.posterURL }
         if !posters.isEmpty {
             // 按歌定一张，同一首歌不跳图；切歌换一张。
@@ -200,12 +203,17 @@ private struct PlayerContentView: View {
         let key = "\(track?.id ?? "")-\(landscape)"
         guard haoStatic == nil || haoStaticTrackKey != key else { return }
         haoStaticTrackKey = key
+        haoStaticFailed = false
         Task { @MainActor in
             if let picked = await WallpaperService.shared.fetchPlayerStaticWallpaper(
                 landscape: landscape, excluding: usedHaoStatic,
                 trackKey: track?.id ?? "") {
                 usedHaoStatic.insert(picked.url)
                 haoStatic = picked
+                AppLog.info("播放页", "背景用壁纸 来源=\(picked.posterURL?.host ?? picked.url.host ?? "本地缓存") 像素=\(picked.width)x\(picked.height)")
+            } else if haoStaticTrackKey == key {
+                haoStaticFailed = true
+                AppLog.warn("播放页", "壁纸拿不到，背景退歌手写真/封面垫底")
             }
         }
     }
