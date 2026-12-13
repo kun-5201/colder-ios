@@ -22,7 +22,7 @@ struct ColderLockLyricsLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 8) {
                         IslandCover(size: 40, coverURL: context.state.coverURL)
-                            .clipShape(Circle())
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(context.state.title)
                                 .font(.subheadline.weight(.semibold))
@@ -48,7 +48,7 @@ struct ColderLockLyricsLiveActivity: Widget {
                 // 右边：圆形专辑封面（同步读缓存，没缓存先音符，
                 // 后台下载好下一帧歌词推送时换上）。
                 IslandCoverSync(size: 28, coverURL: context.state.coverURL)
-                    .clipShape(Circle())
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } minimal: {
                 MarqueeLine(text: pillText(context.state),
                             font: .caption2, pointSize: 11, windowChars: 3.5)
@@ -66,7 +66,7 @@ struct ColderLockLyricsLiveActivity: Widget {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 IslandCoverSync(size: 22, coverURL: context.state.coverURL)
-                    .clipShape(Circle())
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 Text("\(context.state.title) - \(context.state.artist)")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.55))

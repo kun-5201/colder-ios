@@ -61,9 +61,11 @@ final class LockLyricsActivityManager {
         let state = LockLyricsAttributes.ContentState(
             title: track.title, artist: track.artist,
             prevLine: l.prev, currentLine: l.current, nextLine: l.next,
-            isPlaying: isPlaying)
+            isPlaying: isPlaying,
+            coverURL: track.coverURL?.absoluteString)
         let key = [state.title, state.artist, state.prevLine, state.currentLine,
-                   state.nextLine, state.isPlaying ? "1" : "0"].joined(separator: "\n")
+                   state.nextLine, state.isPlaying ? "1" : "0",
+                   state.coverURL ?? ""].joined(separator: "\n")
         guard key != lastPushedKey else { return }
         lastPushedKey = key
         if let activity = activity as? Activity<LockLyricsAttributes> {

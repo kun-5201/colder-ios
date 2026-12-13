@@ -36,6 +36,10 @@ final class PlatformRegistry {
     }
 
     /// 取链：本平台取不到时抛错，播放器再走 LX 自定义源兜底
+    func comments(for track: Track) async throws -> [SongComment] {
+        try await service(for: track.platform).comments(for: track)
+    }
+
     func streamURL(for track: Track) async throws -> StreamInfo {
         try await service(for: track.platform).streamURL(for: track)
     }
