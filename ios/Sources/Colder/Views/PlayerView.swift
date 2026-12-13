@@ -63,6 +63,7 @@ private struct PlayerContentView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
         .background(Color.black)
         .foregroundStyle(.white)
@@ -99,16 +100,20 @@ private struct PlayerContentView: View {
     // MARK: - 背景：封面全屏
 
     private var coverBackground: some View {
+        // 只显示一层：封面图本身。scaledToFill 不给 frame 会按原图
+        // 尺寸撑大 ZStack，把顶栏/歌名/两端按钮推出屏幕（真机截图
+        // 只剩喜欢/评论/上一首/下一首）——必须锁死屏宽高并裁切。
+        GeometryReader { geo in
         ZStack {
-            LinearGradient(colors: [Color(red: 0.08, green: 0.16, blue: 0.32),
-                                    Color(red: 0.02, green: 0.04, blue: 0.10)],
-                           startPoint: .top, endPoint: .bottom)
+            Color(red: 0.02, green: 0.04, blue: 0.10)
             if let url = track?.coverURL {
                 AsyncImage(url: url) { phase in
                     if case .success(let image) = phase {
                         image.resizable().scaledToFill()
                     } else { Color.clear }
                 }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
             }
             LinearGradient(stops: [
                 .init(color: .black.opacity(0.28), location: 0),
@@ -117,6 +122,9 @@ private struct PlayerContentView: View {
                 .init(color: .black.opacity(0.88), location: 0.84),
                 .init(color: .black.opacity(0.96), location: 1),
             ], startPoint: .top, endPoint: .bottom)
+        }
+        .frame(width: geo.size.width, height: geo.size.height)
+        .clipped()
         }
         .ignoresSafeArea()
     }
@@ -152,17 +160,20 @@ private struct PlayerContentView: View {
             : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
         return VStack(spacing: compact ? 4 : 10) {
             if current >= 0 {
-                Text(karaokeText(index: current))
+                Text(engine.lyrics[current].text)
                     .font(.custom("Kun2017-Regular", size: compact ? 21 : 24))
+                    .foregroundStyle(albumColor)
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(1).minimumScaleFactor(0.55)
+                    .frame(maxWidth: .infinity)
                     .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
                 Text(current + 1 < engine.lyrics.count
                      ? engine.lyrics[current + 1].text : " ")
                     .font(.custom("Kun2017-Regular", size: compact ? 15 : 20))
-                    .foregroundStyle(albumColor.opacity(0.72))
+                    .foregroundStyle(Color.white.opacity(0.65))
                     .multilineTextAlignment(.center)
-                    .lineLimit(1)
+                    .lineLimit(1).minimumScaleFactor(0.55)
+                    .frame(maxWidth: .infinity)
                     .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
             } else {
                 Text("暂无歌词")
@@ -174,24 +185,6 @@ private struct PlayerContentView: View {
         .onTapGesture {
             if current >= 0 { engine.seek(to: engine.lyrics[current].time) }
         }
-    }
-
-    /// 无逐字时间数据时按本行时长比例逐字染色（已唱专辑色、未唱灰白）。
-    private func karaokeText(index: Int) -> AttributedString {
-        let line = engine.lyrics[index]
-        let end = index + 1 < engine.lyrics.count
-            ? engine.lyrics[index + 1].time : line.time + 6
-        let span = max(end - line.time, 0.1)
-        let fraction = min(1, max(0, (engine.currentTime - line.time) / span))
-        let chars = Array(line.text)
-        let sung = Int((Double(chars.count) * fraction).rounded())
-        var result = AttributedString()
-        for (i, ch) in chars.enumerated() {
-            var piece = AttributedString(String(ch))
-            piece.foregroundColor = i < sung ? albumColor : Color.white.opacity(0.55)
-            result += piece
-        }
-        return result
     }
 
     // MARK: - 下半：歌名紧挨歌手、下载喜欢评论、进度、控制
@@ -206,14 +199,17 @@ private struct PlayerContentView: View {
                 Text(track?.artist.isEmpty == false ? track!.artist : "—")
                     .font(.custom("Kun2017-Regular", size: compact ? 15 : 20))
                     .foregroundStyle(Color.white.opacity(0.85))
-                    .lineLimit(1)
+                    .lineLimit(1).minimumScaleFactor(0.5)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let error = engine.errorMessage {
                 Button { engine.retry() } label: {
                     Text(error)
                         .font(.custom("Kun2017-Regular", size: 13))
                         .foregroundStyle(.red).lineLimit(2)
+                        .truncationMode(.tail)
                         .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             actionRow
@@ -458,6 +454,8 @@ private struct PlayerContentView: View {
                             Button { engine.retry() } label: {
                                 Text(error).font(.custom("Kun2017-Regular", size: 13))
                                     .foregroundStyle(.red).lineLimit(2)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                     .multilineTextAlignment(.leading)
                             }
                         }
