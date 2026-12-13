@@ -599,7 +599,8 @@ struct StageWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
+        // 双播修复：舞台只是视觉，禁止 WebView 自动播放任何音频。
+        config.mediaTypesRequiringUserActionForPlayback = .all
         let script = WKUserScript(
             source: StageBridge.forwardScript,
             injectionTime: .atDocumentStart,

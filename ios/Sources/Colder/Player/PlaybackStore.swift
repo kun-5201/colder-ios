@@ -138,6 +138,9 @@ final class PlaybackStore: ObservableObject {
     /// 播放/暂停/进度/seek 都走它，AVPlayer 停着，绝不同时出声。
     private var appleMusicPlayer: AppleMusicPlayer?
     private var usingAppleMusicPlayer = false
+    /// 正在取链/prepare 的代际（双播修复）：非 nil 时 resume/toggle
+    /// 不许把旧引擎拉起来，pause 则推进代际把在飞起播作废。
+    private var pendingGeneration: Int?
     private var amPreviewChecked = false
     private var audioSessionActivated = false
     private var wasPlayingBeforeInterruption = false
@@ -221,9 +224,9 @@ final class PlaybackStore: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
         switch type {
         case .began:
-            wasPlayingBeforeInterruption = isPlaying
-            if isPlaying {
-                AppLog.info("播放", "音频中断开始，暂停（中断前在播）")
+            wasPlayingBeforeInterruption = isPlaying || pendingGeneration != nil
+            if isPlaying || pendingGeneration != nil {
+                AppLog.info("播放", "音频中断开始，暂停（中断前在播/取链中）")
                 pause()
             }
         case .ended:
@@ -253,9 +256,10 @@ final class PlaybackStore: ObservableObject {
     }
 
     private func handleDidBecomeActive() {
-        guard isPlaying else { return }
+        guard isPlaying, pendingGeneration == nil else { return }
         ensureAudioSessionActive()
         if usingAppleMusicPlayer {
+            silenceAVPlayer()
             // 系统引擎回前台：只同步进度，不重播；真被停了才原地续播。
             if let am = appleMusicPlayer {
                 currentTime = am.currentPlaybackTime
@@ -267,6 +271,7 @@ final class PlaybackStore: ObservableObject {
         }
         // 切后台再回来绝不重播：player 还在播就什么都不做，只同步进度；
         // 真被系统停了（rate=0）才原地续播，item 还在不重新取链。
+        stopAppleMusicEngine()
         let t = player.currentTime().seconds
         if t.isFinite, t >= 0 { currentTime = t; updateLyricIndex() }
         if player.timeControlStatus == .playing || player.rate > 0 {
@@ -284,7 +289,7 @@ final class PlaybackStore: ObservableObject {
         // 同一首正在取链时重复点播不重启：重启会 cancel 在飞任务，
         // 官方/云盘/LX 连环 CancellationError（2026-12-12 真机日志：
         // 连点同一首，LX 每次刚调脚本就被 cancelled）。
-        if currentTrack?.id == track.id, loadTask != nil, errorMessage == nil {
+        if currentTrack?.id == track.id, pendingGeneration != nil, errorMessage == nil {
             AppLog.info("播放", "同一首正在取链，忽略重复点播 《\(track.title)》")
             return
         }
@@ -311,8 +316,13 @@ final class PlaybackStore: ObservableObject {
     /// 不拿 player.play() 空转假装在播；暂停后恢复（item 还在）直接播。
     func resume() {
         guard currentTrack != nil else { return }
+        guard pendingGeneration == nil else {
+            AppLog.info("播放", "取链/prepare 进行中，忽略 resume，防旧引擎复活双播")
+            return
+        }
         ensureAudioSessionActive()
         if usingAppleMusicPlayer {
+            silenceAVPlayer()
             if appleMusicPlayer?.nowPlayingStoreID == nil {
                 // 系统队列已播完：重新整首起播，不假装续播。
                 loadCurrent()
@@ -327,6 +337,7 @@ final class PlaybackStore: ObservableObject {
         // 致命错误——旧代码见 errorMessage 就 loadCurrent() 从头重播，
         // 切后台回前台必重播（2026-12-13 真机）。只有 item 没了/真
         // failed 才重新取链，且带上当前进度续播，不从 0 开始。
+        stopAppleMusicEngine()
         if let item = player.currentItem, item.status != .failed {
             player.play()
             isPlaying = true
@@ -341,9 +352,27 @@ final class PlaybackStore: ObservableObject {
 
     func pause() {
         flushListening()
-        if usingAppleMusicPlayer { appleMusicPlayer?.pause() } else { player.pause() }
+        // 双播修复：暂停必须同时停住两个引擎（回落试听/竞态时
+        // usingAppleMusicPlayer 标记可能与实际发声引擎不一致，
+        // 只停一个会剩一个继续响）。取链/prepare 进行中暂停则
+        // 推进代际，在飞任务回来一律丢弃，不许暂停后自己起播。
+        if pendingGeneration != nil {
+            AppLog.info("播放", "取链/prepare 进行中暂停，作废在飞起播 gen=\(generation)")
+            advanceGeneration()
+        }
+        player.pause()
+        appleMusicPlayer?.pause()
         isPlaying = false
         nowPlaying.writeNowPlaying()
+    }
+
+    /// 静默 AVPlayer 并清 item（切到系统引擎/回前台同步时用）。
+    private func silenceAVPlayer() {
+        player.pause()
+        if player.currentItem != nil {
+            player.replaceCurrentItem(with: nil)
+            clearItemObservers()
+        }
     }
 
     func next() {
@@ -579,6 +608,7 @@ final class PlaybackStore: ObservableObject {
     @discardableResult
     private func advanceGeneration() -> Int {
         generation += 1
+        pendingGeneration = nil
         loadTask?.cancel()
         loadTask = nil
         lyricsTask?.cancel()
@@ -632,14 +662,14 @@ final class PlaybackStore: ObservableObject {
         let track = qualityTrack(queue[queueIndex])
         AppLog.info("播放", "开始取链 \(track.platform.displayName)《\(track.title)》- \(track.artist) sid长度=\(track.sid.count) 选档=\(AudioQuality.current.displayName) 请求音质=\(track.quality ?? "默认")")
         if currentTrack?.id != track.id { flushListening() }
-        // 切歌先停另一个引擎，绝不同时出声：非 AM 停系统引擎；
-        // AM 先暂停旧段，等新段起播/回落试听时再正式停。
-        if usingAppleMusicPlayer, track.platform != .apple {
-            stopAppleMusicEngine()
-        } else if usingAppleMusicPlayer {
-            appleMusicPlayer?.pause()
-        }
+        // 双播修复：切歌立刻同时停两个引擎再取链。旧写法 AM→AM
+        // 只暂停、AV 旧歌取链期间继续响、回落试听时系统引擎
+        // 还留着队列，暂停/恢复/回前台都会把另一个引擎拉起来。
+        silenceAVPlayer()
+        stopAppleMusicEngine()
         let gen = advanceGeneration()
+        pendingGeneration = gen
+        AppLog.info("播放", "引擎仲裁 gen=\(gen) 双引擎已停，待起播 \(track.platform.displayName)《\(track.title)》")
         currentTrack = track
         currentTime = resumeAt
         duration = (track.duration.isFinite && track.duration > 0) ? min(track.duration, 86400) : 0
@@ -672,9 +702,17 @@ final class PlaybackStore: ObservableObject {
                         self.errorMessage = "\(reason)，已回落 30 秒试听"
                     }
                 }
+                if gen == self.generation {
+                    self.pendingGeneration = nil
+                    self.loadTask = nil
+                }
                 return
             }
             await self.loadViaStream(track: track, gen: gen, resumeAt: resumeAt)
+            if gen == self.generation {
+                self.pendingGeneration = nil
+                self.loadTask = nil
+            }
         }
     }
 
@@ -802,7 +840,16 @@ final class PlaybackStore: ObservableObject {
     /// 把地址交给 AVPlayer 并起播。非 http/https/代理 scheme 的地址直接
     /// 拒掉并报错（进 AVPlayer 也只会把失败推迟到 item failed）。
     private func startPlayback(url: URL, track: Track, gen: Int, resumeAt: Double = 0) {
-        guard gen == generation, currentTrack?.id == track.id else { return }
+        guard gen == generation, currentTrack?.id == track.id else {
+            AppLog.info("播放", "旧代际 AV 起播丢弃 gen=\(gen) 当前=\(generation)")
+            return
+        }
+        // 双播修复：AV 起播前无条件停系统引擎（含 Apple Music
+        // 回落 30 秒试听这条路，旧代码漏停，暂停只停系统引擎、
+        // 恢复又把系统队列拉起来与试听同响）。
+        stopAppleMusicEngine()
+        pendingGeneration = nil
+        AppLog.info("播放", "引擎仲裁 gen=\(gen) AVPlayer 起播，系统引擎已停")
         guard url.scheme == "http" || url.scheme == "https" || url.isFileURL
                 || url.scheme == AudioProxyLoader.scheme else {
             AppLog.error("播放", "播放地址 scheme 不支持 scheme=\(url.scheme ?? "-")，停住")
@@ -869,7 +916,7 @@ final class PlaybackStore: ObservableObject {
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, gen == self.generation else { return }
+                guard let self, gen == self.generation, !self.usingAppleMusicPlayer else { return }
                 self.handleTrackEnded()
             }
         })
@@ -934,6 +981,7 @@ final class PlaybackStore: ObservableObject {
             let reason = error?.localizedDescription ?? "未知错误"
             AppLog.warn("播放", "官方直链播放失败（\(reason)），转云盘/自定义源兜底")
             errorMessage = "官方直链播放失败（\(reason)），正在转自定义源…"
+            pendingGeneration = gen
             Task { @MainActor in
                 var fallback: StreamInfo?
                 var viaCloud = false
@@ -944,8 +992,12 @@ final class PlaybackStore: ObservableObject {
                 } else if let lx = self.lxStreamResolver {
                     fallback = try? await lx(track)
                 }
-                guard gen == self.generation, self.currentTrack?.id == track.id else { return }
+                guard gen == self.generation, self.currentTrack?.id == track.id else {
+                    AppLog.info("播放", "旧代际兜底取链丢弃 gen=\(gen) 当前=\(self.generation)")
+                    return
+                }
                 guard let fallback else {
+                    self.pendingGeneration = nil
                     self.isPlaying = false
                     self.errorMessage = "官方直链播放失败（\(reason)），自定义源也取不到地址"
                     self.nowPlaying.writeNowPlaying()
@@ -976,7 +1028,13 @@ final class PlaybackStore: ObservableObject {
         if repeatMode == .one {
             seek(to: 0)
             ensureAudioSessionActive()
-            if usingAppleMusicPlayer { appleMusicPlayer?.resume() } else { player.play() }
+            if usingAppleMusicPlayer {
+                silenceAVPlayer()
+                appleMusicPlayer?.resume()
+            } else {
+                stopAppleMusicEngine()
+                player.play()
+            }
             isPlaying = true
             nowPlaying.writeNowPlaying()
             return
@@ -984,9 +1042,10 @@ final class PlaybackStore: ObservableObject {
         if let target = advanceTarget() {
             playAt(index: target)
         } else {
-            // 最后一首播完停住。
+            // 最后一首播完停住（双引擎都停）。
             isPlaying = false
-            if usingAppleMusicPlayer { stopAppleMusicEngine() } else { player.pause() }
+            stopAppleMusicEngine()
+            player.pause()
             nowPlaying.writeNowPlaying()
         }
     }
@@ -994,6 +1053,8 @@ final class PlaybackStore: ObservableObject {
     // MARK: - Apple Music 整首引擎
 
     private func stopAppleMusicEngine() {
+        // 不看 using 标记：prepare 进行中/回落试听时标记可能为
+        // false 但系统队列还在，必须真停并作废在飞 prepare。
         appleMusicPlayer?.stop()
         usingAppleMusicPlayer = false
         AppleMusicPlaybackState.systemEngineActive = false
@@ -1008,9 +1069,13 @@ final class PlaybackStore: ObservableObject {
         let service = AppleMusicAPIService()
         if let available = await service.availability(storeID: storeID), !available {
             let sf = await AppleMusicAuth.shared.deviceStorefrontCode() ?? "未知"
+            if gen == generation { stopAppleMusicEngine() }
             return "这首歌不在你账号地区（\(sf)）曲库，整首播不了"
         }
-        guard gen == generation, currentTrack?.id == track.id else { return "已切歌" }
+        guard gen == generation, currentTrack?.id == track.id else {
+            AppLog.info("AppleMusic", "旧代际整首起播丢弃 gen=\(gen) 当前=\(generation)")
+            return "已切歌"
+        }
         // 队列段：顺序播放时拼连续 Apple Music 段让系统自动进下一首；
         // 随机/单曲循环只给单首，切歌逻辑仍归 colder 队列管。
         var ids = [storeID]
@@ -1023,17 +1088,22 @@ final class PlaybackStore: ObservableObject {
             if ids.isEmpty || ids[0] != storeID { ids = [storeID] }
         }
         // 切引擎先停 AVPlayer，绝不同时出声。
-        player.pause()
-        player.replaceCurrentItem(with: nil)
-        clearItemObservers()
+        silenceAVPlayer()
         if appleMusicPlayer == nil { appleMusicPlayer = AppleMusicPlayer() }
         guard let am = appleMusicPlayer else { return "系统播放器创建失败" }
         wireAppleMusicCallbacks(gen: gen)
         let sf = await AppleMusicAuth.shared.storefront()
+        guard gen == generation, currentTrack?.id == track.id else {
+            AppLog.info("AppleMusic", "旧代际整首起播丢弃（storefront 后）gen=\(gen) 当前=\(generation)")
+            return "已切歌"
+        }
         AppLog.info("AppleMusic", "applicationMusicPlayer 整首起播 storeID=\(storeID) 店面=\(sf) 队列段=\(ids.count) 首")
         let ok = await am.play(storeIDs: ids)
         guard gen == generation, currentTrack?.id == track.id else {
-            am.stop()
+            // 不在这里 am.stop()：新代际可能已在同一系统播放器上
+            // 建了新队列，旧任务停它会误杀新歌。旧 prepare 的
+            // 复活由 AppleMusicPlayer 内部 token 守卫挡掉。
+            AppLog.info("AppleMusic", "旧代际 prepare 回来丢弃 gen=\(gen) 当前=\(generation)")
             return "已切歌"
         }
         guard ok else {
@@ -1041,7 +1111,10 @@ final class PlaybackStore: ObservableObject {
             AppleMusicPlaybackState.systemEngineActive = false
             return "系统播放器起播失败（无订阅或地区曲库不符）"
         }
+        silenceAVPlayer()
+        pendingGeneration = nil
         usingAppleMusicPlayer = true
+        AppLog.info("播放", "引擎仲裁 gen=\(gen) 系统引擎起播，AVPlayer 已停")
         AppleMusicPlaybackState.systemEngineActive = true
         amPreviewChecked = false
         streamQuality = "Apple Music 整首"

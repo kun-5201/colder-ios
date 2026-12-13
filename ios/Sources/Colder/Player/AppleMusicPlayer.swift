@@ -25,6 +25,11 @@ final class AppleMusicPlayer {
     private var progressTimer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var suppressEndedCallback = false
+    /// 起播 token（双播修复）：每次 play/pause/stop/resume 都 +1。
+    /// prepareToPlay 是异步的，旧 prepare 完成时 token 已变就
+    /// 丢弃，绝不 player.play() 把已切走/已暂停的队列复活，
+    /// 也不停新代际刚建的队列。
+    private var startToken = 0
 
     init() {
         player.beginGeneratingPlaybackNotifications()
@@ -58,10 +63,16 @@ final class AppleMusicPlayer {
     /// 不代表系统放的是整首（时长判定在 PlaybackStore）。
     func play(storeIDs: [String]) async -> Bool {
         guard !storeIDs.isEmpty else { return false }
+        startToken += 1
+        let token = startToken
         suppressEndedCallback = false
         player.setQueue(with: storeIDs)
         let error: Error? = await withCheckedContinuation { cont in
             player.prepareToPlay { cont.resume(returning: $0) }
+        }
+        guard token == startToken else {
+            AppLog.info("AppleMusic", "旧 prepare 完成已丢弃 token=\(token) 当前=\(startToken)，不起播")
+            return false
         }
         if let error {
             AppLog.warn("AppleMusic", "applicationMusicPlayer prepareToPlay 失败：\(error.localizedDescription)")
@@ -73,20 +84,25 @@ final class AppleMusicPlayer {
     }
 
     func resume() {
+        startToken += 1
         player.play()
         startProgressTimer()
     }
 
     func pause() {
+        startToken += 1
         player.pause()
         stopProgressTimer()
     }
 
     func stop() {
+        startToken += 1
         suppressEndedCallback = true
         player.stop()
         stopProgressTimer()
-        suppressEndedCallback = false
+        // suppress 不立刻清：stop 的 .stopped 通知是异步发的，
+        // 立刻清会让它冒充「队列播完」触发切歌。下一次 play
+        // 时才清（play 里 suppressEndedCallback=false）。
     }
 
     func seek(to time: TimeInterval) {

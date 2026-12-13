@@ -483,6 +483,7 @@ struct LoopingVideoView: UIViewRepresentable {
         let item = AVPlayerItem(asset: asset)
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
+        player.volume = 0
         player.actionAtItemEnd = .none
         player.automaticallyWaitsToMinimizeStalling = false
         item.preferredForwardBufferDuration = 2
