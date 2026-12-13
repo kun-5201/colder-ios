@@ -604,8 +604,8 @@ private struct PlayerContentView: View {
 private struct SlimSlider: View {
     @Binding var value: Double
     var range: ClosedRange<Double>
-    var onEditingChanged: ((Bool) -> Void)? = nil
     var tint: Color = .white
+    var onEditingChanged: ((Bool) -> Void)? = nil
     @State private var dragging = false
 
     private var fraction: Double {
