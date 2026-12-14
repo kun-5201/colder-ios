@@ -27,6 +27,7 @@ struct MeView: View {
     @State private var lyricTranslation = LyricsSettings.translationEnabled
     @State private var lyricCurrentFirst = LyricsSettings.currentFirst
     @State private var lyricPriority = LyricsSettings.priority
+    @State private var playbackMemory = PlaybackMemorySettings.enabled
 
     /// 账号登录六平台（落雪不用登录，不算进平台数；Apple Music 走系统授权）。
     private var loginPlatforms: [Platform] {
@@ -110,10 +111,12 @@ struct MeView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    Toggle("播放记忆", isOn: $playbackMemory)
+                        .onChange(of: playbackMemory) { state.player.setPlaybackMemoryEnabled($0) }
                 } header: {
                     Text("播放")
                 } footer: {
-                    Text("之后取链的歌按这一档；播放器里切音质会让当前歌按新档重新取链。")
+                    Text("之后取链的歌按这一档；播放器里切音质会让当前歌按新档重新取链。播放记忆记住上次歌曲、队列、进度和模式，重启后暂停待播，点播放续播；关掉会清除记忆。")
                 }
 
                 Section {
@@ -246,6 +249,7 @@ struct MeView: View {
         .onAppear {
             // 音质可能刚在播放器里切过，进页同步当前档。
             audioQuality = AudioQuality.current
+            playbackMemory = PlaybackMemorySettings.enabled
             cacheEnabled = ColderDiskCache.isEnabled
             cacheLimitMB = ColderDiskCache.limitMB()
             cacheBytes = ColderDiskCache.totalBytes()

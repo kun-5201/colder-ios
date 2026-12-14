@@ -17,6 +17,27 @@ enum RepeatMode: String, CaseIterable {
     }
 }
 
+/// 播放记忆开关（用户 2026-12-15 定：记住上次歌曲/队列/进度/
+/// 平台/播放模式，重启恢复暂停待播；设置里可关，默认开）。
+enum PlaybackMemorySettings {
+    static var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "colder.playbackMemory.enabled") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "colder.playbackMemory.enabled") }
+    }
+}
+
+/// 播放记忆快照：只存曲目元数据（不存直链/凭证，续播时重新
+/// 取链，过期直链不会被复活）。
+struct PlaybackMemorySnapshot: Codable {
+    var queue: [Track]
+    var queueIndex: Int
+    var position: TimeInterval
+    var repeatMode: String
+    var isShuffled: Bool
+    var platform: String
+    var savedAt: Date
+}
+
 /// 播放系统（用户 2026-12-12 定：播放系统就用 lizikun 的）。
 ///
 /// 照搬 lizikun `PlaybackStore` 的核心架构与行为，适配 colder 接口；
@@ -204,6 +225,12 @@ final class PlaybackStore: ObservableObject {
 
     private static let repeatModeKey = "colder.player.repeatMode"
     private static let shuffleKey = "colder.player.isShuffled"
+    private static let memoryKey = "colder.playbackMemory.snapshot.v1"
+    /// 播放记忆节流：进度 tick 每 0.25 秒来，落盘最多 5 秒一次；
+    /// 暂停/seek/切歌/退后台强制落盘，不丢最后位置。
+    private var lastMemorySave = Date.distantPast
+    /// 本次启动是否已恢复过记忆（只恢复一次，不盖用户新点播）。
+    private var memoryRestored = false
 
     init() {
         // 随机与循环重启后保留（缺省：顺序、不随机；旧值非法时回落缺省）。
@@ -243,6 +270,16 @@ final class PlaybackStore: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in self?.handleDidBecomeActive() }
         })
+        // 退后台/被杀前强制落盘播放记忆：只靠 5 秒节流的话，
+        // 划掉 App 时最后几秒进度会丢。
+        for name in [UIApplication.didEnterBackgroundNotification,
+                     UIApplication.willTerminateNotification] {
+            sessionObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.savePlaybackMemory(force: true) }
+            })
+        }
         nowPlaying.bind(store: self)
     }
 
@@ -364,6 +401,82 @@ final class PlaybackStore: ObservableObject {
         resume()
     }
 
+    // MARK: - 播放记忆
+
+    /// 落盘当前歌曲/队列/进度/平台/模式。开关关或无当前曲目不写；
+    /// 队列上限 1000 首防 UserDefaults 膨胀。
+    func savePlaybackMemory(force: Bool = false) {
+        guard PlaybackMemorySettings.enabled, let track = currentTrack,
+              !queue.isEmpty, queue.indices.contains(queueIndex) else { return }
+        if force, !usingAppleMusicPlayer, player.currentItem != nil {
+            let t = player.currentTime().seconds
+            if t.isFinite, t >= 0 { currentTime = t }
+        }
+        let now = Date()
+        if !force, now.timeIntervalSince(lastMemorySave) < 5 { return }
+        lastMemorySave = now
+        let capped = Array(queue.prefix(1000))
+        let snapshot = PlaybackMemorySnapshot(
+            queue: capped,
+            queueIndex: min(queueIndex, capped.count - 1),
+            position: max(0, currentTime),
+            repeatMode: repeatMode.rawValue,
+            isShuffled: isShuffled,
+            platform: track.platform.rawValue,
+            savedAt: now)
+        if let data = try? JSONEncoder().encode(snapshot) {
+            UserDefaults.standard.set(data, forKey: Self.memoryKey)
+        }
+    }
+
+    func clearPlaybackMemory() {
+        UserDefaults.standard.removeObject(forKey: Self.memoryKey)
+    }
+
+    /// 设置开关：关掉立即清记忆，不恢复；打开只影响之后保存/下次启动。
+    func setPlaybackMemoryEnabled(_ on: Bool) {
+        PlaybackMemorySettings.enabled = on
+        if !on { clearPlaybackMemory() }
+        AppLog.info("播放记忆", on ? "已开启" : "已关闭并清除记忆")
+    }
+
+    /// 启动恢复：只恢复界面状态（当前曲目/队列/进度/模式）暂停
+    /// 待播，不取链不出声；点播放（首页壁纸卡片/迷你播放器/
+    /// 播放器页）走 resume() 重新取链从记忆进度续播。
+    /// 返回恢复到的平台（界面同步当前平台），无记忆回 nil。
+    @discardableResult
+    func restorePlaybackMemoryIfNeeded() -> Platform? {
+        guard !memoryRestored else { return currentTrack?.platform }
+        memoryRestored = true
+        guard PlaybackMemorySettings.enabled, currentTrack == nil,
+              let data = UserDefaults.standard.data(forKey: Self.memoryKey),
+              let snapshot = try? JSONDecoder().decode(PlaybackMemorySnapshot.self, from: data),
+              !snapshot.queue.isEmpty,
+              snapshot.queue.indices.contains(snapshot.queueIndex) else {
+            AppLog.info("播放记忆", "无可恢复记忆（开关=\(PlaybackMemorySettings.enabled)）")
+            return nil
+        }
+        queue = snapshot.queue
+        queueIndex = snapshot.queueIndex
+        let track = queue[queueIndex]
+        currentTrack = track
+        duration = (track.duration.isFinite && track.duration > 0) ? min(track.duration, 86400) : 0
+        // 进度贴到歌尾（上次已播完）就从头待播，不停在最后一秒。
+        currentTime = (duration > 0 && snapshot.position >= duration - 2)
+            ? 0 : max(0, snapshot.position)
+        if let mode = RepeatMode(rawValue: snapshot.repeatMode) {
+            repeatMode = mode
+            UserDefaults.standard.set(mode.rawValue, forKey: Self.repeatModeKey)
+        }
+        isShuffled = snapshot.isShuffled
+        UserDefaults.standard.set(isShuffled, forKey: Self.shuffleKey)
+        isPlaying = false
+        AppLog.info("播放记忆", "已恢复 《\(track.title)》- \(track.artist) 平台=\(track.platform.displayName) 队列=\(queue.count)首 下标=\(queueIndex) 进度=\(Int(currentTime))s 循环=\(repeatMode.rawValue) 随机=\(isShuffled)，暂停待播")
+        fetchLyrics(track: track, gen: generation)
+        nowPlaying.writeNowPlaying()
+        return track.platform
+    }
+
     // MARK: - 播放控制
 
     func play(_ track: Track, queue: [Track]) {
@@ -379,15 +492,22 @@ final class PlaybackStore: ObservableObject {
         self.queue = q
         queueIndex = q.firstIndex(of: track) ?? 0
         loadCurrent()
+        savePlaybackMemory(force: true)
     }
 
     func playAt(index: Int) {
         guard queue.indices.contains(index) else { return }
         queueIndex = index
         loadCurrent()
+        savePlaybackMemory(force: true)
     }
 
     func toggle() {
+        if currentTrack == nil {
+            // 首页壁纸卡片播放按钮：启动没恢复到（开关后开/记忆
+            // 后到）时先恢复记忆再续播，点一下就能继续上次。
+            restorePlaybackMemoryIfNeeded()
+        }
         guard currentTrack != nil else { return }
         AppLog.info("播放", isPlaying ? "暂停" : "继续播放")
         if isPlaying { pause() } else { resume() }
@@ -444,6 +564,7 @@ final class PlaybackStore: ObservableObject {
         player.pause()
         appleMusicPlayer?.pause()
         isPlaying = false
+        savePlaybackMemory(force: true)
         nowPlaying.writeNowPlaying()
     }
 
@@ -510,11 +631,20 @@ final class PlaybackStore: ObservableObject {
             appleMusicPlayer?.seek(to: t)
             currentTime = t
             updateLyricIndex()
+            savePlaybackMemory(force: true)
             nowPlaying.writeNowPlaying()
             return
         }
-        guard player.currentItem != nil, duration > 0 else { return }
+        guard duration > 0 else { return }
         let t = max(0, min(duration, time))
+        if player.currentItem == nil {
+            // 记忆恢复待播还没取链：拖进度只记位置，点播放从这里续。
+            currentTime = t
+            updateLyricIndex()
+            savePlaybackMemory(force: true)
+            nowPlaying.writeNowPlaying()
+            return
+        }
         player.seek(to: CMTime(seconds: t, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             guard finished else { return }
@@ -526,6 +656,7 @@ final class PlaybackStore: ObservableObject {
         }
         currentTime = t
         updateLyricIndex()
+        savePlaybackMemory(force: true)
         nowPlaying.writeNowPlaying()
     }
 
@@ -537,6 +668,7 @@ final class PlaybackStore: ObservableObject {
         case .one: repeatMode = .off
         }
         UserDefaults.standard.set(repeatMode.rawValue, forKey: Self.repeatModeKey)
+        savePlaybackMemory(force: true)
         rebuildAppleMusicQueueIfNeeded()
     }
 
@@ -548,6 +680,7 @@ final class PlaybackStore: ObservableObject {
     func setShuffled(_ on: Bool) {
         isShuffled = on
         UserDefaults.standard.set(on, forKey: Self.shuffleKey)
+        savePlaybackMemory(force: true)
         rebuildAppleMusicQueueIfNeeded()
     }
 
@@ -672,6 +805,7 @@ final class PlaybackStore: ObservableObject {
         } else if index < queueIndex {
             queueIndex -= 1
         }
+        savePlaybackMemory(force: true)
         // 系统引擎队列段里可能还含刚删的歌，重拼保进度。
         if !removedCurrent { rebuildAppleMusicQueueIfNeeded() }
     }
@@ -707,6 +841,7 @@ final class PlaybackStore: ObservableObject {
         streamQuality = nil
         isFromLX = false
         isFromCloud = false
+        clearPlaybackMemory()
         nowPlaying.writeNowPlaying()
     }
 
@@ -1295,7 +1430,10 @@ final class PlaybackStore: ObservableObject {
         if let target = advanceTarget() {
             playAt(index: target)
         } else {
-            // 最后一首播完停住（双引擎都停）。
+            // 最后一首播完停住（双引擎都停）；记忆进度归零，
+            // 下次恢复从头待播不停在歌尾。
+            currentTime = 0
+            savePlaybackMemory(force: true)
             isPlaying = false
             stopAppleMusicEngine()
             player.pause()
@@ -1410,6 +1548,7 @@ final class PlaybackStore: ObservableObject {
                     self.duration = dur
                 }
                 self.noteListeningTick(seconds: time)
+                self.savePlaybackMemory()
                 self.updateLyricIndex()
                 // 试听判定：本应 60 秒以上的歌系统只报 ≤35 秒时长，
                 // 说明系统只给了试听（无订阅/地区不符），如实标注。
@@ -1460,6 +1599,7 @@ final class PlaybackStore: ObservableObject {
                 AppleMusicPlaybackState.systemEngineActive = true
                 self.isPlaying = true
                 AppLog.info("AppleMusic", "系统自动切歌 《\(track.title)》 storeID=\(storeID)")
+                self.savePlaybackMemory(force: true)
                 self.fetchLyrics(track: track, gen: gen)
                 self.nowPlaying.writeNowPlaying()
             }
@@ -1526,6 +1666,7 @@ final class PlaybackStore: ObservableObject {
         // 同值/微变不写 @Published：0.25 秒 observer 在暂停边缘
         // 会重复报同一时间，每次写都触发整棵 SwiftUI 树重算。
         if abs(seconds - currentTime) >= 0.2 { currentTime = seconds }
+        savePlaybackMemory()
         if duration <= 0 {
             let d = item.duration.seconds
             if d.isFinite, d > 0 { duration = d }

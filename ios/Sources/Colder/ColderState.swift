@@ -60,6 +60,12 @@ final class ColderState: ObservableObject {
         // 网盘兜底腿（官方 → 云盘 → 落雪，编排在 PlaybackStore）：网易/酷狗
         // 云盘匹配取链，未命中抛错接着走落雪。
         player.cloudStreamResolver = { track in try await CloudDiskResolver.resolve(track: track) }
+        // 播放记忆恢复（接线后、界面起来前）：暂停待播，
+        // 当前平台同步到上次歌曲平台，首页壁纸卡片点播放续播。
+        if let restored = player.restorePlaybackMemoryIfNeeded(), restored != .lx {
+            currentPlatform = restored
+            searchPlatform = restored
+        }
         Task { await QQAuth.startRenewalLoop(auth: auth) }
         Task { _ = await QishuiAuth.refreshIfNeeded() }
         // 网易续期同 QQ 节奏：启动即查 + 每 30 分钟查（内部每日一次闸）
