@@ -2,6 +2,7 @@ import Foundation
 import Compression
 import CommonCrypto
 import CryptoKit
+import zlib
 
 // MARK: - QQ 音乐
 //
@@ -588,7 +589,8 @@ final class QQMusicAPIService: PlatformService {
                         let transLines = parseLRC(Self.qrcToLrc(transQrc))
                         lines = mergeLyricTranslation(lines, translation: transLines)
                     }
-                    AppLog.debug("歌词", "QQ QRC 密文长度=\(hex.count) 明文长度=\(qrc.count) 解析 \(lines.count) 行")
+                    let wordCount = lines.reduce(0) { $0 + $1.words.count }
+                    AppLog.info("歌词", "QQ QRC 解密成功 密文长度=\(hex.count) 明文长度=\(qrc.count) 解析 \(lines.count) 行 逐字词数=\(wordCount) 逐字=\(wordCount > 0)")
                     if !lines.isEmpty { return lines }
                 } else {
                     AppLog.warn("歌词", "QQ QRC 解密为空 密文长度=\(hex.count)，退旧歌词接口")
@@ -678,8 +680,9 @@ final class QQMusicAPIService: PlatformService {
     //
     // 偏差：① 数据块与密钥在进 DES 前、出 DES 后，各按「每 4 字节半区内
     // 字节倒序」重排；② 密钥编排 PC-2 取 D 半区时下标多 1（标准是值-28，
-    // 这里是值-27，越界的那一位恒为 0）。其余（IP/FP/E/S 盒/P/PC-1/轮次）
-    // 均为标准 DES（FIPS 46-3 表）。
+    // 这里是值-27，越界的那一位恒为 0）；③ S 盒两处非标准值
+    // （S2[23]=15、S4[53]=10，标准为 14、1，已在 qqSBoxes 内）。
+    // 其余（IP/FP/E/P/PC-1/轮次）均为标准 DES（FIPS 46-3 表）。
     static func qrcDecryptHex(_ hex: String) -> String? {
         let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, clean.count % 2 == 0 else { return nil }
@@ -695,20 +698,89 @@ final class QQMusicAPIService: PlatformService {
         guard !bytes.isEmpty else { return nil }
         // QQ 变体 3DES 先试；解不开退标准 3DES（CommonCrypto，
         // ECB 无填充）再 inflate，真机 QRC 解密为空时多一条路。
-        let variants: [Data] = [
-            Data(qqTripleDESDecrypt(bytes, key: Array(qrcKey24.utf8))),
-            standardTripleDESDecrypt(bytes) ?? Data(),
+        // 2026-12-14 本地实测（匿名拉《城府》密文 6672，与真机日志
+        // 同长）：QQ 变体 DES 解出 78 9c 开头的 zlib 流，本地 zlib
+        // 解出 QrcInfos XML（LyricContent 内逐字行）。DES 本身是对
+        // 的，真机两路都空卡在解压：colderZlibInflate 走 Compression
+        // 框架，酷狗 KRC 同函数真机 44/44 同样失败。改走系统 zlib
+        // 流式 inflate（windowBits 47 自动认 zlib 头，流尾 0 填充
+        // 在 stream-end 后自动忽略），不再依赖 Compression 框架。
+        let variants: [(String, Data)] = [
+            ("QQ变体3DES", Data(qqTripleDESDecrypt(bytes, key: Array(qrcKey24.utf8)))),
+            ("标准3DES", standardTripleDESDecrypt(bytes) ?? Data()),
         ]
-        for decrypted in variants where !decrypted.isEmpty {
-            if let inflated = colderZlibInflate(decrypted),
+        for (name, decrypted) in variants where !decrypted.isEmpty {
+            let head = decrypted.prefix(4).map { String(format: "%02x", $0) }.joined()
+            if let inflated = qrcInflate(decrypted),
                let text = String(data: inflated, encoding: .utf8), !text.isEmpty {
-                return text
+                AppLog.debug("歌词", "QQ QRC \(name) 解密头=\(head) inflate=\(inflated.count)字节")
+                return qrcExtractContent(text)
             }
             if let text = String(data: decrypted, encoding: .utf8),
-               text.contains("[") { return text }
+               text.contains("[") { return qrcExtractContent(text) }
+            AppLog.warn("歌词", "QQ QRC \(name) inflate 失败 解密头=\(head) 解密长度=\(decrypted.count)")
         }
         AppLog.warn("歌词", "QQ QRC 两路解密都空 密文长度=\(clean.count)")
         return nil
+    }
+
+    /// 解密后是 QrcInfos XML，逐字行在 LyricContent 属性里；旧
+    /// 格式直接是逐字行文本。抽不出属性就原样返回（qrcLines 能
+    /// 从 XML 的换行后逐行认出 [起点,持续] 行）。
+    static func qrcExtractContent(_ text: String) -> String {
+        guard let start = text.range(of: "LyricContent=\"") else { return text }
+        let rest = text[start.upperBound...]
+        guard let end = rest.range(of: "\"") else { return text }
+        let content = String(rest[..<end.lowerBound])
+        return content.isEmpty ? text : content
+    }
+
+    /// 系统 zlib 流式解压：先 windowBits=47（自动 zlib/gzip 头），
+    /// 失败再剥 78 xx 头 + adler 尾走 raw deflate（-15）。
+    static func qrcInflate(_ data: Data) -> Data? {
+        if let out = zlibInflate(data, windowBits: 47) { return out }
+        var trimmed = data
+        while trimmed.last == 0 { trimmed.removeLast() }
+        if trimmed.count > 6, trimmed[0] == 0x78 {
+            if let out = zlibInflate(Data(trimmed.dropFirst(2).dropLast(4)), windowBits: -15) { return out }
+            if let out = zlibInflate(Data(trimmed.dropFirst(2)), windowBits: -15) { return out }
+        }
+        return nil
+    }
+
+    private static func zlibInflate(_ data: Data, windowBits: Int32) -> Data? {
+        guard !data.isEmpty else { return nil }
+        var stream = z_stream()
+        stream.zalloc = nil
+        stream.zfree = nil
+        stream.opaque = nil
+        guard inflateInit2_(&stream, windowBits, zlibVersion(),
+                            Int32(MemoryLayout<z_stream>.stride)) == Z_OK else { return nil }
+        defer { inflateEnd(&stream) }
+        var out = Data()
+        let chunkSize = 65536
+        var chunk = [UInt8](repeating: 0, count: chunkSize)
+        let ok: Bool = data.withUnsafeBytes { src in
+            guard let base = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+            stream.next_in = UnsafeMutablePointer(mutating: base)
+            stream.avail_in = uInt(data.count)
+            while true {
+                let produced: Int = chunk.withUnsafeMutableBufferPointer { dst in
+                    stream.next_out = dst.baseAddress
+                    stream.avail_out = uInt(chunkSize)
+                    let status = inflate(&stream, Z_NO_FLUSH)
+                    let count = chunkSize - Int(stream.avail_out)
+                    if count > 0, let p = dst.baseAddress {
+                        out.append(p, count: count)
+                    }
+                    return status == Z_STREAM_END ? -1 : (status == Z_OK ? count : -2)
+                }
+                if produced == -1 { return true }
+                if produced == -2 { return false }
+                if produced == 0 && stream.avail_in == 0 { return false }
+            }
+        }
+        return ok && !out.isEmpty ? out : nil
     }
 
     static let qrcKey24 = "!@#)(*$%123ZXC!@!@#)(NHL"
@@ -1603,40 +1675,49 @@ extension QQMusicAPIService {
 
     func reportListening(track: Track, seconds: Int) async throws {
         guard isLoggedIn else { throw colderError("QQ 未登录，听歌时长不上报") }
-        // 最近播放上报：旧构造网页 comm + req_1 真机回 code=500003
-        // （2026-12-13 日志），改网页/安卓两路 req_0 依次试，逐路记码。
+        // 最近播放上报。2026-12-13 真机 code=500003 subcode=
+        // 860100001：这是登录通道被拒（云盘同码，见 qqLoginType
+        // 注释），不是参数错误——旧版八路构造连试全灭只会刷请求。
+        // 构造按腾讯云物联网音乐服务文档的 reportRecentPlay 入参
+        // （ResourceId 资源 id + Type 资源类型，2=歌曲）优先，带
+        // 时长的变体兜底；任一路回 500003 立即熔断停试，日志记
+        // loginType 与 musickey 长度（不记值）供定位通道问题。
+        // 2026-12-14 日志无 QQ 上报记录是当晚播的都是酷狗曲目，
+        // 上报只按曲目平台触发，不是 QQ 上报没跑。
         var songId = Int(track.sid) ?? 0
         if songId == 0, let detail = await songDetail(mid: track.sid) {
             songId = cdInt(detail, "id")
         }
-        // 500003=参数错误（真机日志）：多构造逐路试，逐路记码。
+        AppLog.info("QQ", "听歌时长上报开始 \(seconds)s songId已拿到=\(songId > 0) loginType=\(qqLoginType) musickey长度=\((credential["musickey"] ?? "").count) encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有")")
         let now = Int(Date().timeIntervalSince1970)
+        var documented: [String: Any] = ["ResourceId": songId, "Type": 2]
+        if let enc = credential["encryptUin"], !enc.isEmpty { documented["encryptUin"] = enc }
         let params: [(String, [String: Any])] = [
+            ("ResourceId+Type", documented),
+            ("ResourceId+Type+时长", ["ResourceId": songId, "Type": 2,
+                                     "PlayTime": seconds, "Timestamp": now]),
             ("mid+时长", ["songmid": track.sid, "play_time": seconds]),
-            ("id+时长+时间戳", ["song_id": songId, "songmid": track.sid,
-                              "play_time": seconds, "timestamp": now]),
-            ("全字段", ["songmid": track.sid, "song_id": songId,
-                      "play_time": seconds, "duration": Int(track.duration),
-                      "source": 1, "timestamp": now]),
-            ("驼峰", ["songMid": track.sid, "songId": songId,
-                     "playTime": seconds, "duration": Int(track.duration)]),
         ]
         var lastError: Error?
-        var attempts: [(String, () async throws -> [String: Any])] = []
         for (pname, param) in params {
-            attempts.append(("\(pname)/网页comm", { try await self.musicuWebAuth(
-                module: "music.recentPlay.RecentPlay", method: "ReportRecentPlay", param: param) }))
-            attempts.append(("\(pname)/安卓comm", { try await self.musicuAuth(
-                module: "music.recentPlay.RecentPlay", method: "ReportRecentPlay", param: param) }))
-        }
-        for (name, attempt) in attempts {
-            do {
-                let data = try await attempt()
-                AppLog.info("QQ", "听歌时长上报 \(seconds)s \(name) 成功 键=\(data.keys.sorted().joined(separator: ","))")
-                return
-            } catch {
-                lastError = error
-                AppLog.warn("QQ", "听歌时长上报 \(name) 失败：\(error.localizedDescription)")
+            for web in [true, false] {
+                let name = "\(pname)/\(web ? "网页" : "安卓")comm"
+                do {
+                    let data = web
+                        ? try await musicuWebAuth(module: "music.recentPlay.RecentPlay",
+                                                  method: "ReportRecentPlay", param: param)
+                        : try await musicuAuth(module: "music.recentPlay.RecentPlay",
+                                               method: "ReportRecentPlay", param: param)
+                    AppLog.info("QQ", "听歌时长上报 \(seconds)s \(name) 成功 键=\(data.keys.sorted().joined(separator: ","))")
+                    return
+                } catch {
+                    lastError = error
+                    AppLog.warn("QQ", "听歌时长上报 \(name) 失败：\(error.localizedDescription)")
+                    if error.localizedDescription.contains("500003") {
+                        AppLog.warn("QQ", "听歌时长上报回 500003 登录通道被拒，熔断停试（换构造无用，需查凭证通道）")
+                        throw error
+                    }
+                }
             }
         }
         throw lastError ?? colderError("QQ 听歌时长上报失败")

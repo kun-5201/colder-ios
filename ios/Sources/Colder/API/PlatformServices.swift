@@ -295,6 +295,9 @@ func yrcToLrc(_ yrc: String) -> String {
 /// 4 字节 Adler 校验再试，否则酷狗歌词一直是空的。
 func colderZlibInflate(_ data: Data) -> Data? {
     guard !data.isEmpty else { return nil }
+    // 系统 zlib 流式 inflate 优先（Compression 框架真机解 QRC/KRC
+    // 恒失败，2026-12-14 日志实证），失败再退旧裸解。
+    if let out = QQMusicAPIService.qrcInflate(data) { return out }
     if let out = colderRawInflate(data) { return out }
     // zlib 包装（78 xx 头 + adler32 尾）：Apple COMPRESSION_ZLIB
     // 实为 raw deflate，要剥头尾；QRC 密文 ECB 分组尾部还有

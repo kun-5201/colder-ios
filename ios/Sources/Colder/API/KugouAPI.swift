@@ -1616,34 +1616,89 @@ extension KugouAPIService {
         }
     }
 
+    /// report_history 失败熔断：真机 http=502 反复重试只会刷请求
+    /// （2026-12-14 日志 43 次），失败后 30 分钟内不再发。
+    private static var lastReportHistoryFailureAt: Date?
+
     func reportListening(track: Track, seconds: Int) async throws {
         guard isLoggedIn else { throw colderError("酷狗未登录，听歌时长不上报") }
-        // 播放历史上报：client_playlist 行 A=3 长播(>120s)/A=4 短播，
-        // 带实际收听秒数；回码记日志核对是否计入。
+        if let failedAt = Self.lastReportHistoryFailureAt,
+           Date().timeIntervalSince(failedAt) < 1800 {
+            AppLog.warn("酷狗", "听歌时长上报熔断中（上次失败 \(Int(Date().timeIntervalSince(failedAt)))s 前），本次不上报")
+            throw colderError("酷狗听歌时长上报熔断中")
+        }
+        // 播放历史上报（persnfm profile sync）：client_playlist 行
+        // A=3 长播(>120s)/A=4 短播。旧构造三处错（对照公开
+        // kugou_sdk recommend/request.rs 的 ReportHistoryRequest）：
+        // ① 路径 /persnfm/v1/report_history + x-router 指回网关
+        //    自身，网关无此路由恒 http=502；带 x-router 时路径不
+        //    带服务前缀（cloudlist 同款教训），应 /v1/report_history
+        //    + x-router persnfm.service.kugou.com，兜底带前缀
+        //    /persnfm.service/v1/report_history 不带 x-router。
+        // ② 行字段 s 是播放来源位集不是秒数，旧版把收听秒数塞进
+        //    s；正确行是 A/h/m(数字)/T(周桶)/C=1，s/f 省略。
+        // ③ body 缺 action=sync/mode/playlist_ver/complete 与
+        //    appid/clientver/platform/mid/area_code，userid 应为
+        //    数字。body 的 key 字段公式未核实，不编造、省略，
+        //    网关 query 签名照常带。
         let action = seconds > 120 ? 3 : 4
-        // 真机 http=502（2026-12-13 日志）：失败重试一次再判。
-        do { return try await reportListeningOnce(track: track, seconds: seconds, action: action) }
-        catch {
-            AppLog.warn("酷狗", "听歌时长上报首试失败：\(error.localizedDescription)，重试一次")
-            return try await reportListeningOnce(track: track, seconds: seconds, action: action)
+        do {
+            try await persnfmReportHistory(row: Self.clientPlaylistRow(
+                action: action, track: track, flag: nil), seconds: seconds)
+            Self.lastReportHistoryFailureAt = nil
+        } catch {
+            Self.lastReportHistoryFailureAt = Date()
+            throw error
         }
     }
 
-    private func reportListeningOnce(track: Track, seconds: Int, action: Int) async throws {
-        let res = try await gateway(path: "/persnfm/v1/report_history", method: "POST",
-            params: [:],
-            body: .o([("clienttime", .i(Int(Date().timeIntervalSince1970))),
-                      ("userid", .s(login.userid)), ("token", .s(login.token)),
-                      ("client_playlist", .a([.o([
-                          ("A", .i(action)), ("h", .s(track.sid)),
-                          ("m", .s(track.extraId ?? "")), ("s", .i(seconds)),
-                          ("f", .i(0))])]))]),
-            xRouter: "gateway.kugou.com")
-        let status = Self.upstreamStatus(res.json)
-        AppLog.info("酷狗", "听歌时长上报 \(seconds)s http=\(res.httpStatus) status=\(status) err=\(Self.upstreamErrorCode(res.json))")
-        guard res.httpStatus == 200, status == 1 else {
-            throw colderError("酷狗听歌时长上报失败（http \(res.httpStatus) err \(Self.upstreamErrorCode(res.json))）")
+    /// client_playlist 行：A 动作 / h hash / m mixsongid（数字，
+    /// 无则省略）/ T 周桶（(nowMs-1514131200001)/604800000）/
+    /// C 次数=1 / f 标记（我喜欢=32，播放行省略）。
+    private static func clientPlaylistRow(action: Int, track: Track, flag: Int?) -> JVal {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let weekBucket = max(0, Int((nowMs - 1_514_131_200_001) / 604_800_000))
+        var row: [(String, JVal)] = [("A", .i(action)), ("h", .s(track.sid))]
+        if let mix = Int(track.extraId ?? ""), mix > 0 { row.append(("m", .i(mix))) }
+        row.append(("T", .i(weekBucket)))
+        row.append(("C", .i(1)))
+        if let flag { row.append(("f", .i(flag))) }
+        return .o(row)
+    }
+
+    private func persnfmReportHistory(row: JVal, seconds: Int) async throws {
+        let body: JVal = .o([
+            ("appid", .i(Int(Self.liteAppid) ?? 3116)),
+            ("clientver", .i(Int(Self.liteClientver) ?? 11440)),
+            ("clienttime", .i(Int(Date().timeIntervalSince1970))),
+            ("platform", .s("android")), ("mid", .s(device.mid)),
+            ("area_code", .s("1")),
+            ("userid", .i(Int(login.userid) ?? 0)), ("token", .s(login.token)),
+            ("action", .s("sync")), ("mode", .s("normal")),
+            ("playlist_ver", .i(2)), ("complete", .i(1)),
+            ("client_playlist", .a([row])),
+        ])
+        let routes: [(String, String?)] = [
+            ("/v1/report_history", "persnfm.service.kugou.com"),
+            ("/persnfm.service/v1/report_history", nil),
+        ]
+        var lastError: Error?
+        for (path, router) in routes {
+            do {
+                let res = try await gateway(path: path, method: "POST",
+                                            params: [:], body: body, xRouter: router)
+                let status = Self.upstreamStatus(res.json)
+                let err = Self.upstreamErrorCode(res.json)
+                let msg = cdFirstStr(res.json ?? [:], "error", "error_msg", "msg")
+                AppLog.info("酷狗", "听歌时长上报 \(seconds)s \(path) x-router=\(router ?? "无") http=\(res.httpStatus) status=\(status) err=\(err)\(msg.isEmpty ? "" : " msg=\(msg)")")
+                if res.httpStatus == 200, status == 1 { return }
+                lastError = colderError("酷狗听歌时长上报失败（http \(res.httpStatus) err \(err)）")
+            } catch {
+                lastError = error
+                AppLog.warn("酷狗", "听歌时长上报 \(path) 请求失败：\(error.localizedDescription)")
+            }
         }
+        throw lastError ?? colderError("酷狗听歌时长上报失败")
     }
 
 
@@ -1745,19 +1800,17 @@ extension KugouAPIService {
             }
         }
         if liked {
-            // 收藏上报 A=1 f|=32（我喜欢标记）兜底
-            let res = try await gateway(path: "/persnfm/v1/report_history", method: "POST",
-                params: [:],
-                body: .o([("clienttime", .i(Int(Date().timeIntervalSince1970))),
-                          ("userid", .s(login.userid)), ("token", .s(login.token)),
-                          ("client_playlist", .a([.o([
-                              ("A", .i(1)), ("h", .s(track.sid)),
-                              ("m", .s(track.extraId ?? "")), ("f", .i(32))])]))]),
-                xRouter: "gateway.kugou.com")
-            let status = Self.upstreamStatus(res.json)
-            AppLog.info("酷狗", "喜欢收藏上报 http=\(res.httpStatus) status=\(status) err=\(Self.upstreamErrorCode(res.json))")
-            if res.httpStatus == 200, status == 1 { return }
-            lastErr = Self.upstreamErrorCode(res.json)
+            // 收藏上报 A=1 f|=32（我喜欢标记）兜底；路由/行构造
+            // 与听歌时长共用 persnfmReportHistory（旧 /persnfm/…
+            // 路径恒 502）。
+            do {
+                try await persnfmReportHistory(row: Self.clientPlaylistRow(
+                    action: 1, track: track, flag: 32), seconds: 0)
+                AppLog.info("酷狗", "喜欢收藏上报成功")
+                return
+            } catch {
+                AppLog.warn("酷狗", "喜欢收藏上报失败：\(error.localizedDescription)")
+            }
         }
         throw colderError("酷狗喜欢同步失败（err \(lastErr)）")
     }

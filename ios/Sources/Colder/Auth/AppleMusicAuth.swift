@@ -199,6 +199,33 @@ final class AppleMusicAuth: ObservableObject, @unchecked Sendable {
         AppLog.info("AppleMusic", "已退出登录（本机 Music-User-Token 已清）")
     }
 
+    // MARK: - 整首播放授权（起播前必查）
+
+    /// applicationMusicPlayer 按 store id 播整首要求已获 Apple Music
+    /// 访问授权；未授权时 prepareToPlay/play 静默失败、状态停在
+    /// stopped，界面只看到「无法播放」。起播前查：未决定就弹框要，
+    /// 被拒回 false 让调用方如实说明并回落试听。日志只记状态码。
+    @MainActor func ensurePlaybackAuthorization() async -> Bool {
+        let status = SKCloudServiceController.authorizationStatus()
+        AppLog.info("AppleMusic", "整首起播前授权状态=\(status.rawValue)")
+        switch status {
+        case .authorized:
+            return true
+        case .notDetermined:
+            let granted = await withCheckedContinuation { cont in
+                SKCloudServiceController.requestAuthorization { cont.resume(returning: $0) }
+            }
+            AppLog.info("AppleMusic", "整首起播授权弹框结果=\(granted.rawValue)")
+            return granted == .authorized
+        case .denied, .restricted:
+            AppLog.warn("AppleMusic", "整首起播被授权状态挡住 状态=\(status.rawValue)（denied/restricted）")
+            return false
+        @unknown default:
+            AppLog.warn("AppleMusic", "整首起播授权状态未知=\(status.rawValue)")
+            return false
+        }
+    }
+
     // MARK: - 订阅校验（只作显示，不作播放门槛）
 
     /// 本机能力 true 才是定论；false/查不到继续走服务端 library 校验。

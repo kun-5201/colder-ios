@@ -78,15 +78,30 @@ actor WallpaperService {
         }
     }
 
-    /// 首页横幅池：MoeWalls/MyLiveWallpapers/Looksets 多源竞速
-    /// 混排（快的先用、慢的兜底）；全失败才走哲风最后兜底
-    /// （账号已冻结，只用匿名列表/缓存，不调原图接口）。
+    /// Looksets 池（主路线）：本方向已解析 + 另一方向已解析
+    /// + 双方向种子，去重。竖屏目录全站只有 3 条且低于 2K
+    /// 被过滤、已解析恒为 0（2026-12-14 日志播放器静态池
+    /// looksets 仅 3 条种子、无海报，海报池全落到 MoeWalls
+    /// 728px）——竖屏必须并入横屏全量目录 aspectFill 裁切，
+    /// 池子才真正扩开；后台同步持续解析扩目录。
+    private func looksetsPool(landscape: Bool) -> [WallpaperVideo] {
+        var seen = Set<URL>()
+        let all = resolvedVideos(landscape: landscape)
+            + resolvedVideos(landscape: !landscape)
+            + Self.seedVideos(landscape: landscape)
+            + Self.seedVideos(landscape: !landscape)
+        return all.filter { seen.insert($0.url).inserted }
+    }
+
+    /// 首页横幅池：Looksets 主路线优先，池不足才补
+    /// MoeWalls/MyLiveWallpapers；全失败才走哲风最后兜底
+    /// （账号已冻结、界面不显示，只用匿名列表/缓存）。
     func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
         loadIfNeeded()
         startSyncIfNeeded(force: forceRefresh)
         let raced = await raceDynamicPool(
             landscape: true, scene: "首页横幅",
-            looksets: resolvedVideos(landscape: true) + Self.seedVideos(landscape: true))
+            looksets: looksetsPool(landscape: true))
         if !raced.isEmpty {
             AppLog.info("壁纸", "横幅池混排共\(raced.count)条 目录总条数=\(catalog.count)")
             return raced
@@ -103,14 +118,10 @@ actor WallpaperService {
     func fetchSplashVideos(landscape: Bool) async -> [WallpaperVideo] {
         loadIfNeeded()
         startSyncIfNeeded(force: false)
-        // 开幕同首页多源竞速；竖屏无竖版池时横版 aspectFill 裁切。
-        var looksets = resolvedVideos(landscape: landscape)
-        if looksets.isEmpty && !landscape {
-            looksets = resolvedVideos(landscape: true)
-        }
+        // 开幕同首页 Looksets 优先；竖屏并入横屏池裁切铺满。
         let raced = await raceDynamicPool(
             landscape: landscape, scene: "开幕",
-            looksets: looksets + Self.seedVideos(landscape: landscape))
+            looksets: looksetsPool(landscape: landscape))
         if !raced.isEmpty {
             AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")混排池 \(raced.count) 条 目录总条数=\(catalog.count)")
             return raced
@@ -313,6 +324,9 @@ actor WallpaperService {
     /// 当前歌曲已取的播放器壁纸（按歌+方向）：进播放器/控制器
     /// 复用同一张不重新调取，只有切歌才换新一张。
     private var playerStaticByTrack: [String: WallpaperVideo] = [:]
+    /// 同一首歌正在取壁纸的任务：并发调用（进播放器/转屏/
+    /// 重进）共享同一任务，只取一次，不重复下载抽帧。
+    private var playerStaticInFlight: [String: Task<WallpaperVideo?, Never>] = [:]
     private var playerStaticUsed: Set<URL> = []
     private var haoStaticCatalogTotal: [Bool: Int] = [:]
     /// 哲风静态全目录池：先拉第 1 页拿 total/pages，再从全部
@@ -428,59 +442,107 @@ actor WallpaperService {
         }.shuffled()
     }
 
-    /// 播放器背景挑一张静态图：动态源海报帧为主（bizhi99
-    /// 已删），哲风账号已
-    /// 冻结只作最后兜底且只用落盘缓存、不调原图接口。每切
-    /// 一首换一张不重复，进控制器复用当前歌那张。
+    /// 播放器背景挑一张静态图：Looksets 海报/视频帧主路线，
+    /// 失败源本轮熔断直接下一源（MoeWalls、MyLiveWallpapers），
+    /// 哲风只用落盘缓存最后兜底、界面不显示。同一首歌只取
+    /// 一次（缓存+进行中任务共享，横竖屏复用同一张），切歌
+    /// 换新一张且不重复已用/已失败过的。
     func fetchPlayerStaticWallpaper(landscape: Bool,
                                     excluding: Set<URL> = [],
                                     trackKey: String = "") async -> WallpaperVideo? {
-        let cacheKey = "\(trackKey)-\(landscape)"
-        if !trackKey.isEmpty, let cached = playerStaticByTrack[cacheKey] {
-            AppLog.info("壁纸", "播放器壁纸复用当前歌曲已取那张，不重新调取 横屏=\(landscape)")
-            return cached
+        if !trackKey.isEmpty {
+            if let cached = playerStaticByTrack[trackKey] {
+                AppLog.info("壁纸", "播放器壁纸复用当前歌曲已取那张 来源=\(Self.staticSourceKey(host: cached.posterURL?.host ?? cached.url.host)) 像素=\(cached.width)x\(cached.height) 复用=同歌缓存，不重新调取")
+                return cached
+            }
+            if let inFlight = playerStaticInFlight[trackKey] {
+                AppLog.info("壁纸", "播放器壁纸同歌正在调取，共享同一任务复用，不重复取")
+                return await inFlight.value
+            }
+            let task = Task { await self.fetchPlayerStaticOnce(landscape: landscape, excluding: excluding) }
+            playerStaticInFlight[trackKey] = task
+            let result = await task.value
+            playerStaticInFlight[trackKey] = nil
+            if let result { playerStaticByTrack = [trackKey: result] }
+            return result
         }
-        // 动态源海报帧作静态壁纸（bizhi99 已删）：混排池里
-        // 有海报图的条目逐个试下载验像素，失败换下一张。
+        return await fetchPlayerStaticOnce(landscape: landscape, excluding: excluding)
+    }
+
+    private func fetchPlayerStaticOnce(landscape: Bool,
+                                       excluding: Set<URL>) async -> WallpaperVideo? {
         loadIfNeeded()
-        let raced = await raceDynamicPool(
-            landscape: landscape, scene: "播放器静态",
-            looksets: resolvedVideos(landscape: landscape) + Self.seedVideos(landscape: landscape))
-        let withPoster = raced.filter { $0.posterURL != nil }
-        if !withPoster.isEmpty {
-            let fresh = withPoster.filter {
-                !excluding.contains($0.posterURL!) && !playerStaticUsed.contains($0.posterURL!)
-            }
-            let candidates = fresh.isEmpty ? withPoster : fresh
-            for picked in candidates.shuffled().prefix(3) {
-                guard let poster = picked.posterURL else { continue }
-                let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
-                AppLog.info("壁纸", "播放器静态壁纸 动态海报池=\(withPoster.count) 已排除=\(excluding.count) 设备像素=\(dw)x\(dh) 横屏=\(landscape) 来源=\(poster.host ?? "-")")
-                if let downloaded = await Self.downloadStaticImage(picked, poster: poster) {
-                    playerStaticUsed.insert(poster)
-                    if playerStaticUsed.count > 200 { playerStaticUsed = [poster] }
-                    if !trackKey.isEmpty { playerStaticByTrack = [cacheKey: downloaded] }
-                    return downloaded
-                }
-            }
-            AppLog.warn("壁纸", "动态海报静态图下载失败，走哲风缓存最后兜底")
-        } else {
-            AppLog.warn("壁纸", "动态海报池为空，走哲风缓存最后兜底")
+        startSyncIfNeeded(force: false) // 后台扩 Looksets 目录
+        // 按源顺序逐源试：每源最多试 3 条，源熔断立即整源跳过。
+        // Looksets 候选不要求有海报（种子无海报可抽帧；海报
+        // 不足 2K 也抽原帧），分类 动漫>人物>风景、档内打乱，
+        // 已用/已排除的不再选（切歌换新不重复）。
+        if let got = await attemptStaticPool(looksetsPool(landscape: landscape), source: "looksets",
+                                             limit: 3, landscape: landscape, excluding: excluding) {
+            return got
         }
+        // MoeWalls 静态源已熔断时连池都不拉（省数秒拉池+代理）。
+        if !Self.staticSourceBroken(host: "go.moewalls.com") {
+            if let got = await attemptStaticPool(await moePool(), source: "moewalls",
+                                                 limit: 2, landscape: landscape, excluding: excluding) { return got }
+        } else {
+            AppLog.info("壁纸", "播放器静态源已熔断整源跳过 来源=moewalls，直接下一源")
+        }
+        if !Self.staticSourceBroken(host: "mylivewallpapers.com") {
+            if let got = await attemptStaticPool(await mlwPool(), source: "mylivewallpapers",
+                                                 limit: 2, landscape: landscape, excluding: excluding) { return got }
+        }
+        return await haoStaticFallback(landscape: landscape, excluding: excluding)
+    }
+
+    /// 单源尝试：最多试 limit 条，源熔断立即整源跳过。
+    private func attemptStaticPool(_ pool: [WallpaperVideo], source: String, limit: Int,
+                                   landscape: Bool, excluding: Set<URL>) async -> WallpaperVideo? {
+        let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
+        if Self.staticSourceBroken(host: pool.first?.url.host) {
+            AppLog.info("壁纸", "播放器静态源已熔断整源跳过 来源=\(source)，直接下一源")
+            return nil
+        }
+        let fresh = pool.filter {
+            !excluding.contains($0.url) && !playerStaticUsed.contains($0.url)
+                && !($0.posterURL.map { excluding.contains($0) || playerStaticUsed.contains($0) } ?? false)
+        }
+        for picked in Self.byCategory(fresh).prefix(limit) {
+            // 试过即记已用：失败条目下首歌也不再重试同一张。
+            playerStaticUsed.insert(picked.url)
+            if let poster = picked.posterURL { playerStaticUsed.insert(poster) }
+            if playerStaticUsed.count > 1000 { playerStaticUsed = [picked.url] }
+            AppLog.info("壁纸", "播放器静态壁纸 来源=\(source) 池=\(pool.count)条 设备像素=\(dw)x\(dh) 横屏=\(landscape) 元数据=\(picked.width)x\(picked.height)")
+            let got: WallpaperVideo?
+            if let poster = picked.posterURL {
+                got = await Self.downloadStaticImage(picked, poster: poster)
+            } else {
+                got = await Self.extractVideoFrame(picked)
+            }
+            if let got { return got }
+            if Self.staticSourceBroken(host: picked.url.host) {
+                AppLog.info("壁纸", "播放器静态源本轮熔断 来源=\(source)，不再试该源其他条目，直接下一源")
+                break
+            }
+        }
+        return nil
+    }
+
+    /// 哲风缓存最后兜底（界面不显示来源）。
+    private func haoStaticFallback(landscape: Bool, excluding: Set<URL>) async -> WallpaperVideo? {
         // 哲风最后兜底：只读落盘池，不拉目录、不调原图接口
-        // （账号冻结，避免加重）。预览档如实记日志。
+        // （账号冻结，避免加重；界面不显示来源）。
         guard let haoPool = Self.loadHaoStaticPool(landscape: landscape), !haoPool.isEmpty else {
-            AppLog.warn("壁纸", "播放器静态壁纸全源拿不到，退歌手写真/封面全屏垫底")
+            AppLog.warn("壁纸", "播放器静态壁纸全源拿不到（Looksets/MoeWalls/MyLiveWallpapers/哲风缓存），背景退封面垫底，写真不作背景")
             return nil
         }
         let fresh = haoPool.filter { !excluding.contains($0.url) && !playerStaticUsed.contains($0.url) }
         let candidates = fresh.isEmpty ? haoPool : fresh
         let ranked = Self.sortedForDevice(candidates, landscape: landscape)
         let picked = Array(ranked.prefix(max(ranked.count / 2, 1))).randomElement() ?? ranked[0]
-        AppLog.info("壁纸", "播放器哲风缓存兜底 池子=\(haoPool.count) 选中元数据=\(picked.width)x\(picked.height)（预览档，未调原图接口）")
+        AppLog.info("壁纸", "播放器静态壁纸 来源=哲风缓存最后兜底 池=\(haoPool.count)条 像素=\(picked.width)x\(picked.height) 复用=落盘缓存（未调原图接口）")
         playerStaticUsed.insert(picked.url)
-        if playerStaticUsed.count > 200 { playerStaticUsed = [picked.url] }
-        if !trackKey.isEmpty { playerStaticByTrack = [cacheKey: picked] }
+        if playerStaticUsed.count > 1000 { playerStaticUsed = [picked.url] }
         return picked
     }
 
@@ -964,18 +1026,17 @@ actor WallpaperService {
         return picked
     }
 
-    /// 控制器壁纸：哲风动态壁纸优先（用户本机 cookies 只存
-    /// Keychain、请求时带上，不埋包不记日志），哲风拿不到才
-    /// Looksets 兜底并如实记日志。
-    /// 控制器壁纸：多源竞速（MoeWalls/MyLiveWallpapers/
-    /// Looksets）按设备适配挑一条；全失败才哲风最后兜底
-    /// （只用匿名列表，不调原图接口，账号已冻结）。
+    /// 控制器壁纸：Looksets 主路线优先（双方向池），池不足
+    /// 才补 MoeWalls/MyLiveWallpapers，按设备适配挑一条；
+    /// 全失败才哲风最后兜底（界面不显示、只用匿名列表，
+    /// 不调原图接口，账号已冻结）。
     func fetchControllerWallpaper(landscape: Bool,
                                   excluding: Set<URL> = []) async -> WallpaperVideo? {
         loadIfNeeded()
+        startSyncIfNeeded(force: false)
         let raced = await raceDynamicPool(
             landscape: landscape, scene: "控制器",
-            looksets: resolvedVideos(landscape: landscape) + Self.seedVideos(landscape: landscape))
+            looksets: looksetsPool(landscape: landscape))
         if let picked = Self.pickForDevice(from: raced, landscape: landscape,
                                            excluding: excluding, scene: "控制器混排") {
             return picked
@@ -1120,9 +1181,11 @@ struct LoopingVideoView: UIViewRepresentable {
             DispatchQueue.main.async {
                 switch item.status {
                 case .readyToPlay:
+                    coordinator.watchdog?.cancel()
                     AppLog.info("壁纸", "壁纸视频开始播放 \(AppLog.safeURL(videoURL))")
                     player.play()
                 case .failed:
+                    coordinator.watchdog?.cancel()
                     let reason = item.error.map { AppLog.scrub("\($0)") } ?? "未知错误"
                     AppLog.error("壁纸", "壁纸视频播放失败 \(AppLog.safeURL(videoURL))：\(reason)，退回封面")
                     coordinator.onFailed?()
@@ -1141,12 +1204,17 @@ struct LoopingVideoView: UIViewRepresentable {
         }
         player.play()
         coordinator.currentURL = url
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak coordinator] in
+        // 看门狗 15 秒（旧 8 秒在慢网下大量误杀、每 8 秒换一
+        // 条新视频抢带宽、永远就绪不了，日志 601 次）；海报
+        // 在视频下垫底，等久一点不黑屏。就绪/失败/清理时取消。
+        let watchdog = DispatchWorkItem { [weak coordinator] in
             guard let coordinator, coordinator.currentURL == videoURL,
                   coordinator.player?.currentItem?.status != .readyToPlay else { return }
-            AppLog.error("壁纸", "视频8秒未就绪 status=\(String(describing: coordinator.player?.currentItem?.status)) 错误=\(coordinator.player?.currentItem?.error.map { AppLog.scrub("\($0)") } ?? "无") url=\(AppLog.safeURL(videoURL))，换下一条")
+            AppLog.error("壁纸", "视频15秒未就绪 status=\(String(describing: coordinator.player?.currentItem?.status)) 错误=\(coordinator.player?.currentItem?.error.map { AppLog.scrub("\($0)") } ?? "无") url=\(AppLog.safeURL(videoURL))，换下一条")
             coordinator.onFailed?()
         }
+        coordinator.watchdog = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: watchdog)
     }
 
     func updateUIView(_ uiView: PlayerLayerView, context: Context) {
@@ -1158,7 +1226,10 @@ struct LoopingVideoView: UIViewRepresentable {
             load(url: url, into: uiView, coordinator: context.coordinator)
             return
         }
-        if context.coordinator.player?.timeControlStatus != .playing {
+        // 只在已就绪且暂停时补 play；每次 SwiftUI 更新都 play
+        // 会反复打断缓冲（卡顿源）。
+        if context.coordinator.player?.currentItem?.status == .readyToPlay,
+           context.coordinator.player?.timeControlStatus == .paused {
             context.coordinator.player?.play()
         }
     }
@@ -1173,8 +1244,11 @@ struct LoopingVideoView: UIViewRepresentable {
         var endObserver: NSObjectProtocol?
         var statusObservation: NSKeyValueObservation?
         var onFailed: (() -> Void)?
+        var watchdog: DispatchWorkItem?
 
         func cleanup() {
+            watchdog?.cancel()
+            watchdog = nil
             if let observer = endObserver {
                 NotificationCenter.default.removeObserver(observer)
                 endObserver = nil
@@ -1200,6 +1274,12 @@ struct WallpaperBannerView: View {
     /// 播放失败的视频地址（退回封面图，不再重试建播放器）。
     @State private var failedVideoURLs: Set<URL> = []
     @State private var retryOffset = 0
+    /// 连败计数与冷却：连败 3 条停建播放器 60 秒只显示海报，
+    /// 不再每 15 秒换一条新视频无限重试抢带宽（日志 601 次
+    /// 未就绪）；切歌/滑页重置，允许再试。
+    @State private var consecutiveVideoFailures = 0
+    @State private var videoCooldownUntil: Date?
+    @State private var cooldownToken = UUID()
     /// 音乐播放状态（player 是嵌套 ObservableObject，单独订阅刷新按钮图标）。
     @State private var musicPlaying = false
     @State private var lastWallpaperIndex = 0
@@ -1230,6 +1310,8 @@ struct WallpaperBannerView: View {
             pageIndex = platforms.firstIndex(of: state.currentPlatform) ?? 0
         }
         .onChange(of: pageIndex) { newIndex in
+            consecutiveVideoFailures = 0
+            videoCooldownUntil = nil
             state.selectPlatform(platforms[newIndex])
             AppLog.info("壁纸", "滑切换平台到 \(platforms[newIndex].displayName)（第 \(newIndex + 1) 页）池\(state.wallpapers.count)条 选中序号\(state.wallpapers.isEmpty ? -1 : (newIndex + state.wallpaperIndex) % state.wallpapers.count)")
         }
@@ -1238,6 +1320,8 @@ struct WallpaperBannerView: View {
             if idx != pageIndex { pageIndex = idx }
         }
         .onChange(of: state.wallpaperIndex) { newIndex in
+            consecutiveVideoFailures = 0
+            videoCooldownUntil = nil
             // 切歌换视频：记旧/新序号和当前页换上的视频域名路径。
             if let current = video(for: pageIndex) {
                 AppLog.info("壁纸", "切歌换壁纸视频 序号 \(lastWallpaperIndex)->\(newIndex) \(AppLog.safeURL(current.url))")
@@ -1252,10 +1336,10 @@ struct WallpaperBannerView: View {
             if !videos.isEmpty {
                 var seen = Set<URL>()
                 let dedup = videos.filter { seen.insert($0.url).inserted }
-                // 多源竞速混排已在服务层按速度排好（快的占比高、
-                // 慢的兜底、哲风最后）；前 60 条打乱防恒定顺序，
-                // 不再把哲风排前（账号冻结，最后兜底）。
-                state.wallpapers = Array(dedup.prefix(60)).shuffled() + Array(dedup.dropFirst(60))
+                // 服务层已按 Looksets 优先+分类排好，不再打乱
+                // 前段（旧逻辑把 MoeWalls 洗到最前、代理超时
+                // 拖起播）；横幅池上限 400 条够轮换，省内存。
+                state.wallpapers = Array(dedup.prefix(400))
                 let byHost = Dictionary(grouping: state.wallpapers) { $0.url.host ?? "-" }
                     .map { "\($0.key)=\($0.value.count)" }.sorted().joined(separator: " ")
                 AppLog.info("壁纸", "横幅池就绪 条数=\(state.wallpapers.count) 来源分布 \(byHost)")
@@ -1305,12 +1389,31 @@ struct WallpaperBannerView: View {
                     endPoint: .bottom
                 )
             }
-            if let pageVideo, index == pageIndex, !failedVideoURLs.contains(pageVideo.url) {
+            if let pageVideo, index == pageIndex, !failedVideoURLs.contains(pageVideo.url),
+               videoCooldownUntil.map({ Date() >= $0 }) ?? true {
                 GeometryReader { geo in
                     LoopingVideoView(url: pageVideo.url) {
-                        AppLog.warn("壁纸", "壁纸视频失败换下一条 \(AppLog.safeURL(pageVideo.url)) 已失败=\(failedVideoURLs.count + 1)/\(state.wallpapers.count)")
+                        consecutiveVideoFailures += 1
                         failedVideoURLs.insert(pageVideo.url)
-                        retryOffset += 1
+                        if consecutiveVideoFailures >= 3 {
+                            // 连败熔断：停 60 秒只显示海报，冷却后
+                            // 清连败再试一条，不无限换视频重试。
+                            let token = UUID()
+                            cooldownToken = token
+                            videoCooldownUntil = Date().addingTimeInterval(60)
+                            AppLog.warn("壁纸", "壁纸视频连败\(consecutiveVideoFailures)条，熔断冷却60秒只显示海报，不再逐条重试")
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                                if cooldownToken == token {
+                                    consecutiveVideoFailures = 0
+                                    videoCooldownUntil = nil
+                                    retryOffset += 1
+                                }
+                            }
+                        } else {
+                            AppLog.warn("壁纸", "壁纸视频失败换下一条 \(AppLog.safeURL(pageVideo.url)) 已失败=\(failedVideoURLs.count)/\(state.wallpapers.count) 连败=\(consecutiveVideoFailures)/3")
+                            retryOffset += 1
+                        }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 }

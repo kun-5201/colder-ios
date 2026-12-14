@@ -53,6 +53,15 @@ final class AppleMusicAPIService: PlatformService {
                     url: url, headers: headers, method: method, body: body, timeout: 20)
             } catch {
                 let ns = error as NSError
+                // -999 cancelled 是上层任务被取消（切歌/搜索被新
+                // 请求顶掉），不是网络故障：不记 warn 刷屏，调用方
+                // 靠 Task.isCancelled 立刻停，不再逐店面连环重试
+                // （日志里 cn/tw/hk/us 四连 cancelled 就是这么来的）。
+                if ns.code == NSURLErrorCancelled || Task.isCancelled {
+                    lastCatalogError = "cancelled（任务已取消）"
+                    AppLog.debug("AppleMusic", "catalog 已取消 \(path)")
+                    return (nil, NSURLErrorCancelled)
+                }
                 lastCatalogError = "网络失败 域=\(ns.domain) 码=\(ns.code) \(error.localizedDescription)"
                 AppLog.warn("AppleMusic", "catalog \(path) \(lastCatalogError)")
                 return (nil, 0)
@@ -81,7 +90,11 @@ final class AppleMusicAPIService: PlatformService {
     }
 
     private func enc(_ s: String) -> String {
-        s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+        // urlQueryAllowed 不编码 & + = ? /，歌名带这些字符会把
+        // term 截断/串参数，搜索与试听 lookup 一起受影响。
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?/")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
 
     private func artwork(_ attrs: [String: Any], size: Int = 600) -> URL? {
@@ -324,6 +337,7 @@ final class AppleMusicAPIService: PlatformService {
     func search(_ query: String, page: Int) async throws -> [Track] {
         let q = enc(query)
         for sf in await storefrontsToTry() {
+            if Task.isCancelled { return [] }
             let (obj, status) = await catalog(
                 "/v1/catalog/\(sf)/search?types=songs&include=artists&term=\(q)&limit=50&offset=\(page * 50)")
             guard status == 200, let obj else { continue }
@@ -335,6 +349,7 @@ final class AppleMusicAPIService: PlatformService {
             }
         }
         for cc in ["CN", "TW", "HK", "US"] {
+            if Task.isCancelled { return [] }
             if let obj = try? await fetchJSON(
                 "https://itunes.apple.com/search?term=\(q)&country=\(cc)&media=music&entity=song&limit=50&offset=\(page * 50)") {
                 let tracks = cdArr(obj, "results").compactMap { itunesTrack($0) }
@@ -512,6 +527,7 @@ final class AppleMusicAPIService: PlatformService {
     /// 30 秒试听回落（系统整首起播失败/地区无曲时才走这里）。
     func streamURL(for track: Track) async throws -> StreamInfo {
         for sf in await storefrontsToTry() {
+            if Task.isCancelled { throw colderError("Apple Music 试听取链已取消") }
             let (obj, status) = await catalog("/v1/catalog/\(sf)/songs/\(enc(track.sid))")
             guard status == 200, let obj,
                   let first = cdArr(obj, "data").first else { continue }

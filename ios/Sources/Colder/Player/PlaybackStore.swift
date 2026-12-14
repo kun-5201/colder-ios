@@ -276,7 +276,11 @@ final class PlaybackStore: ObservableObject {
             // Apple Music 系统引擎自己处理中断；我们 pause() 会
             // 把刚起播的整首杀掉（2026-12-14 日志：整首已起播
             // 后 0.03s 音频中断开始→暂停，Music 无法播放）。
-            if usingAppleMusicPlayer {
+            // prepare/起播验证期间 using 标记已立（见
+            // startAppleMusicTrack），pending 的 Apple 曲目同样
+            // 不许 pause() 推进代际作废在飞起播。
+            if usingAppleMusicPlayer
+                || (pendingGeneration != nil && currentTrack?.platform == .apple) {
                 AppLog.info("播放", "音频中断开始（Apple Music 系统引擎，不暂停）")
                 wasPlayingBeforeInterruption = false
                 return
@@ -308,6 +312,14 @@ final class PlaybackStore: ObservableObject {
               let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
               reason == .oldDeviceUnavailable else { return }
         guard isPlaying else { return }
+        if usingAppleMusicPlayer {
+            // 系统引擎自己会停；只同步 UI 状态，不走 pause()
+            // （pause 会推进代际/停双引擎，拔耳机后点播放还要能续）。
+            AppLog.info("播放", "输出设备拔掉（Apple Music 系统引擎），同步暂停态")
+            isPlaying = false
+            nowPlaying.writeNowPlaying()
+            return
+        }
         AppLog.info("播放", "输出设备拔掉（耳机/蓝牙），暂停")
         pause()
     }
@@ -1155,16 +1167,22 @@ final class PlaybackStore: ObservableObject {
     }
 
     /// 系统整首起播：成功回 nil，失败回原因（调用方回落试听并说明）。
-    /// 不预查订阅、不要求登录：整首还是试听由系统按设备订阅决定；
-    /// 地区曲库明确无此曲时跳过注定失败的尝试，直接回落。
+    /// 不预查订阅、不要求登录：整首还是试听由系统按设备订阅决定。
+    /// 不再起播前走 catalog availability 网络预检：它要现抠 token +
+    /// 一次请求，慢、易被取消、404 还会误挡系统本可播的歌（日志
+    /// catalog cancelled 多、整首从未真正起播）；直接 setQueue，
+    /// 系统真进 playing 才算成，失败原因带状态码回落试听。
     private func startAppleMusicTrack(track: Track, gen: Int, resumeAt: Double) async -> String? {
         let storeID = track.sid
-        guard !storeID.isEmpty else { return "这首歌没有 Apple Music store id" }
-        let service = AppleMusicAPIService()
-        if let available = await service.availability(storeID: storeID), !available {
-            let sf = await AppleMusicAuth.shared.deviceStorefrontCode() ?? "未知"
-            if gen == generation { stopAppleMusicEngine() }
-            return "这首歌不在你账号地区（\(sf)）曲库，整首播不了"
+        // store id 必须是纯数字 catalog id；album:/playlist:/lib:/
+        // 资料库 i. 开头等 id 喂给 setQueue 只会静默失败。
+        guard !storeID.isEmpty, storeID.allSatisfy({ $0.isNumber }) else {
+            AppLog.warn("AppleMusic", "store id 不是纯数字 catalog id sid=\(storeID)，整首起播不了")
+            return "这首歌没有可整首播放的 Apple Music store id"
+        }
+        guard await AppleMusicAuth.shared.ensurePlaybackAuthorization() else {
+            guard gen == generation else { return "已切歌" }
+            return "未授权访问 Apple Music（在系统设置里允许 colder 访问后重试）"
         }
         guard gen == generation, currentTrack?.id == track.id else {
             AppLog.info("AppleMusic", "旧代际整首起播丢弃 gen=\(gen) 当前=\(generation)")
@@ -1172,27 +1190,29 @@ final class PlaybackStore: ObservableObject {
         }
         // 队列段：顺序播放时拼连续 Apple Music 段让系统自动进下一首；
         // 随机/单曲循环只给单首，切歌逻辑仍归 colder 队列管。
+        // 段内出现非纯数字 sid 就断段，不把坏 id 喂给系统队列。
         var ids = [storeID]
         if !isShuffled, repeatMode != .one {
             ids = []
             for item in queue.dropFirst(queueIndex) {
-                guard item.platform == .apple, !item.sid.isEmpty else { break }
+                guard item.platform == .apple, !item.sid.isEmpty,
+                      item.sid.allSatisfy({ $0.isNumber }) else { break }
                 ids.append(item.sid)
             }
             if ids.isEmpty || ids[0] != storeID { ids = [storeID] }
         }
-        // 切引擎先停 AVPlayer，绝不同时出声。
+        // 切引擎先停 AVPlayer，绝不同时出声；音频会话在起播前
+        // 激活（起播后再 setActive 会触发中断把刚起的整首打停）。
         silenceAVPlayer()
+        ensureAudioSessionActive()
         if appleMusicPlayer == nil { appleMusicPlayer = AppleMusicPlayer() }
         guard let am = appleMusicPlayer else { return "系统播放器创建失败" }
         wireAppleMusicCallbacks(gen: gen)
-        let sf = await AppleMusicAuth.shared.storefront()
-        guard gen == generation, currentTrack?.id == track.id else {
-            AppLog.info("AppleMusic", "旧代际整首起播丢弃（storefront 后）gen=\(gen) 当前=\(generation)")
-            return "已切歌"
-        }
-        AppLog.info("AppleMusic", "applicationMusicPlayer 整首起播 storeID=\(storeID) 店面=\(sf) 队列段=\(ids.count) 首")
-        let ok = await am.play(storeIDs: ids)
+        // using 标记起播前就立：prepare/验证期间音频中断 handler
+        // 靠它识别系统引擎，不 pause() 把在飞起播作废。
+        usingAppleMusicPlayer = true
+        AppLog.info("AppleMusic", "applicationMusicPlayer 整首起播 storeID=\(storeID) 队列段=\(ids.count) 首 gen=\(gen)")
+        let failure = await am.play(storeIDs: ids)
         guard gen == generation, currentTrack?.id == track.id else {
             // 不在这里 am.stop()：新代际可能已在同一系统播放器上
             // 建了新队列，旧任务停它会误杀新歌。旧 prepare 的
@@ -1200,14 +1220,14 @@ final class PlaybackStore: ObservableObject {
             AppLog.info("AppleMusic", "旧代际 prepare 回来丢弃 gen=\(gen) 当前=\(generation)")
             return "已切歌"
         }
-        guard ok else {
+        if let failure {
             usingAppleMusicPlayer = false
             AppleMusicPlaybackState.systemEngineActive = false
-            return "系统播放器起播失败（无订阅或地区曲库不符）"
+            AppLog.warn("AppleMusic", "整首起播失败 《\(track.title)》 原因=\(failure) 系统状态=\(am.playbackStateText)")
+            return failure
         }
         silenceAVPlayer()
         pendingGeneration = nil
-        usingAppleMusicPlayer = true
         AppLog.info("播放", "引擎仲裁 gen=\(gen) 系统引擎起播，AVPlayer 已停")
         AppleMusicPlaybackState.systemEngineActive = true
         amPreviewChecked = false
@@ -1215,11 +1235,10 @@ final class PlaybackStore: ObservableObject {
         isFromLX = false
         isFromCloud = false
         errorMessage = nil
-        ensureAudioSessionActive()
         if resumeAt > 1 { am.seek(to: resumeAt) }
         isPlaying = true
         nowPlaying.writeNowPlaying()
-        AppLog.info("AppleMusic", "整首已起播 《\(track.title)》 系统状态=\(am.playbackStateText)")
+        AppLog.info("AppleMusic", "整首已起播 《\(track.title)》 系统状态=\(am.playbackStateText) storeID=\(am.nowPlayingStoreID ?? "无")")
         return nil
     }
 
@@ -1231,7 +1250,12 @@ final class PlaybackStore: ObservableObject {
                 guard self.usingAppleMusicPlayer, gen == self.generation else { return }
                 guard time.isFinite else { return }
                 self.currentTime = time
-                if dur.isFinite, dur > 0 { self.duration = dur }
+                // duration 只在真变时写：@Published 同值也发事件，
+                // 每 0.5 秒写一次会让 NowPlayingCoordinator 每
+                // 0.5 秒重写 Now Playing（卡顿点），throttle 失效。
+                if dur.isFinite, dur > 0, abs(dur - self.duration) > 0.5 {
+                    self.duration = dur
+                }
                 self.noteListeningTick(seconds: time)
                 self.updateLyricIndex()
                 // 试听判定：本应 60 秒以上的歌系统只报 ≤35 秒时长，
@@ -1338,7 +1362,9 @@ final class PlaybackStore: ObservableObject {
         let seconds = time.seconds
         guard seconds.isFinite else { return }
         noteListeningTick(seconds: seconds)
-        currentTime = seconds
+        // 同值/微变不写 @Published：0.25 秒 observer 在暂停边缘
+        // 会重复报同一时间，每次写都触发整棵 SwiftUI 树重算。
+        if abs(seconds - currentTime) >= 0.2 { currentTime = seconds }
         if duration <= 0 {
             let d = item.duration.seconds
             if d.isFinite, d > 0 { duration = d }
@@ -1386,12 +1412,16 @@ enum ColderLyricsParser {
         return out
     }
 
-    /// 当前行下标（还没开唱返回 -1）。
+    /// 当前行下标（还没开唱返回 -1）。lines 已按 time 升序，
+    /// 二分查找：进度 tick 每 0.25 秒调一次，长歌词线性扫是
+    /// 主线程无谓开销。
     static func currentLineIndex(lines: [LyricLine], at time: TimeInterval) -> Int {
-        var idx = -1
-        for (i, line) in lines.enumerated() {
-            if line.time <= time { idx = i } else { break }
+        var lo = 0
+        var hi = lines.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if lines[mid].time <= time { lo = mid + 1 } else { hi = mid }
         }
-        return idx
+        return lo - 1
     }
 }

@@ -15,7 +15,7 @@ struct PlayerView: View {
 private struct PlayerContentView: View {
     @ObservedObject var engine: PlaybackStore
     let platforms: PlatformRegistry
-    /// 哲风壁纸池（写真拿不到时拿壁纸图补背景）。
+    /// 首页壁纸池（仅作数据传入，播放器背景不取其海报）。
     var wallpapers: [WallpaperVideo] = []
     @Environment(\.dismiss) private var dismiss
     @StateObject private var bridge = StageBridge()
@@ -31,13 +31,16 @@ private struct PlayerContentView: View {
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
     @State private var albumColor = Color(red: 1, green: 0.92, blue: 0.45)
-    /// 歌手写真背景；nil 时哲风壁纸图补，再没有用封面。
+    /// 歌手写真：只用于歌手主页头图，永远不作播放器背景
+    /// （2026-12-14 日志写真盖壁纸多次）；打开歌手主页才取，
+    /// 不与壁纸抢带宽。
     @State private var artistPhotoURL: URL?
-    /// 播放器背景：哲风 4K 静态壁纸（用户定静态、全屏铺满无横缝）。
+    /// 播放器背景：静态壁纸（Looksets 主路线，全屏铺满无横缝）。
     @State private var haoStatic: WallpaperVideo?
     @State private var haoStaticTrackKey = ""
-    /// 壁纸已确认拿不到才允许歌手写真垫底（壁纸为准，
-    /// 写真不覆盖壁纸、也不抢先闪现）。
+    /// 正在取壁纸的歌曲 id：同歌并发调用直接复用，不重复取。
+    @State private var haoStaticLoadingKey = ""
+    /// 壁纸全源已确认拿不到才退封面垫底；写真永不覆盖壁纸。
     @State private var haoStaticFailed = false
     @State private var usedHaoStatic: Set<URL> = []
     @State private var playerLandscape = false
@@ -88,8 +91,8 @@ private struct PlayerContentView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
             .onChange(of: landscape) { newLandscape in
+                // 同一首歌横竖屏复用同一张壁纸，不重新调取。
                 playerLandscape = newLandscape
-                loadHaoStatic()
             }
             .onAppear { playerLandscape = landscape }
         }
@@ -104,7 +107,6 @@ private struct PlayerContentView: View {
             bridge.onSpaceKey = { engine.toggle() }
             updateRoute()
             loadAlbumColor()
-            loadArtistPhoto()
             loadHaoStatic()
         }
         .onDisappear { bridge.detach() }
@@ -112,7 +114,6 @@ private struct PlayerContentView: View {
             downloadState = 0
             artistPhotoURL = nil
             loadAlbumColor()
-            loadArtistPhoto()
             loadHaoStatic()
         }
         .onReceive(NotificationCenter.default.publisher(
@@ -163,63 +164,78 @@ private struct PlayerContentView: View {
                 ArtistSheet(track: track, photoURL: artistPhotoURL,
                             platforms: platforms, engine: engine)
                     .presentationDetents([.large])
+                    .onAppear { loadArtistPhoto() }
             }
         }
     }
 
     // MARK: - 背景：封面全屏
 
-    /// 背景图：歌手写真优先，没有拿哲风壁纸图补，再没有用封面。
+    /// 背景图：永远壁纸优先。壁纸未到/全源失败只退封面垫底，
+    /// 歌手写真永不作背景（只进歌手主页），也不取首页池海报
+    /// （低清且会跳图）。
     private var backgroundURL: URL? {
         if let haoStatic { return haoStatic.url }
-        if haoStaticFailed, let artistPhotoURL { return artistPhotoURL }
-        let posters = wallpapers.compactMap { $0.posterURL }
-        if !posters.isEmpty {
-            // 按歌定一张，同一首歌不跳图；切歌换一张。
-            let seed = abs((track?.id ?? "").hashValue)
-            return posters[seed % posters.count]
-        }
         return track?.coverURL
     }
 
+    /// 歌手写真只供歌手主页，打开主页时才取（不抢壁纸带宽）。
     private func loadArtistPhoto() {
-        guard let track else { return }
+        guard let track, artistPhotoURL == nil else { return }
         let id = track.id
         Task { @MainActor in
             let url = await platforms.artistPhoto(for: track)
             if self.track?.id == id {
                 artistPhotoURL = url
                 AppLog.info("播放页", url == nil
-                    ? "无歌手写真，背景用哲风壁纸补 《\(track.artist)》"
-                    : "背景用歌手写真 《\(track.artist)》")
+                    ? "无歌手写真，歌手主页用封面 《\(track.artist)》"
+                    : "歌手写真已取（只用于歌手主页，不作播放器背景）《\(track.artist)》")
             }
         }
     }
 
     private func loadHaoStatic() {
-        let landscape = playerLandscape
-        // 一首歌只调取一次壁纸：同歌同方向已取过直接复用，
-        // 播放中/重进播放器不重复拉取下载，切下一首才换新。
-        let key = "\(track?.id ?? "")-\(landscape)"
-        guard haoStatic == nil || haoStaticTrackKey != key else { return }
-        haoStaticTrackKey = key
+        guard let track else { return }
+        // 一首歌只调取一次壁纸：已取到/正在取都直接复用，
+        // 重进播放器、转屏不重复拉取下载，切下一首才换新。
+        let key = track.id
+        if haoStaticTrackKey == key, haoStatic != nil {
+            AppLog.info("播放页", "背景壁纸复用当前歌曲已取那张 像素=\(haoStatic?.width ?? 0)x\(haoStatic?.height ?? 0)，不重新调取")
+            return
+        }
+        if haoStaticLoadingKey == key { return }
+        haoStaticLoadingKey = key
         haoStaticFailed = false
+        let landscape = playerLandscape
         Task { @MainActor in
-            if let picked = await WallpaperService.shared.fetchPlayerStaticWallpaper(
-                landscape: landscape, excluding: usedHaoStatic,
-                trackKey: track?.id ?? "") {
+            let picked = await WallpaperService.shared.fetchPlayerStaticWallpaper(
+                landscape: landscape, excluding: usedHaoStatic, trackKey: key)
+            if haoStaticLoadingKey == key { haoStaticLoadingKey = "" }
+            // 切歌后旧任务的结果丢弃，不盖新歌的壁纸。
+            guard self.track?.id == key else {
+                AppLog.info("播放页", "旧歌曲壁纸结果已过期丢弃，不覆盖当前歌曲背景")
+                return
+            }
+            if let picked {
                 usedHaoStatic.insert(picked.url)
+                if usedHaoStatic.count > 200 { usedHaoStatic = [picked.url] }
                 haoStatic = picked
-                AppLog.info("播放页", "背景用壁纸 来源=\(picked.posterURL?.host ?? picked.url.host ?? "本地缓存") 像素=\(picked.width)x\(picked.height)")
-            } else if haoStaticTrackKey == key {
-                haoStaticFailed = true
-                AppLog.warn("播放页", "壁纸拿不到，背景退歌手写真/封面垫底")
+                haoStaticTrackKey = key
+                haoStaticFailed = false
+                AppLog.info("播放页", "背景用壁纸 来源=\(WallpaperService.staticSourceKey(host: picked.posterURL?.host ?? picked.url.host)) 像素=\(picked.width)x\(picked.height) 复用=新取")
+            } else {
+                // 全源失败：有上一张壁纸就继续用它垫底，没有才
+                // 退封面；写真永不覆盖。
+                haoStaticFailed = haoStatic == nil
+                AppLog.warn("播放页", haoStatic == nil
+                    ? "壁纸全源拿不到，背景退封面垫底（写真不作背景）"
+                    : "新壁纸拿不到，继续用上一张壁纸垫底（写真不作背景）")
             }
         }
     }
 
     /// 背景全屏铺满（用户截图教训：aspect-fit 贴上半截在约
-    /// 37% 处留硬横缝、下半大片空区）。哲风静态壁纸/写真/封面
+    /// 37% 处留硬横缝、下半大片空区）。静态壁纸/封面
     /// 一律 aspect-fill 全屏裁切铺满，无横缝无空区，渐变压暗
     /// 保歌词与控制可读。
     private func fillBackground(width: CGFloat, height: CGFloat) -> some View {
