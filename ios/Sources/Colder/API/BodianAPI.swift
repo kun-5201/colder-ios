@@ -405,6 +405,10 @@ final class BodianAPIService: PlatformService {
         var cover = cdFirstStr(it, "pic", "cover", "img", "coverUrl")
         if cover.hasPrefix("//") { cover = "https:" + cover }
         if cover.hasPrefix("http://") { cover = "https://" + cover.dropFirst("http://".count) }
+        // img*.kwcdn.kuwo.cn 证书无效（真机歌单封面整片失败）：
+        // 源头换 kuwo.cn 直域（证书正常），不绕过证书校验；
+        // 封面加载器另有同 host 熔断兜底。
+        cover = cover.replacingOccurrences(of: ".kwcdn.kuwo.cn", with: ".kuwo.cn")
         let name = cdFirstStr(it, "name", "title", "playlistName")
         var trackCount = cdInt(it, "musicCount")
         if trackCount == 0 { trackCount = cdInt(it, "songCount") }
@@ -423,6 +427,16 @@ final class BodianAPIService: PlatformService {
             creator: cdFirstStr(it, "creatorName", "nickname", "userName"),
             ownerId: sourceType > 0 ? String(sourceType) : ""
         )
+    }
+
+    /// 波点暂无新建/删除歌单接口（已查接口面只有列表/取曲/
+    /// 收藏）：如实抛错不编假成功，界面不给新建/删除入口。
+    func createPlaylist(name: String) async throws {
+        throw colderError("波点音乐暂无新建歌单接口，请在波点 App 内新建")
+    }
+
+    func deletePlaylist(_ playlist: Playlist) async throws {
+        throw colderError("波点音乐暂无删除歌单接口，请在波点 App 内删除")
     }
 
     /// 推荐歌单：dataOf /api/service/finds/playlist；回包 data.lists 是

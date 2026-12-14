@@ -142,9 +142,89 @@ struct CachedCoverImage: View {
     }
 }
 
+// MARK: - 封面候选址与证书熔断（歌曲封面 / 歌单封面共用）
+//
+// img1.kwcdn.kuwo.cn 证书无效（真机日志整片封面先失败一轮才轮到
+// 备用址）：kwcdn 域名先换 kuwo.cn 直域 https（img1.kuwo.cn 证书
+// 正常、缓存命中实证），原址只作最后兜底；任一 host 证书校验
+// 失败即整 host 熔断 30 分钟（只记一次日志），后续封面直接跳过
+// 该 host 不再逐张重试。不绕过证书校验：换的是域名/协议，不是
+// 放行坏证书；http 候选排最后（ATS 已放行明文，见 project.yml）。
+enum CoverHostBreaker {
+    private static let lock = NSLock()
+    private static var brokenUntil: [String: Date] = [:]
+
+    static func isBroken(scheme: String, host: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let until = brokenUntil["\(scheme)://\(host)"] else { return false }
+        if until > Date() { return true }
+        brokenUntil.removeValue(forKey: "\(scheme)://\(host)")
+        return false
+    }
+
+    /// 记证书失败熔断；返回 true 表示本次是新熔断（调用方只记一次日志）。
+    @discardableResult
+    static func markCertFailed(scheme: String, host: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let key = "\(scheme)://\(host)"
+        if let until = brokenUntil[key], until > Date() { return false }
+        brokenUntil[key] = Date().addingTimeInterval(30 * 60)
+        return true
+    }
+}
+
+/// 证书类 URLError（不含 cancelled）：同 host 再试必然再失败。
+func isCoverCertError(_ error: Error) -> Bool {
+    guard let e = error as? URLError else { return false }
+    switch e.code {
+    case .secureConnectionFailed, .serverCertificateHasBadDate,
+         .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+         .serverCertificateNotYetValid, .clientCertificateRejected,
+         .clientCertificateRequired:
+        return true
+    default:
+        return false
+    }
+}
+
+func isCoverCancelled(_ error: Error) -> Bool {
+    error is CancellationError || (error as? URLError)?.code == .cancelled
+}
+
+/// 封面候选址顺序：kwcdn 直域 https → 原址 https → 直域 http → 原址 http。
+func coverCandidateURLs(for url: URL) -> [URL] {
+    var out: [URL] = []
+    func add(_ u: URL?) {
+        if let u, !out.contains(u) { out.append(u) }
+    }
+    if var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+       let host = comps.host, host.contains("kwcdn.") {
+        comps.host = host.replacingOccurrences(of: "kwcdn.", with: "")
+        comps.scheme = "https"
+        add(comps.url)
+        add(url)
+        comps.scheme = "http"
+        add(comps.url)
+        var orig = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        orig?.scheme = "http"
+        add(orig?.url)
+        return out
+    }
+    add(url)
+    if url.scheme == "https",
+       var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+        comps.scheme = "http"
+        add(comps.url)
+    }
+    return out
+}
+
 actor CoverCacheLoader {
     static let shared = CoverCacheLoader()
     private let memory = NSCache<NSURL, UIImage>()
+    /// 失败负缓存：同 URL 10 分钟内不重打（列表来回滑不再刷请求）。
+    private var failedUntil: [URL: Date] = [:]
+
     func image(for url: URL) async -> UIImage? {
         if let hit = memory.object(forKey: url as NSURL) { return hit }
         let key = ColderDiskCache.coverKey(for: url)
@@ -155,19 +235,38 @@ actor CoverCacheLoader {
             AppLog.debug("缓存", "封面缓存命中 \(AppLog.safeURL(url))")
             return img
         }
-        for attempt in 0..<3 {
-            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000) }
-            do {
-                var req = URLRequest(url: url); req.timeoutInterval = 15
-                let (data, response) = try await URLSession.shared.data(for: req)
-                if (response as? HTTPURLResponse)?.statusCode == 200,
-                   let img = UIImage(data: data) {
-                    memory.setObject(img, forKey: url as NSURL)
-                    ColderDiskCache.store(data, kind: .cover, key: key)
-                    return img
+        if let until = failedUntil[url], until > Date() { return nil }
+        for candidate in coverCandidateURLs(for: url) {
+            let scheme = candidate.scheme ?? "https"
+            let host = candidate.host ?? "?"
+            if CoverHostBreaker.isBroken(scheme: scheme, host: host) { continue }
+            // 每候选址只打一次；5xx/429 才同址重试一次，证书/网络
+            // 错误同址重试无用，直接换候选址。
+            for attempt in 0..<2 {
+                if attempt > 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
+                do {
+                    var req = URLRequest(url: candidate); req.timeoutInterval = 15
+                    let (data, response) = try await URLSession.shared.data(for: req)
+                    let http = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    if http == 200, let img = UIImage(data: data) {
+                        memory.setObject(img, forKey: url as NSURL)
+                        ColderDiskCache.store(data, kind: .cover, key: key)
+                        failedUntil.removeValue(forKey: url)
+                        return img
+                    }
+                    if (http == 429 || http >= 500), attempt == 0 { continue }
+                    break
+                } catch {
+                    if isCoverCancelled(error) { return nil }
+                    if isCoverCertError(error),
+                       CoverHostBreaker.markCertFailed(scheme: scheme, host: host) {
+                        AppLog.warn("封面", "封面 host=\(host) 证书校验失败，熔断 30 分钟改走备用域名（不绕过证书校验）")
+                    }
+                    break
                 }
-            } catch { continue }
+            }
         }
+        failedUntil[url] = Date().addingTimeInterval(10 * 60)
         return nil
     }
 }

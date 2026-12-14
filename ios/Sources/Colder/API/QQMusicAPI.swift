@@ -171,10 +171,14 @@ final class QQMusicAPIService: PlatformService {
     private func songDetail(mid: String) async -> [String: Any]? {
         let param: [String: Any] = ["song_type": 0, "song_mid": mid]
         if isLoggedIn {
-            if let d = try? await musicuAuth(module: "music.pf_song_detail_svr", method: "get_song_detail_yqq", param: param) {
-                return d["track_info"] as? [String: Any]
+            if let d = try? await musicuAuth(module: "music.pf_song_detail_svr", method: "get_song_detail_yqq", param: param),
+               let info = d["track_info"] as? [String: Any] {
+                return info
             }
-            return nil
+            // 登录态详情失败（cookie 过期/风控）不直接判死：
+            // 歌词取 song id 用匿名详情同样能拿，旧代码 return
+            // nil 后 QRC 整路跳过、只剩行级旧接口。
+            AppLog.warn("歌词", "QQ 登录态详情失败，退匿名详情取 song id")
         }
         let data: [String: Any] = [
             "req_0": ["module": "music.pf_song_detail_svr", "method": "get_song_detail_yqq", "param": param],

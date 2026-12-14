@@ -8,13 +8,13 @@ import UniformTypeIdentifiers
 // 不调 MoeWalls/MyLiveWallpapers；Looksets 池不足才依次补
 // MoeWalls、MyLiveWallpapers；哲风账号已冻结，只作最后
 // 兜底、界面不显示、只用本地落盘缓存，不调原图接口。
-// 播放器静态同序：Looksets 海报/视频帧优先。某源本轮失败
-// （海报不足 2K 且抽帧不可用/抽帧连败）立即熔断跳过该源，
-// 直接下一源/哲风缓存，不再逐张重试同一失败源（2026-12-14
-// 日志：MoeWalls 海报 728x410 不足 2K 106 次、抽帧失败
-// 106 次，每首歌重试 3 张才落到哲风缓存）。界面不显示来源
-// 标签，日志记来源/像素/复用（不记敏感值）。分类固定
-// 动漫 > 人物 > 风景。
+// 播放器静态同序：Looksets 视频帧优先。失败只冷却该条目
+// （30 分钟），同源换下一条继续试；整源只在连败 6 条后短
+// 暂停 5 分钟（2026-12-14 23:11 日志：Looksets 抽帧失败
+// 2 条就整源熔断 30 分钟、MoeWalls 海报 728 一次判定熔断
+// 6 小时，3287 条池子直接被跳过落到哲风缓存）。界面不
+// 显示来源标签，日志记来源/像素/复用（不记敏感值）。
+// 分类固定 动漫 > 人物 > 风景。
 //
 // 实抓证据（2026-12-14，kun 机器只读探测）：
 // - MoeWalls：/resolution/3840x2160/ 与 /2560x1440/ 列表免
@@ -27,9 +27,25 @@ import UniformTypeIdentifiers
 //   预览 PREVIEW-*.mp4 只有 720p 不当正片，原文件在详情
 //   content 的下载链接里；站前有 Sucuri JS 挑战，机房 IP 被
 //   拦回挑战页——App 内撞挑战就跳过该源、走下一源并记日志。
-// - MoeWalls 海报实测只有 728x410（不足 2K），且视频直链
-//   是 octet-stream 附件头，AVAssetImageGenerator 直连抽帧
-//   必失败——静态路对该源一次判定即熔断，不逐张重试。
+// - MoeWalls 海报实测只有 728x410（不足 2K），视频直链是
+//   octet-stream 附件头不能直连抽帧——改走与播放相同的
+//   WallpaperProxyLoader 代理（强制 video/mp4）抽帧，失败
+//   只冷却该条目，不再整源熔断 6 小时。
+// - Looksets 海报实测（2026-12-14 feed 第 1/60 页）：卡片
+//   src=thumb-360.webp，srcset 最大 thumb-1280.webp；
+//   thumb-1920/2560 均 404，无更高档。1280 仍不足 2K、
+//   竖屏裁切更糊，不能作播放器终图（低于 2K 不选）；
+//   海报改写到 1280 只供首页横幅/开幕垫底，播放器静态
+//   跳过海报下载直接抽视频原帧，省一次下载抢带宽。
+// - 抽帧失败根因（2026-12-14 23:11 日志）：两次抽帧分别
+//   耗 19.5s/26.5s 才失败，代码写的 6 秒超时没生效——
+//   withTaskGroup 里 group.next() 拿到超时 nil 后，作用域
+//   仍要等不响应取消的 gen.image 任务跑完才返回。同期
+//   首页视频连滑 6 页加载、音频卡顿、目录分页到第 60 页
+//   + 直链解析并发，远程 4K MP4 争带宽。修：真超时竞速
+//   （continuation 一次性恢复+取消生成器）、无限容差取
+//   最近关键帧、多时间点重试、抽帧全局串行、目录同步在
+//   前台抽帧时暂停、播放器打开时首页视频停建。
 
 private final class ExtWallpaperCache {
     static let shared = ExtWallpaperCache()
@@ -42,6 +58,87 @@ private final class ExtWallpaperCache {
     /// 到期前整源跳过，不再逐条重试（日志只记跳过一次/轮）。
     private var brokenUntil: [String: Date] = [:]
     private var failureCounts: [String: Int] = [:]
+    /// 条目级冷却：key=视频 URL，单条抽帧/下载失败只跳过
+    /// 该条，不连累整源其他条目。
+    private var itemBrokenUntil: [String: Date] = [:]
+    /// 抽帧串行闸：同时只抽一条（远程 4K 并发抽帧互相
+    /// 抢带宽、全都超时）；前台抽帧可抢占预抽。
+    private var extractionOwner: String? = nil // "fg" / "prefetch"
+    private var prefetchGenerator: AVAssetImageGenerator? = nil
+    /// 已落盘抽帧文件名的哈希集合（懒扫一次目录），选候选
+    /// 时 O(1) 判断哪条有缓存帧可直接复用，不逐条 stat。
+    private var cachedFrameHashes: Set<String>? = nil
+
+    func markItemBroken(_ key: String, seconds: TimeInterval) {
+        lock.lock(); defer { lock.unlock() }
+        itemBrokenUntil[key] = Date().addingTimeInterval(seconds)
+        if itemBrokenUntil.count > 500 {
+            let now = Date()
+            itemBrokenUntil = itemBrokenUntil.filter { $0.value > now }
+        }
+    }
+    func isItemBroken(_ key: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let until = itemBrokenUntil[key] else { return false }
+        if Date() >= until { itemBrokenUntil[key] = nil; return false }
+        return true
+    }
+    /// 前台抽帧进行中（目录同步/池刷新据此暂停让带宽）。
+    var foregroundExtractionActive: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return extractionOwner == "fg"
+    }
+    /// 抢抽帧闸。前台：无主或预抽占着都可进（取消预抽
+    /// 生成器）；另一前台占着返回 false 由调用方等待。
+    /// 预抽：只有无主才进。
+    func tryBeginExtraction(prefetch: Bool) -> Bool {
+        lock.lock()
+        if prefetch {
+            guard extractionOwner == nil else { lock.unlock(); return false }
+            extractionOwner = "prefetch"
+            lock.unlock()
+            return true
+        }
+        if extractionOwner == "fg" { lock.unlock(); return false }
+        let toCancel = extractionOwner == "prefetch" ? prefetchGenerator : nil
+        extractionOwner = "fg"
+        lock.unlock()
+        // 解锁后再取消，避免生成器回调与本锁互等。
+        toCancel?.cancelAllCGImageGeneration()
+        return true
+    }
+    func endExtraction(prefetch: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        // 预抽被前台抢占后收尾不能清掉前台的所有权。
+        if extractionOwner == (prefetch ? "prefetch" : "fg") {
+            extractionOwner = nil
+        }
+        if prefetch { prefetchGenerator = nil }
+    }
+    func registerPrefetchGenerator(_ gen: AVAssetImageGenerator?) {
+        lock.lock(); defer { lock.unlock() }
+        prefetchGenerator = gen
+    }
+    /// 预抽是否已被前台抢占（是则立即放弃、不记条目失败）。
+    var prefetchPreempted: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return extractionOwner != "prefetch"
+    }
+    func noteCachedFrame(_ hash: String) {
+        lock.lock(); defer { lock.unlock() }
+        cachedFrameHashes?.insert(hash)
+    }
+    func hasCachedFrame(_ hash: String, dir: URL) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if cachedFrameHashes == nil {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+            cachedFrameHashes = Set(names.compactMap { name -> String? in
+                guard name.hasPrefix("frame-"), name.hasSuffix(".jpg") else { return nil }
+                return String(name.dropFirst(6).dropLast(4))
+            })
+        }
+        return cachedFrameHashes?.contains(hash) ?? false
+    }
 
     func markBroken(_ key: String, seconds: TimeInterval) {
         lock.lock(); defer { lock.unlock() }
@@ -127,6 +224,58 @@ extension WallpaperService {
     }
     nonisolated static func staticSourceBroken(host: String?) -> Bool {
         ExtWallpaperCache.shared.isBroken("static:" + staticSourceKey(host: host))
+    }
+    /// 条目是否在失败冷却期（只跳该条，不跳整源）。
+    nonisolated static func staticItemBroken(_ item: WallpaperVideo) -> Bool {
+        ExtWallpaperCache.shared.isItemBroken(item.url.absoluteString)
+    }
+    /// Looksets 海报改写到 srcset 最大档 thumb-1280（实测
+    /// 1920/2560 为 404，无更高档）；已落盘目录里的旧
+    /// thumb-360 条目也靠这里升级。仅供横幅/开幕垫底，
+    /// 1280 不足 2K 不作播放器终图。
+    nonisolated static func hiResPosterURL(_ poster: URL) -> URL {
+        guard poster.host?.hasSuffix("looksets.com") == true else { return poster }
+        let s = poster.absoluteString
+        guard let re = try? NSRegularExpression(pattern: #"thumb-(360|540|720)\.webp"#) else { return poster }
+        let upgraded = re.stringByReplacingMatches(
+            in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "thumb-1280.webp")
+        return URL(string: upgraded) ?? poster
+    }
+    nonisolated static func playerStaticDir() -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("player-static", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    nonisolated static func frameDest(_ item: WallpaperVideo) -> URL {
+        playerStaticDir().appendingPathComponent("frame-\(stableHash(item.url.absoluteString)).jpg")
+    }
+    /// 已落盘的抽帧缓存（验像素 >=2K 才算），命中直接复用、
+    /// 不下载海报不重抽。跨启动靠稳定哈希文件名命中。
+    nonisolated static func cachedFrame(_ item: WallpaperVideo) -> WallpaperVideo? {
+        let dest = frameDest(item)
+        guard FileManager.default.fileExists(atPath: dest.path),
+              let (pw, ph) = imagePixelSize(dest), max(pw, ph) >= 2000 else { return nil }
+        ExtWallpaperCache.shared.noteCachedFrame(stableHash(item.url.absoluteString))
+        var out = item
+        out.url = dest; out.posterURL = dest; out.width = pw; out.height = ph
+        return out
+    }
+    /// 播放器静态候选排序：分类 动漫>人物>风景 为先，档内
+    /// 4K 先于 2K（竖屏裁切 2K 更糊）、有落盘帧缓存先于
+    /// 要现抽的，其余打乱保轮换不重复。
+    nonisolated static func playerStaticOrder(_ pool: [WallpaperVideo]) -> [WallpaperVideo] {
+        let dir = playerStaticDir()
+        return pool.shuffled()
+            .map { v -> (Int, Int, Int, WallpaperVideo) in
+                let long = max(v.width, v.height)
+                let tier = long >= 3840 ? 0 : (long >= 2560 ? 1 : 2)
+                let cached = ExtWallpaperCache.shared.hasCachedFrame(
+                    stableHash(v.url.absoluteString), dir: dir) ? 0 : 1
+                return (categoryRank(v), tier, cached, v)
+            }
+            .sorted { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }
+            .map { $0.3 }
     }
     /// 稳定哈希（Swift hashValue 每启动随机，缓存文件名不能用它，
     /// 否则抽帧/海报缓存跨启动永远命中不了、反复重下重抽）。
@@ -219,6 +368,16 @@ extension WallpaperService {
         }
     }
 
+    /// 前台抽帧时后台任务暂停让带宽（目录分页/直链解析/
+    /// 外部源刷新共用）；最多等 90 秒防抽帧异常时永久卡住。
+    nonisolated static func waitWhileForegroundExtraction() async {
+        var waited: TimeInterval = 0
+        while ExtWallpaperCache.shared.foregroundExtractionActive, waited < 90 {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            waited += 1
+        }
+    }
+
     /// 有缓存先用缓存，过期后台刷新；无缓存
     /// 同步拉一轮。refresh 闭包返回新池（空=失败保留旧池）。
     func cachedExtPool(name: String, minCount: Int,
@@ -227,6 +386,7 @@ extension WallpaperService {
         if let hit = cache.get(name), hit.1.count >= minCount {
             if Date().timeIntervalSince(hit.0) > 6 * 3600, cache.beginRefresh(name) {
                 Task.detached {
+                    await Self.waitWhileForegroundExtraction()
                     let fresh = await refresh()
                     if fresh.count >= minCount {
                         cache.set(name, fresh)
@@ -242,6 +402,7 @@ extension WallpaperService {
             AppLog.info("壁纸", "外部源落盘池载入 \(name) \(disk.count) 条，后台刷新")
             if cache.beginRefresh(name) {
                 Task.detached {
+                    await Self.waitWhileForegroundExtraction()
                     let fresh = await refresh()
                     if fresh.count >= minCount {
                         cache.set(name, fresh)
@@ -252,9 +413,10 @@ extension WallpaperService {
             }
             return disk
         }
-        // 失败退避：无缓存且 1 小时内刚失败过（如 MLW 撞
-        // Sucuri 307 挑战）不再重试，避免每 20 秒刷一轮请求。
-        if cache.recentlyFailed(name, within: 3600) {
+        // 失败退避：无缓存且 10 分钟内刚失败过（如 MLW 撞
+        // Sucuri 307 挑战）不再重试，避免每 20 秒刷一轮请求；
+        // 旧 1 小时退避太久，挑战一过也整小时跳过该源。
+        if cache.recentlyFailed(name, within: 600) {
             return Self.loadExtPool(name) ?? []
         }
         let fresh = await refresh()
@@ -263,7 +425,7 @@ extension WallpaperService {
             Self.saveExtPool(name, fresh)
         } else {
             cache.markFailure(name)
-            AppLog.warn("壁纸", "外部源 \(name) 本轮条数不足（\(fresh.count)），1 小时内不重试")
+            AppLog.warn("壁纸", "外部源 \(name) 本轮条数不足（\(fresh.count)），10 分钟内不重试")
             if !fresh.isEmpty { return fresh }
         }
         return fresh
@@ -390,90 +552,64 @@ extension WallpaperService {
         return pool
     }
 
-    // MARK: 播放器静态图下载验像素（Looksets 海报/视频帧优先）
-    // 顺序：先验像素再决定——海报 >=2K 直接用；不足 2K 时
-    // Looksets 等直链源抽视频原帧，MoeWalls 海报恒 728x410
-    // 且抽帧直连必失败，一次判定整源熔断 6 小时、立即返回
-    // 让调用方走下一源/哲风缓存，绝不逐张重试（旧逻辑每首
-    // 歌 3 张 728 海报 + 3 次抽帧失败、耗数秒才兜底）。
+    // MARK: 播放器静态图（Looksets 视频帧主路线）
+    // 顺序：落盘帧缓存命中直接用；Looksets 海报最大只有
+    // thumb-1280、MoeWalls 海报恒 728x410，都不足 2K，跳过
+    // 海报下载直接抽视频原帧（旧逻辑先下 360 海报验像素
+    // 再抽帧，白耗数秒还与抽帧争带宽，2026-12-14 日志
+    // 海报 360x203）；其余源（MLW）海报先下验像素，>=2K
+    // 直接用、不足或下载失败都转抽帧，不因海报失败丢条目。
 
     nonisolated static func downloadStaticImage(_ item: WallpaperVideo,
-                                                poster: URL) async -> WallpaperVideo? {
-        let source = staticSourceKey(host: poster.host)
-        if ExtWallpaperCache.shared.isBroken("static:" + source) {
-            AppLog.info("壁纸", "播放器静态源已熔断跳过 来源=\(source)")
-            return nil
+                                                poster: URL,
+                                                deadline: TimeInterval = 24) async -> WallpaperVideo? {
+        let source = staticSourceKey(host: item.url.host)
+        if let cached = cachedFrame(item) {
+            AppLog.info("壁纸", "播放器静态图 来源=\(source) 像素=\(cached.width)x\(cached.height) 复用=抽帧缓存，不下载不重抽")
+            return cached
         }
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("player-static", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if source == "looksets" || source == "moewalls" {
+            AppLog.info("壁纸", "海报上限不足2K（\(source == "looksets" ? "thumb-1280" : "728x410")）来源=\(source)，跳过海报下载直接抽视频原帧")
+            return await extractVideoFrame(item, deadline: deadline)
+        }
+        let dir = playerStaticDir()
         // 文件名带源+全 URL 稳定哈希，防不同源同名图互相覆盖。
         let name = "\(source)-\(stableHash(poster.absoluteString)).img"
         let dest = dir.appendingPathComponent(name)
         if !FileManager.default.fileExists(atPath: dest.path) {
-            var req = URLRequest(url: poster, timeoutInterval: 20)
+            var req = URLRequest(url: poster, timeoutInterval: min(10, max(3, deadline)))
             req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
                          forHTTPHeaderField: "User-Agent")
-            req.setValue("https://www.looksets.com/", forHTTPHeaderField: "Referer")
+            req.setValue("https://mylivewallpapers.com/", forHTTPHeaderField: "Referer")
             do {
                 let (tmp, resp) = try await URLSession.shared.download(for: req)
                 let http = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 guard http == 200 else {
-                    AppLog.warn("壁纸", "播放器静态图下载 http=\(http) 来源=\(source)，走下一源")
-                    _ = ExtWallpaperCache.shared.noteFailure("static:" + source, threshold: 2, seconds: 1800)
-                    return nil
+                    AppLog.warn("壁纸", "播放器静态图下载 http=\(http) 来源=\(source)，转抽该条视频原帧")
+                    return await extractVideoFrame(item, deadline: deadline)
                 }
                 try? FileManager.default.removeItem(at: dest)
-                guard (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil else { return nil }
+                guard (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil else {
+                    return await extractVideoFrame(item, deadline: deadline)
+                }
             } catch {
-                AppLog.warn("壁纸", "播放器静态图下载失败 来源=\(source)：\(error.localizedDescription)，走下一源")
-                _ = ExtWallpaperCache.shared.noteFailure("static:" + source, threshold: 2, seconds: 1800)
-                return nil
+                AppLog.warn("壁纸", "播放器静态图下载失败 来源=\(source)：\(error.localizedDescription)，转抽该条视频原帧")
+                return await extractVideoFrame(item, deadline: deadline)
             }
         }
         // 先只读头验像素（旧逻辑先生成缩略图再验，低清图白解码）。
         guard let (pw, ph) = imagePixelSize(dest) else {
-            AppLog.warn("壁纸", "播放器静态图读不到像素 来源=\(source)，走下一源")
-            return nil
+            AppLog.warn("壁纸", "播放器静态图读不到像素 来源=\(source)，转抽该条视频原帧")
+            return await extractVideoFrame(item, deadline: deadline)
         }
         if max(pw, ph) < 2000 {
-            if item.url.host == "go.moewalls.com" {
-                // 海报恒低清 + 抽帧直连 octet-stream 必失败：
-                // 整源熔断，本轮及 6 小时内不再碰该源静态路。
-                ExtWallpaperCache.shared.markBroken("static:" + source, seconds: 6 * 3600)
-                AppLog.warn("壁纸", "海报不足2K（\(pw)x\(ph)）且该源抽帧不可用 来源=\(source)，整源熔断直接下一源/哲风缓存，不逐张重试")
-                return nil
-            }
             AppLog.info("壁纸", "海报不足2K（\(pw)x\(ph)）来源=\(source)，抽该条视频原帧")
-            return await extractVideoFrame(item)
+            return await extractVideoFrame(item, deadline: deadline)
         }
         ExtWallpaperCache.shared.clearFailure("static:" + source)
-        // 长边超设备像素才降采样到 2622（后台 utility，不堵主线程）。
-        var displayDest = dest
-        if max(pw, ph) > 2622 {
-            let thumbDest = dir.appendingPathComponent("thumb-" + name + ".jpg")
-            if FileManager.default.fileExists(atPath: thumbDest.path) {
-                displayDest = thumbDest
-            } else {
-                let made = await Task.detached(priority: .utility) { () -> Bool in
-                    guard let src = CGImageSourceCreateWithURL(dest as CFURL, nil),
-                          let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, [
-                              kCGImageSourceCreateThumbnailFromImageAlways: true,
-                              kCGImageSourceThumbnailMaxPixelSize: 2622,
-                              kCGImageSourceCreateThumbnailWithTransform: true,
-                          ] as CFDictionary),
-                          let destRef = CGImageDestinationCreateWithURL(thumbDest as CFURL,
-                              "public.jpeg" as CFString, 1, nil) else { return false }
-                    CGImageDestinationAddImage(destRef, thumb,
-                        [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-                    return CGImageDestinationFinalize(destRef)
-                }.value
-                if made { displayDest = thumbDest }
-            }
-        }
         var out = item
-        out.url = displayDest
-        out.posterURL = displayDest
+        out.url = dest
+        out.posterURL = dest
         out.width = pw
         out.height = ph
         AppLog.info("壁纸", "播放器静态图 来源=\(source) 像素=\(pw)x\(ph) 复用=海报缓存文件")
@@ -650,79 +786,227 @@ final class WallpaperProxyLoader: NSObject, AVAssetResourceLoaderDelegate {
     }
 }
 
-extension WallpaperService {
-    /// 从动态壁纸视频抽一帧原图作播放器静态背景（真 2K/4K，
-    /// 海报图低清时用）。带 6 秒超时、抽帧文件缓存复用、
-    /// 连败熔断；MoeWalls 直链是 octet-stream 附件头、抽帧
-    /// 必失败，直接跳过不试（旧逻辑 106 次全失败还逐张重试）。
-    nonisolated static func extractVideoFrame(_ item: WallpaperVideo) async -> WallpaperVideo? {
-        let source = staticSourceKey(host: item.url.host)
-        if item.url.host == "go.moewalls.com" {
-            ExtWallpaperCache.shared.markBroken("static:" + source, seconds: 6 * 3600)
-            AppLog.warn("壁纸", "该源视频直连抽帧不可用 来源=\(source)，整源熔断直接下一源/哲风缓存")
-            return nil
+// MARK: - 抽帧结果与真超时竞速
+// 旧写法 withTaskGroup + 6 秒超时子任务：group.next() 虽先
+// 拿到超时 nil，作用域仍等不响应取消的 gen.image 跑完才
+// 返回，实测两次抽帧耗 19.5s/26.5s（2026-12-14 日志）。
+// 改 continuation 一次性恢复：超时立即取消生成器并返回，
+// 迟到的生成结果直接丢弃，不再堵住换下一条/下一源。
+private enum FrameAttemptResult {
+    case image(CGImage)
+    case failed(String)
+    case timeout
+}
+
+private final class FrameResumeBox {
+    private let lock = NSLock()
+    private var done = false
+    private var continuation: CheckedContinuation<FrameAttemptResult, Never>?
+    private var pending: FrameAttemptResult?
+    func attach(_ cont: CheckedContinuation<FrameAttemptResult, Never>) {
+        lock.lock()
+        if let pending {
+            done = true
+            self.pending = nil
+            lock.unlock()
+            cont.resume(returning: pending)
+            return
         }
-        if ExtWallpaperCache.shared.isBroken("static:" + source) {
-            AppLog.info("壁纸", "抽帧源已熔断跳过 来源=\(source)")
-            return nil
+        continuation = cont
+        lock.unlock()
+    }
+    func resume(_ result: FrameAttemptResult) {
+        lock.lock()
+        guard !done else { lock.unlock(); return }
+        guard let cont = continuation else {
+            // 取消可能先于 attach 到达，先存结果等 attach。
+            if pending == nil { pending = result }
+            lock.unlock()
+            return
         }
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("player-static", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dest = dir.appendingPathComponent("frame-\(stableHash(item.url.absoluteString)).jpg")
-        if FileManager.default.fileExists(atPath: dest.path),
-           let (pw, ph) = imagePixelSize(dest), max(pw, ph) >= 2000 {
-            var out = item
-            out.url = dest; out.posterURL = dest; out.width = pw; out.height = ph
-            AppLog.info("壁纸", "播放器静态图 来源=\(source) 像素=\(pw)x\(ph) 复用=抽帧缓存")
-            return out
-        }
-        let asset = AVURLAsset(url: item.url, options: [
-            "AVURLAssetHTTPHeaderFieldsKey": [
-                "Referer": "https://www.looksets.com/",
-                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-            ],
-        ])
-        let gen = AVAssetImageGenerator(asset: asset)
-        gen.appliesPreferredTrackTransform = true
-        // 长边 2622 = 设备像素，够清晰且解码量远小于 4K 原帧。
-        gen.maximumSize = CGSize(width: 2622, height: 2622)
-        gen.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
-        gen.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
-        let time = CMTime(seconds: 1, preferredTimescale: 600)
-        // 6 秒超时：慢网抽帧不无限等，超时取消生成器走下一源。
-        let cg: CGImage? = await withTaskGroup(of: CGImage?.self) { group in
-            group.addTask { try? await gen.image(at: time).image }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
-                gen.cancelAllCGImageGeneration()
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
-        guard let cg, max(cg.width, cg.height) >= 2000 else {
-            let tripped = ExtWallpaperCache.shared.noteFailure(
-                "static:" + source, threshold: 2, seconds: 1800)
-            AppLog.warn("壁纸", "动态视频抽帧失败/超时 来源=\(source)\(tripped ? "，连败整源熔断30分钟直接下一源" : "，换下一条")")
-            return nil
-        }
-        ExtWallpaperCache.shared.clearFailure("static:" + source)
-        let written = await Task.detached(priority: .utility) { () -> Bool in
-            guard let destRef = CGImageDestinationCreateWithURL(dest as CFURL,
-                    "public.jpeg" as CFString, 1, nil) else { return false }
-            CGImageDestinationAddImage(destRef, cg,
-                [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
-            return CGImageDestinationFinalize(destRef)
-        }.value
-        guard written else { return nil }
-        var out = item
-        out.url = dest
-        out.posterURL = dest
-        out.width = cg.width
-        out.height = cg.height
-        AppLog.info("壁纸", "播放器静态图 来源=\(source) 像素=\(cg.width)x\(cg.height) 复用=新抽视频原帧")
-        return out
+        done = true
+        continuation = nil
+        lock.unlock()
+        cont.resume(returning: result)
     }
 }
+
+extension WallpaperService {
+    /// 单次生成：真超时竞速，超时取消生成器立即返回。
+    nonisolated static func generateFrame(_ gen: AVAssetImageGenerator,
+                                          at seconds: Double,
+                                          timeout: TimeInterval) async -> FrameAttemptResult {
+        let box = FrameResumeBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+            box.attach(cont)
+            Task {
+                do {
+                    let image = try await gen.image(
+                        at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+                    box.resume(.image(image))
+                } catch {
+                    box.resume(.failed(AppLog.scrub("\(error)")))
+                }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(max(0.1, timeout) * 1_000_000_000))
+                gen.cancelAllCGImageGeneration()
+                box.resume(.timeout)
+            }
+            }
+        } onCancel: {
+            gen.cancelAllCGImageGeneration()
+            box.resume(.failed("已取消（切歌）"))
+        }
+    }
+
+    /// 从动态壁纸视频抽一帧原图作播放器静态背景（真 2K/4K）。
+    /// 稳健策略（2026-12-14 日志根因见文件头）：
+    /// - 落盘帧缓存命中直接复用；成功帧落盘供下次/预抽复用。
+    /// - 全局串行抽帧，前台可抢占预抽；目录同步等后台任务
+    ///   在前台抽帧时暂停，不与远程 4K MP4 争带宽。
+    /// - 同一 asset 多时间点重试：先无限容差取最近关键帧
+    ///   （不用精确 seek 解码，远程最快），失败换 0 秒、
+    ///   再换 2.5 秒有限容差；总时限 deadline 内真超时。
+    /// - MoeWalls 走代理喂流抽帧（直链 octet-stream 不能直连）。
+    /// - 失败只冷却该条目 30 分钟；整源连败 6 条才短暂停
+    ///   5 分钟，不再 2 条失败熔断整源 30 分钟/6 小时。
+    /// - 长边上限 3840 不降到 2622：横屏帧竖屏 aspectFill
+    ///   裁切靠高度，2622 上限把 3840x2160 压成 2622x1475，
+    ///   竖屏再放大 1.8 倍必糊；原帧裁切只放大约 1.2 倍。
+    nonisolated static func extractVideoFrame(_ item: WallpaperVideo,
+                                              deadline: TimeInterval = 24,
+                                              prefetch: Bool = false) async -> WallpaperVideo? {
+        let source = staticSourceKey(host: item.url.host)
+        if let cached = cachedFrame(item) {
+            AppLog.info("壁纸", "播放器静态图 来源=\(source) 像素=\(cached.width)x\(cached.height) 复用=抽帧缓存\(prefetch ? "（预抽命中）" : "")")
+            return cached
+        }
+        if !prefetch, ExtWallpaperCache.shared.isBroken("static:" + source) {
+            AppLog.info("壁纸", "抽帧源短暂停跳过 来源=\(source)，直接下一源")
+            return nil
+        }
+        // 抢串行闸：前台等另一前台抽完（计入时限），预抽
+        // 抢不到直接放弃本轮预抽，不排队抢带宽。
+        let gateStart = Date()
+        while !ExtWallpaperCache.shared.tryBeginExtraction(prefetch: prefetch) {
+            if prefetch || Task.isCancelled { return nil }
+            if Date().timeIntervalSince(gateStart) > deadline {
+                AppLog.warn("壁纸", "抽帧排队超时 来源=\(source)，不记条目失败，换下一条")
+                return nil
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        defer { ExtWallpaperCache.shared.endExtraction(prefetch: prefetch) }
+        // 排队期间可能已被预抽抽好落盘，再查一次缓存。
+        if let cached = cachedFrame(item) {
+            AppLog.info("壁纸", "播放器静态图 来源=\(source) 像素=\(cached.width)x\(cached.height) 复用=抽帧缓存（排队后命中）")
+            return cached
+        }
+
+        let asset: AVURLAsset
+        if item.url.host == "go.moewalls.com" {
+            let proxy = WallpaperProxyLoader.shared.proxyURL(for: item.url)
+            asset = AVURLAsset(url: proxy)
+            asset.resourceLoader.setDelegate(WallpaperProxyLoader.shared,
+                                             queue: DispatchQueue(label: "colder.wallproxy.frame"))
+        } else {
+            let referer = source == "mylivewallpapers"
+                ? "https://mylivewallpapers.com/" : "https://www.looksets.com/"
+            asset = AVURLAsset(url: item.url, options: [
+                "AVURLAssetHTTPHeaderFieldsKey": [
+                    "Referer": referer,
+                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                ],
+                // 不要求精确时长/时序，远程资产少一轮全文件探测。
+                AVURLAssetPreferPreciseDurationAndTimingKey: false,
+            ])
+        }
+
+        let started = Date()
+        // (时间点, 容差秒数(nil=无限), 占剩余时限比例上限)
+        let attempts: [(Double, Double?, Double)] = [
+            (1.0, nil, 0.55),
+            (0.0, nil, 0.65),
+            (2.5, 2.5, 1.0),
+        ]
+        var lastFailure = "未知"
+        for (index, attempt) in attempts.enumerated() {
+            if Task.isCancelled {
+                AppLog.info("壁纸", "抽帧已取消（切歌）来源=\(source)，不记条目失败")
+                return nil
+            }
+            if prefetch, ExtWallpaperCache.shared.prefetchPreempted {
+                AppLog.info("壁纸", "预抽被前台抽帧抢占，放弃本轮预抽 来源=\(source)，不记条目失败")
+                return nil
+            }
+            let remaining = deadline - Date().timeIntervalSince(started)
+            guard remaining > 1 else { lastFailure = "总时限耗尽"; break }
+            let budget = max(2, remaining * attempt.2)
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 3840, height: 3840)
+            if let tol = attempt.1 {
+                gen.requestedTimeToleranceBefore = CMTime(seconds: tol, preferredTimescale: 600)
+                gen.requestedTimeToleranceAfter = CMTime(seconds: tol, preferredTimescale: 600)
+            } else {
+                // 无限容差：取最近关键帧，不精确 seek、不从
+                // 关键帧解码到指定秒，远程 MP4 最快出帧。
+                gen.requestedTimeToleranceBefore = .positiveInfinity
+                gen.requestedTimeToleranceAfter = .positiveInfinity
+            }
+            if prefetch { ExtWallpaperCache.shared.registerPrefetchGenerator(gen) }
+            let result = await generateFrame(gen, at: attempt.0, timeout: budget)
+            if prefetch { ExtWallpaperCache.shared.registerPrefetchGenerator(nil) }
+            let elapsed = Date().timeIntervalSince(started)
+            switch result {
+            case .image(let cg) where max(cg.width, cg.height) >= 2000:
+                let dest = frameDest(item)
+                let written = await Task.detached(priority: .utility) { () -> Bool in
+                    guard let destRef = CGImageDestinationCreateWithURL(dest as CFURL,
+                            "public.jpeg" as CFString, 1, nil) else { return false }
+                    CGImageDestinationAddImage(destRef, cg,
+                        [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
+                    return CGImageDestinationFinalize(destRef)
+                }.value
+                guard written else {
+                    lastFailure = "抽帧落盘失败"
+                    break
+                }
+                ExtWallpaperCache.shared.noteCachedFrame(stableHash(item.url.absoluteString))
+                ExtWallpaperCache.shared.clearFailure("static:" + source)
+                var out = item
+                out.url = dest
+                out.posterURL = dest
+                out.width = cg.width
+                out.height = cg.height
+                AppLog.info("壁纸", "播放器静态图 来源=\(source) 像素=\(cg.width)x\(cg.height) 复用=\(prefetch ? "预抽新帧落盘" : "新抽视频原帧") 第\(index + 1)次尝试 耗时=\(String(format: "%.1f", elapsed))s")
+                return out
+            case .image(let cg):
+                lastFailure = "帧像素不足 \(cg.width)x\(cg.height)"
+            case .failed(let reason):
+                lastFailure = reason
+            case .timeout:
+                lastFailure = "第\(index + 1)次尝试超时\(String(format: "%.0f", budget))s"
+            }
+            AppLog.warn("壁纸", "抽帧尝试失败 来源=\(source) 第\(index + 1)/\(attempts.count)次 时间点=\(attempt.0)s 容差=\(attempt.1.map { "\($0)s" } ?? "无限") 耗时=\(String(format: "%.1f", elapsed))s 原因=\(lastFailure)")
+            if lastFailure == "抽帧落盘失败" { break }
+        }
+        if Task.isCancelled {
+            AppLog.info("壁纸", "抽帧已取消（切歌）来源=\(source)，不记条目失败")
+            return nil
+        }
+        if prefetch, ExtWallpaperCache.shared.prefetchPreempted {
+            AppLog.info("壁纸", "预抽被前台抽帧抢占，放弃本轮预抽 来源=\(source)，不记条目失败")
+            return nil
+        }
+        // 只冷却该条目；整源连败 6 条才短暂停 5 分钟。
+        ExtWallpaperCache.shared.markItemBroken(item.url.absoluteString, seconds: 1800)
+        let tripped = ExtWallpaperCache.shared.noteFailure(
+            "static:" + source, threshold: 6, seconds: 300)
+        AppLog.warn("壁纸", "动态视频抽帧失败 来源=\(source) 原因=\(lastFailure)，该条目冷却30分钟换下一条\(tripped ? "；整源连败6条短暂停5分钟" : "")")
+        return nil
+    }
+}
+

@@ -41,6 +41,14 @@ final class NowPlayingCoordinator: ObservableObject {
     /// 正在飞的封面拉取属于哪首歌（在飞去重：同首歌最多一个 fetch 在跑）。
     private var artworkFetchInFlightTrackId: String?
     private var lastLoggedPlaying: Bool?
+    /// 定时关闭抑制：clearNowPlaying 后，在重新播放前所有
+    /// 合并式 writeNowPlaying 都不许把信息写回来（岛清不掉
+    /// 的根源：pause 触发的异步写在手动清除之后执行）。
+    private var nowPlayingSuppressed = false
+    /// 是否刚从后台回来（点岛启发式门：只在真进过后台且
+    /// 正在播放时回前台才进播放器页，暂停浏览时锁屏解锁
+    /// 不许把用户拽进播放器）。
+    private var enteredBackground = false
 
     func bind(store: PlaybackStore) {
         self.store = store
@@ -88,11 +96,17 @@ final class NowPlayingCoordinator: ObservableObject {
                     self.reassertRemoteCommands()
                     self.writeNowPlaying()
                     // 点系统灵动岛进 App：正在播放时直接进播放器页，
-                    // 不停音乐（系统岛点按只前台 App，无 URL 回调）。
-                    if let store = self.store, store.currentTrack != nil {
+                    // 不停音乐（系统岛点按只前台 App，无 URL 回调，
+                    // 与手动切回 App 无法区分）。旧代码只要有当前
+                    // 歌曲回前台就进播放器：暂停后锁屏解锁、切去
+                    // 回消息再回来都被拽走。收紧为真进过后台且
+                    // 正在播放才进（岛只在播放时常驻）。
+                    if self.enteredBackground, let store = self.store,
+                       store.currentTrack != nil, store.isPlaying {
                         ColderState.shared.showPlayer = true
-                        AppLog.info("锁屏", "回前台有当前歌曲，进播放器页（点岛入口）playing=\(store.isPlaying)")
+                        AppLog.info("锁屏", "回前台正在播放，进播放器页（点岛入口）")
                     }
+                    self.enteredBackground = false
                 }
             }
             .store(in: &cancellables)
@@ -103,6 +117,7 @@ final class NowPlayingCoordinator: ObservableObject {
             .sink { [weak self] _ in
                 Task { @MainActor in
                     guard let self else { return }
+                    self.enteredBackground = true
                     self.reassertRemoteCommands()
                     self.writeNowPlaying()
                     AppLog.info("锁屏", "进后台复写 Now Playing playing=\(self.store?.isPlaying ?? false) 有歌=\(self.store?.currentTrack != nil)")
@@ -126,6 +141,16 @@ final class NowPlayingCoordinator: ObservableObject {
     /// 首个请求立即排一次执行；执行中/已排队时再来的请求只置 pending，
     /// 不再排队；执行完若 pending 置位，再跑一次（最后状态 wins：本体
     /// 每次都从当前状态重建 info，不读旧快照）。不设 timer、不等窗口。
+    /// 定时关闭专用清除：置抑制位并清信息；之后合并式写
+    /// 在重新播放（isPlaying=true）前一律保持清除态。
+    func clearNowPlaying() {
+        nowPlayingSuppressed = true
+        writeNowPlayingPending = false
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
+        AppLog.info("锁屏", "Now Playing 已清除并抑制回写（定时关闭），系统岛消失")
+    }
+
     func writeNowPlaying() {
         writeNowPlayingPending = true
         guard writeNowPlayingTask == nil else { return }
@@ -139,6 +164,16 @@ final class NowPlayingCoordinator: ObservableObject {
     }
 
     private func writeNowPlayingBody() {
+        if nowPlayingSuppressed {
+            if store?.isPlaying == true {
+                nowPlayingSuppressed = false
+                AppLog.info("锁屏", "重新播放，解除 Now Playing 抑制")
+            } else {
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+                MPNowPlayingInfoCenter.default().playbackState = .stopped
+                return
+            }
+        }
         guard let store, let track = store.currentTrack else {
             // 音乐停止/App 关闭：清 Now Playing，系统岛随之消失。
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -165,7 +200,9 @@ final class NowPlayingCoordinator: ObservableObject {
             MPMediaItemPropertyTitle: track.title,
             // 持久 ID 让系统把这首歌与 colder 的 Now Playing 绑定，
             // 点灵动岛/锁屏卡时激活本 App 而不是无归属展开。
-            MPMediaItemPropertyPersistentID: NSNumber(value: UInt64(bitPattern: Int64(track.id.hashValue))),
+            // 稳定哈希（String.hashValue 每启动随机，持久 ID
+            // 名不副实）：FNV-1a 对 track.id 求值。
+            MPMediaItemPropertyPersistentID: NSNumber(value: Self.stableID(track.id)),
             MPNowPlayingInfoPropertyPlaybackRate: store.isPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyIsLiveStream: false,
@@ -203,6 +240,15 @@ final class NowPlayingCoordinator: ObservableObject {
             lastCoverURL = url.absoluteString
             Task { await fetchArtwork(for: track, isRetry: false) }
         }
+    }
+
+    private static func stableID(_ string: String) -> UInt64 {
+        var hash: UInt64 = 1469598103934665603
+        for byte in string.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return hash
     }
 
     // MARK: - 封面（切歌时解码一次）

@@ -94,8 +94,32 @@ final class AppleMusicPlayer {
         player.repeatMode = .none
         AppLog.info("AppleMusic", "setQueue storeIDs=\(storeIDs.count) 首 首个=\(storeIDs[0]) 起播前状态=\(playbackStateText)")
         player.setQueue(with: storeIDs)
-        let error: Error? = await withCheckedContinuation { cont in
-            player.prepareToPlay { cont.resume(returning: $0) }
+        // prepareToPlay 完成回调系统偶发不回（队列被 stop/
+        // 地区无曲时见过）：无超时会让 loadTask 永久挂起、
+        // pendingGeneration 不清，之后 resume 全被忽略。
+        // 10 秒封顶，超时按起播失败回落试听；迟到的回调
+        // 只恢复那个已放弃的 continuation，不再 play()。
+        // 不能用 TaskGroup 竞速：group 会等所有子任务结束，
+        // prepare 回调永不回时超时子任务赢了也出不了 group。
+        // 用 resume-once 竞速，迟到回调直接丢弃。
+        let prepareResult: String? = await withCheckedContinuation { cont in
+            let race = PrepareRace(cont)
+            player.prepareToPlay { error in
+                if let error {
+                    let ns = error as NSError
+                    race.finish("系统播放器准备失败（\(ns.domain) \(ns.code)）")
+                } else {
+                    race.finish(nil)
+                }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                race.finish("系统播放器准备超时（10 秒无回调）")
+            }
+        }
+        let error: Error? = prepareResult.map {
+            NSError(domain: "colder.applemusic", code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: $0])
         }
         guard token == startToken else {
             AppLog.info("AppleMusic", "旧 prepare 完成已丢弃 token=\(token) 当前=\(startToken)，不起播")
@@ -104,7 +128,7 @@ final class AppleMusicPlayer {
         if let error {
             let ns = error as NSError
             AppLog.warn("AppleMusic", "applicationMusicPlayer prepareToPlay 失败 域=\(ns.domain) 码=\(ns.code)：\(error.localizedDescription) 状态=\(playbackStateText)")
-            return "系统播放器准备失败（\(ns.domain) \(ns.code)）"
+            return error.localizedDescription
         }
         AppLog.info("AppleMusic", "prepareToPlay 成功 状态=\(playbackStateText) storeID=\(nowPlayingStoreID ?? "无")，调 play()")
         player.play()
@@ -187,5 +211,20 @@ final class AppleMusicPlayer {
     private func stopProgressTimer() {
         progressTimer?.invalidate()
         progressTimer = nil
+    }
+}
+
+/// prepareToPlay 与超时竞速的 resume-once 盒（回调队列不定，
+/// 用锁保证 continuation 只恢复一次）。
+private final class PrepareRace {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<String?, Never>?
+    init(_ cont: CheckedContinuation<String?, Never>) { self.cont = cont }
+    func finish(_ value: String?) {
+        lock.lock()
+        let c = cont
+        cont = nil
+        lock.unlock()
+        c?.resume(returning: value)
     }
 }

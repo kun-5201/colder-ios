@@ -260,7 +260,11 @@ final class KugouAPIService: PlatformService {
             AppLog.debug("酷狗", "网关响应 \(path) http=\(http.statusCode) status=\(Self.upstreamStatus(json)) error_code=\(Self.upstreamErrorCode(json)) 字节=\(data.count)")
             return KGResponse(httpStatus: http.statusCode, json: json, raw: data)
         } catch {
-            AppLog.warn("酷狗", "网关请求失败 \(path)：\(error.localizedDescription)")
+            if (error as? URLError)?.code == .cancelled || error is CancellationError {
+                AppLog.debug("酷狗", "网关请求已取消 \(path)，不报失败")
+            } else {
+                AppLog.warn("酷狗", "网关请求失败 \(path)：\(error.localizedDescription)")
+            }
             throw error
         }
     }
@@ -601,6 +605,9 @@ final class KugouAPIService: PlatformService {
 
     func deletePlaylist(_ playlist: Playlist) async throws {
         guard isLoggedIn else { throw colderError("酷狗未登录，先登录") }
+        if playlist.name.contains("我喜欢") || playlist.name.contains("默认收藏") {
+            throw colderError("《\(playlist.name)》是酷狗系统歌单，不能删除")
+        }
         if device.dfid == "-" { _ = await registerDevice() }
         var listId = playlist.kugouListId
         if listId.isEmpty || listId == "0" {
@@ -610,32 +617,70 @@ final class KugouAPIService: PlatformService {
         guard let lid = Int(listId), lid > 0 else {
             throw colderError("酷狗歌单缺 listid，刷新我的歌单后再删")
         }
-        func body(uidStr: Bool, lidStr: Bool) -> JVal {
-            .o([("userid", uidStr ? .s(login.userid) : .i(Int(login.userid) ?? 0)),
-                ("token", .s(login.token)),
-                ("listid", lidStr ? .s(String(lid)) : .i(lid)),
-                ("total_ver", .i(0)), ("type", .i(0)), ("source", .i(1))])
+        // 删除参数构造再核（2026-12-14 日志）：明文 JSON body
+        // {userid,token,listid,total_ver,type,source} 三路（换路径/
+        // 换字符串类型）全回 err=20010——delete_list 与云盘同族，
+        // body 必须是 AES 密文、params 带 RSA 加密的 {aes,uid,token}
+        // （大写 hex p）+ signParamsKey(秒) + 标准族 appid 1005/
+        // clientver 20489，x-router cloudlist.service.kugou.com，
+        // 回包 AES 解密。明文构造已删，不再无效重试。
+        let clienttime = Int(Date().timeIntervalSince1970)
+        let dataJSON = Self.jsonString(.o([
+            ("listid", .i(lid)),
+            ("total_ver", .i(0)),
+            ("type", .i(1)),
+        ]))
+        guard let aes = Self.aesEncryptJSON(dataJSON) else {
+            throw colderError("酷狗删除歌单请求加密失败")
+        }
+        let pJSON = Self.jsonString(.o([
+            ("aes", .s(aes.key)),
+            ("uid", .i(Int(login.userid) ?? 0)),
+            ("token", .s(login.token)),
+        ]))
+        guard let p = rsaPKCS1EncryptHex(pJSON)?.uppercased() else {
+            throw colderError("酷狗删除歌单请求加密失败")
+        }
+        let params: [String: String] = [
+            "clienttime": String(clienttime),
+            "key": Self.signParamsKey(data: String(clienttime)),
+            "last_area": "gztx",
+            "clientver": "20489",
+            "appid": "1005",
+            "last_time": String(clienttime),
+            "p": p,
+        ]
+        // body 形态：playlist_del 参考构造是 AES 密文 base64 文本；
+        // 云盘同族是密文字节。先文本、失败只补字节一试，不多打。
+        var bodies: [(String, Data)] = [("base64文本", Data(aes.base64.utf8))]
+        if let cipherBytes = Data(base64Encoded: aes.base64, options: .ignoreUnknownCharacters) {
+            bodies.append(("密文字节", cipherBytes))
         }
         var lastErr = ""
-        // err=20010 参数错误：userid/listid 字符串版多路试。
-        for (path, router, uidStr, lidStr) in [
-            ("/v2/delete_list", "cloudlist.service.kugou.com", false, false),
-            ("/cloudlist.service/v2/delete_list", nil, true, false),
-            ("/v2/delete_list", "cloudlist.service.kugou.com", true, true),
-        ] as [(String, String?, Bool, Bool)] {
+        for (form, bodyRaw) in bodies {
             do {
-                let res = try await gateway(path: path, method: "POST",
-                    params: ["last_time": String(Int(Date().timeIntervalSince1970)),
-                             "last_area": "gztx",
-                             "userid": login.userid, "token": login.token],
-                    body: body(uidStr: uidStr, lidStr: lidStr), xRouter: router)
-                let status = Self.upstreamStatus(res.json)
-                let err = Self.upstreamErrorCode(res.json)
-                let msg = cdFirstStr(res.json ?? [:], "error", "error_msg", "msg")
-                AppLog.info("歌单", "酷狗删除歌单《\(playlist.name)》\(path) http=\(res.httpStatus) status=\(status) err=\(err) msg=\(msg.isEmpty ? "无" : msg)")
+                let res = try await gateway(path: "/v2/delete_list", method: "POST",
+                                            params: params, bodyRaw: bodyRaw,
+                                            xRouter: "cloudlist.service.kugou.com")
+                let plain = Self.aesDecryptJSON(res.raw.base64EncodedString(), key: aes.key)
+                    ?? res.json
+                let status = Self.upstreamStatus(plain)
+                let err = Self.upstreamErrorCode(plain)
+                let msg = plain.map { cdFirstStr($0, "error", "error_msg", "msg", "errmsg") } ?? ""
+                AppLog.info("歌单", "酷狗删除歌单《\(playlist.name)》/v2/delete_list AES+RSA body=\(form) http=\(res.httpStatus) status=\(status) err=\(err) msg=\(msg.isEmpty ? "无" : msg) 回包解密=\(plain != nil)")
                 if res.httpStatus == 200, status == 1 { return }
-                lastErr = "\(path) http=\(res.httpStatus) status=\(status) err=\(err)"
-            } catch { lastErr = "\(path) \(error.localizedDescription)" }
+                lastErr = "/v2/delete_list body=\(form) http=\(res.httpStatus) status=\(status) err=\(err)\(msg.isEmpty ? "" : " msg=\(msg)")"
+                // 业务码明确（非 20010 参数类）时换 body 形态也不会
+                // 好，停；只有参数类拒绝才补字节形态一试。
+                if err != 20010 && err != 0 { break }
+            } catch {
+                if (error as? URLError)?.code == .cancelled || error is CancellationError {
+                    throw error
+                }
+                lastErr = "/v2/delete_list body=\(form) \(error.localizedDescription)"
+                AppLog.warn("歌单", "酷狗删除歌单 \(form) 请求失败：\(error.localizedDescription)")
+                break
+            }
         }
         throw colderError("酷狗删除歌单失败（\(lastErr)）")
     }
@@ -922,7 +967,29 @@ final class KugouAPIService: PlatformService {
             if candidates.isEmpty, let d = search["data"] as? [String: Any] {
                 candidates = (d["candidates"] as? [[String: Any]]) ?? []
             }
-            guard let first = candidates.first else { return [] }
+            guard !candidates.isEmpty else {
+                AppLog.warn("歌词", "酷狗歌词搜索无候选 《\(track.title)》")
+                return []
+            }
+            // 候选不盲选第一个：按歌手/歌名包含 + 时长接近打分
+            // （现场版/翻唱版候选常排前面，逐字时间轴对不上）。
+            func candidateScore(_ c: [String: Any]) -> Int {
+                var score = 0
+                let singer = cdStr(c, "singer")
+                let song = cdStr(c, "song")
+                if !singer.isEmpty, track.artist.contains(singer) || singer.contains(track.artist) { score += 30 }
+                if !song.isEmpty, track.title.contains(song) || song.contains(track.title) { score += 30 }
+                let durMs = cdInt(c, "duration")
+                if durMs > 0, track.duration > 0 {
+                    let diff = abs(Double(durMs) / 1000 - track.duration)
+                    if diff <= 3 { score += 20 } else if diff <= 8 { score += 10 }
+                    else if diff > 20 { score -= 30 }
+                }
+                return score
+            }
+            let ranked = candidates.sorted { candidateScore($0) > candidateScore($1) }
+            let first = ranked[0]
+            AppLog.info("歌词", "酷狗歌词候选 \(candidates.count) 个 选歌手=\(cdStr(first, "singer")) 歌名=\(cdStr(first, "song")) 时长ms=\(cdInt(first, "duration")) 分数=\(candidateScore(first))")
             let id = cdStrOrNum(first, "id")
             let accesskey = cdStr(first, "accesskey")
             guard !id.isEmpty, !accesskey.isEmpty else { return [] }
@@ -970,6 +1037,7 @@ final class KugouAPIService: PlatformService {
             AppLog.info("歌词", "酷狗 KRC 逐字 \(lines.count) 行")
             return lines.isEmpty ? parseLRC(krcToLrc(decoded)) : lines
         } catch {
+            AppLog.warn("歌词", "酷狗歌词失败：\(error.localizedDescription) 《\(track.title)》")
             return []
         }
     }
@@ -1211,6 +1279,7 @@ final class KugouAPIService: PlatformService {
         // 「我的喜欢」等行里常没封面字段：拿歌单第一首的封面补头像，
         // 不留蓝占位。只补无封面的（最多几个），失败留空不挡列表。
         for i in playlists.indices where playlists[i].coverURL == nil {
+            if Task.isCancelled { break }
             if let first = (try? await playlistTracks(playlists[i]))?.first,
                let cover = first.coverURL {
                 playlists[i].coverURL = cover
@@ -1312,7 +1381,11 @@ final class KugouAPIService: PlatformService {
                 if tracks.isEmpty {
                     throw playlistNetworkFailure(interface, kind: .playlistTracks, error: error)
                 }
-                AppLog.warn("酷狗歌单", "歌单歌曲 \(interface) 第\(page + 1)页请求失败，保留已取 \(tracks.count) 首：\(error.localizedDescription)")
+                if (error as? URLError)?.code == .cancelled || error is CancellationError {
+                    AppLog.debug("酷狗歌单", "歌单歌曲 \(interface) 第\(page + 1)页已取消，保留已取 \(tracks.count) 首")
+                } else {
+                    AppLog.warn("酷狗歌单", "歌单歌曲 \(interface) 第\(page + 1)页请求失败，保留已取 \(tracks.count) 首：\(error.localizedDescription)")
+                }
                 break
             }
             guard Self.upstreamStatus(res.json) == 1 else {

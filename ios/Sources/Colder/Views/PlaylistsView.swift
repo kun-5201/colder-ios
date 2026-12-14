@@ -25,6 +25,11 @@ struct PlaylistsView: View {
     @State private var crudMessage: String?
     @State private var crudPlatform: Platform?
     @State private var crudBusy = false
+    /// reload 串行化：进页 onAppear + task(id:) + 新建/删除后强制
+    /// 刷新曾并发打同一平台，后到的把先到的顶成 cancelled 刷屏；
+    /// 在跑时只记一笔待刷新，跑完再补一轮，不并发。
+    @State private var reloadInFlight = false
+    @State private var reloadPendingForce = false
 
     private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
 
@@ -63,6 +68,14 @@ struct PlaylistsView: View {
                     HStack {
                         sectionTitle("我的歌单")
                         Spacer()
+                        if platform == .bodian {
+                            // 波点暂无新建歌单接口：如实提示，不给假入口。
+                            Text("波点暂无新建歌单接口")
+                                .font(.custom("Kun2017-Regular", size: 13))
+                                .foregroundStyle(.secondary)
+                                .padding(.trailing, 20)
+                                .padding(.top, 16)
+                        } else {
                         Button { newName = ""; showCreate = true } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "plus")
@@ -76,6 +89,7 @@ struct PlaylistsView: View {
                         .buttonStyle(.plain)
                         .padding(.trailing, 20)
                         .padding(.top, 16)
+                        }
                     }
                     if let crudMessage, crudPlatform == platform {
                         Text(crudMessage)
@@ -131,6 +145,25 @@ struct PlaylistsView: View {
             }
         } message: {
             Text("确定删除《\(deleteTarget?.name ?? "")》？删了不能恢复")
+        }
+    }
+
+    /// 能不能删：波点暂无删除接口；Apple 只有资料库歌单（lib:）
+    /// 能删，资料库歌曲/最近播放/目录歌单不能；酷狗/汽水「我喜欢」
+    /// 是系统歌单不能删。不给假入口，点了必然失败的菜单不出现。
+    private func canDelete(_ playlist: Playlist) -> Bool {
+        switch playlist.platform {
+        case .bodian:
+            return false
+        case .apple:
+            return playlist.sid.hasPrefix("lib:")
+        case .kugou:
+            return !playlist.name.contains("我喜欢")
+                && !playlist.name.contains("默认收藏")
+        case .qishui:
+            return playlist.qishuiType != 1
+        default:
+            return true
         }
     }
 
@@ -234,7 +267,7 @@ struct PlaylistsView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
                 .contextMenu {
-                    if deletable {
+                    if deletable && canDelete(playlist) {
                         Button(role: .destructive) { deleteTarget = playlist } label: {
                             Label("删除歌单", systemImage: "trash")
                         }
@@ -323,14 +356,34 @@ struct PlaylistsView: View {
     private func reload(force: Bool = false) async {
         let key = "\(platform.rawValue):\(state.auth.isLoggedIn(platform))"
         if !force && key == lastLoadKey { return }
-        lastLoadKey = key
-        isLoading = true
-        myError = nil
-        recommendedError = nil
-        await state.loadPlaylists(for: platform)
-        myError = ColderLoadErrors.message(platform: platform, kind: .myPlaylists)
-        recommendedError = ColderLoadErrors.message(platform: platform, kind: .recommendedPlaylists)
-        isLoading = false
+        if reloadInFlight {
+            // 已有一轮在跑：只记待刷新（切平台/强制刷新都要补一轮），
+            // 不并发打同一平台把先到请求顶成 cancelled。
+            if force || key != lastLoadKey { reloadPendingForce = true }
+            return
+        }
+        reloadInFlight = true
+        defer { reloadInFlight = false }
+        var force = force
+        while true {
+            let key = "\(platform.rawValue):\(state.auth.isLoggedIn(platform))"
+            if force || key != lastLoadKey {
+                lastLoadKey = key
+                isLoading = true
+                myError = nil
+                recommendedError = nil
+                await state.loadPlaylists(for: platform)
+                myError = ColderLoadErrors.message(platform: platform, kind: .myPlaylists)
+                recommendedError = ColderLoadErrors.message(platform: platform, kind: .recommendedPlaylists)
+                isLoading = false
+            }
+            if reloadPendingForce {
+                reloadPendingForce = false
+                force = true
+                continue
+            }
+            break
+        }
     }
 }
 
@@ -409,11 +462,15 @@ private struct PlaylistCoverView: View {
     }
 }
 
-/// 歌单封面加载器：NSCache 内存缓存；单 URL 最多试 3 次（间隔递增），
-/// 校验回包是图片数据才算成功。只记失败域名，不记完整 URL 参数。
+/// 歌单封面加载器：NSCache 内存缓存 + 磁盘缓存；候选址顺序与
+/// 证书熔断共用 Components 的 coverCandidateURLs/CoverHostBreaker
+/// （kwcdn 证书无效先走 kuwo.cn 直域，坏 host 熔断 30 分钟只记
+/// 一次日志，不逐张重试刷屏）；失败 URL 负缓存 10 分钟；滑动
+/// 取消静默停。只记失败域名，不记完整 URL 参数。
 private actor PlaylistCoverLoader {
     static let shared = PlaylistCoverLoader()
     private let cache = NSCache<NSURL, UIImage>()
+    private var failedUntil: [URL: Date] = [:]
 
     func image(for url: URL) async -> UIImage? {
         if let hit = cache.object(forKey: url as NSURL) { return hit }
@@ -425,25 +482,11 @@ private actor PlaylistCoverLoader {
             AppLog.debug("缓存", "歌单封面缓存命中 \(AppLog.safeURL(url))")
             return img
         }
-        // img1.kwcdn.kuwo.cn 证书无效真机整片封面失败（2026-12-13
-        // 日志）：原址失败后试 http 与 kuwo.cn 直域；滑动取消
-        // （URLError.cancelled）直接停，不重试刷日志。
-        var candidates = [url]
-        if var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            if comps.scheme == "https" {
-                var http = comps; http.scheme = "http"
-                if let u = http.url { candidates.append(u) }
-            }
-            if let host = comps.host, host.contains("kwcdn.") {
-                comps.host = host.replacingOccurrences(of: "kwcdn.", with: "")
-                if let u = comps.url { candidates.append(u) }
-                comps.scheme = "http"
-                if let u = comps.url { candidates.append(u) }
-            }
-        }
-        var seen = Set<URL>()
-        candidates = candidates.filter { seen.insert($0).inserted }
-        for candidate in candidates {
+        if let until = failedUntil[url], until > Date() { return nil }
+        for candidate in coverCandidateURLs(for: url) {
+            let scheme = candidate.scheme ?? "https"
+            let host = candidate.host ?? "?"
+            if CoverHostBreaker.isBroken(scheme: scheme, host: host) { continue }
             for attempt in 0..<2 {
                 if attempt > 0 {
                     try? await Task.sleep(nanoseconds: 600_000_000)
@@ -456,17 +499,27 @@ private actor PlaylistCoverLoader {
                     if http == 200, let img = UIImage(data: data) {
                         cache.setObject(img, forKey: url as NSURL)
                         ColderDiskCache.store(data, kind: .cover, key: key)
+                        failedUntil.removeValue(forKey: url)
                         return img
                     }
-                    AppLog.warn("封面", "歌单封面加载失败 host=\(candidate.host ?? "?") http=\(http) 第\(attempt + 1)次")
+                    // 只有 429/5xx 同址重试一次；其余换候选址，不刷日志。
+                    if (http == 429 || http >= 500), attempt == 0 { continue }
+                    AppLog.debug("封面", "歌单封面加载失败 host=\(host) http=\(http)，换候选址")
+                    break
                 } catch {
-                    if error is CancellationError
-                        || (error as? URLError)?.code == .cancelled { return nil }
-                    AppLog.warn("封面", "歌单封面请求失败 host=\(candidate.host ?? "?") 第\(attempt + 1)次：\(error.localizedDescription)")
-                    break // 证书/网络类错误同址重试无用，换候选址
+                    if isCoverCancelled(error) { return nil }
+                    if isCoverCertError(error) {
+                        if CoverHostBreaker.markCertFailed(scheme: scheme, host: host) {
+                            AppLog.warn("封面", "歌单封面 host=\(host) 证书校验失败，熔断 30 分钟改走备用域名（不绕过证书校验）")
+                        }
+                    } else {
+                        AppLog.debug("封面", "歌单封面请求失败 host=\(host)：\(error.localizedDescription)，换候选址")
+                    }
+                    break
                 }
             }
         }
+        failedUntil[url] = Date().addingTimeInterval(10 * 60)
         return nil
     }
 }

@@ -95,7 +95,7 @@ final class PlaybackStore: ObservableObject {
     func setSleepTimer(minutes: Int?) {
         sleepTask?.cancel(); sleepTask = nil
         sleepAfterCurrent = false
-        guard let minutes else {
+        guard let minutes, minutes > 0 else {
             sleepDeadline = nil
             AppLog.info("播放", "定时关闭已取消")
             return
@@ -124,8 +124,10 @@ final class PlaybackStore: ObservableObject {
         sleepAfterCurrent = false
         AppLog.info("播放", "定时关闭到时，暂停并清锁屏控制器")
         pause()
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        MPNowPlayingInfoCenter.default().playbackState = .stopped
+        // 不能直接清 nowPlayingInfo：pause() 触发的合并式
+        // writeNowPlaying 是异步 Task，稍后会把信息写回来，
+        // 岛清不掉。走 coordinator 的抑制式清除。
+        nowPlaying.clearNowPlaying()
     }
 
     private var listenedTrack: Track?
@@ -191,6 +193,12 @@ final class PlaybackStore: ObservableObject {
     /// 不许把旧引擎拉起来，pause 则推进代际把在飞起播作废。
     private var pendingGeneration: Int?
     private var amPreviewChecked = false
+    /// 卡顿恢复：当前 item 的 stall 次数与恢复任务（见
+    /// handleStalled）。换 item/切歌清零。
+    private var stallCount = 0
+    private var stallRecoveryTask: Task<Void, Never>?
+    /// 整首缓存下载任务：等缓冲充足再下，不与流播抢带宽。
+    private var cacheDownloadTask: Task<Void, Never>?
     private var audioSessionActivated = false
     private var wasPlayingBeforeInterruption = false
 
@@ -206,6 +214,10 @@ final class PlaybackStore: ObservableObject {
         isShuffled = UserDefaults.standard.bool(forKey: Self.shuffleKey)
         configureAudioSession()
         player.volume = Float(volume)
+        // 卡顿策略：等缓冲够再起播/续播（默认也是 true，写死
+        // 防以后改动误关）；item 侧 preferredForwardBufferDuration
+        // 与暂停预缓冲在 startPlayback 设置。
+        player.automaticallyWaitsToMinimizeStalling = true
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
             queue: .main
@@ -542,7 +554,7 @@ final class PlaybackStore: ObservableObject {
     /// 随机/循环变了，系统引擎的队列段要按新规则重拼（保进度重起）。
     private func rebuildAppleMusicQueueIfNeeded() {
         guard usingAppleMusicPlayer, currentTrack?.platform == .apple else { return }
-        loadCurrent(resumeAt: currentTime)
+        loadCurrent(resumeAt: currentTime, autoplay: isPlaying)
     }
 
     func setVolume(_ value: Double) {
@@ -708,6 +720,11 @@ final class PlaybackStore: ObservableObject {
         loadTask = nil
         lyricsTask?.cancel()
         lyricsTask = nil
+        stallRecoveryTask?.cancel()
+        stallRecoveryTask = nil
+        stallCount = 0
+        cacheDownloadTask?.cancel()
+        cacheDownloadTask = nil
         return generation
     }
 
@@ -745,11 +762,12 @@ final class PlaybackStore: ObservableObject {
             AppLog.info("音质", "Apple Music 音质由系统按订阅决定，不重取链")
             return
         }
-        AppLog.info("音质", "切档重取链 档位=\(AudioQuality.current.displayName) 进度=\(Int(currentTime))s")
-        loadCurrent(resumeAt: currentTime)
+        AppLog.info("音质", "切档重取链 档位=\(AudioQuality.current.displayName) 进度=\(Int(currentTime))s 播放中=\(isPlaying)")
+        // 保进度也保暂停态：暂停时切档不许自己响起来。
+        loadCurrent(resumeAt: currentTime, autoplay: isPlaying)
     }
 
-    private func loadCurrent(resumeAt: Double = 0) {
+    private func loadCurrent(resumeAt: Double = 0, autoplay: Bool = true) {
         guard queue.indices.contains(queueIndex) else {
             AppLog.warn("播放", "loadCurrent 队列下标越界 index=\(queueIndex) count=\(queue.count)")
             return
@@ -765,11 +783,16 @@ final class PlaybackStore: ObservableObject {
         let gen = advanceGeneration()
         pendingGeneration = gen
         AppLog.info("播放", "引擎仲裁 gen=\(gen) 双引擎已停，待起播 \(track.platform.displayName)《\(track.title)》")
+        // 同一首重取链（切档/重试/回前台续播）：歌词保留不
+        // 清空重拉，免得切档后歌词消失十几秒等跨平台搜索。
+        let sameTrack = currentTrack?.id == track.id
         currentTrack = track
         currentTime = resumeAt
         duration = (track.duration.isFinite && track.duration > 0) ? min(track.duration, 86400) : 0
-        lyrics = []
-        currentLyricIndex = -1
+        if !sameTrack || lyrics.isEmpty {
+            lyrics = []
+            currentLyricIndex = -1
+        }
         errorMessage = nil
         streamQuality = nil
         isFromLX = false
@@ -781,7 +804,12 @@ final class PlaybackStore: ObservableObject {
         lastFailedItemID = nil
         nowPlaying.writeNowPlaying()
 
-        fetchLyrics(track: track, gen: gen)
+        if !sameTrack || lyrics.isEmpty {
+            fetchLyrics(track: track, gen: gen)
+        } else {
+            AppLog.info("歌词", "同一首重取链，保留现有歌词 \(lyrics.count) 行不重拉")
+            updateLyricIndex()
+        }
 
         loadTask = Task { [weak self] in
             guard let self else { return }
@@ -789,10 +817,10 @@ final class PlaybackStore: ObservableObject {
                 // Apple Music 先走系统整首引擎；失败/地区无曲才回落试听，
                 // 原因写进界面，不假装整首。落雪不兜底 Apple Music。
                 if let reason = await self.startAppleMusicTrack(
-                    track: track, gen: gen, resumeAt: resumeAt) {
+                    track: track, gen: gen, resumeAt: resumeAt, autoplay: autoplay) {
                     guard gen == self.generation, self.currentTrack?.id == track.id else { return }
                     AppLog.warn("AppleMusic", "整首起播未成：\(reason)，回落 30 秒试听")
-                    await self.loadViaStream(track: track, gen: gen, resumeAt: 0)
+                    await self.loadViaStream(track: track, gen: gen, resumeAt: 0, autoplay: autoplay)
                     if gen == self.generation, self.isPlaying {
                         self.errorMessage = "\(reason)，已回落 30 秒试听"
                     }
@@ -803,7 +831,7 @@ final class PlaybackStore: ObservableObject {
                 }
                 return
             }
-            await self.loadViaStream(track: track, gen: gen, resumeAt: resumeAt)
+            await self.loadViaStream(track: track, gen: gen, resumeAt: resumeAt, autoplay: autoplay)
             if gen == self.generation {
                 self.pendingGeneration = nil
                 self.loadTask = nil
@@ -839,7 +867,7 @@ final class PlaybackStore: ObservableObject {
     }
 
     /// 取链编排：官方 → 云盘匹配 → 落雪兜底（Apple Music 只走官方试听）。
-    private func loadViaStream(track: Track, gen: Int, resumeAt: Double) async {
+    private func loadViaStream(track: Track, gen: Int, resumeAt: Double, autoplay: Bool = true) async {
             // 取链编排：官方 → 云盘匹配 → 落雪兜底。
             var info: StreamInfo?
             var viaCloud = false
@@ -855,7 +883,7 @@ final class PlaybackStore: ObservableObject {
                 self.streamQuality = track.platform == .apple ? "试听30秒（缓存）" : "缓存"
                 self.isFromLX = false
                 self.isFromCloud = false
-                self.startPlayback(url: file, track: track, gen: gen, resumeAt: resumeAt)
+                self.startPlayback(url: file, track: track, gen: gen, resumeAt: resumeAt, autoplay: autoplay)
                 return
             }
             if let resolver = self.streamResolver {
@@ -915,32 +943,72 @@ final class PlaybackStore: ObservableObject {
             self.isFromLX = info.fromLX
             self.isFromCloud = viaCloud
             AppLog.info("音质", "实际档=\(info.quality.isEmpty ? "未知" : info.quality) 选档=\(AudioQuality.current.displayName) 来源=\(info.fromLX ? "落雪" : (viaCloud ? "云盘" : "官方"))")
-            self.startPlayback(url: info.url, track: track, gen: gen, resumeAt: resumeAt)
+            self.startPlayback(url: info.url, track: track, gen: gen, resumeAt: resumeAt, autoplay: autoplay)
             if info.fromLX, let officialError {
                 // 有会员还走自定义源必须说明原因，不静默兜底
                 self.errorMessage = "官方取链失败（\(officialError.localizedDescription)），已转自定义源"
             }
-            // 播过的自动缓存：后台下载整首落盘（开关开才下），
-            // 下次同歌同档直接命中；超限按 lizikun LRU 清理。
+            // 播过的自动缓存：整首落盘（开关开才下），下次同歌
+            // 同档直接命中。2026-12-14 日志：起播即整首下载与
+            // 流播同链抢带宽，播放 stalled 3 次。改等缓冲领先
+            // 进度 60 秒（或暂停/接近播完）再下，切歌取消。
             if track.platform != .apple, ColderDiskCache.isEnabled,
                info.url.scheme == "http" || info.url.scheme == "https" {
-                let src = info.url
-                Task.detached(priority: .background) {
-                    do {
-                        let (tmp, resp) = try await URLSession.shared.download(from: src)
-                        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return }
-                        ColderDiskCache.storeFile(at: tmp, kind: .audio, key: cacheKey)
-                        AppLog.info("缓存", "歌曲音频已缓存 《\(track.title)》 现占用=\(ColderDiskCache.formatBytes(ColderDiskCache.totalBytes()))")
-                    } catch {
-                        AppLog.debug("缓存", "歌曲音频缓存下载失败 《\(track.title)》")
-                    }
+                scheduleCacheDownload(url: info.url, track: track,
+                                      cacheKey: cacheKey, gen: gen)
+            }
+    }
+
+    /// 当前 item 已缓冲到的最远时间（秒），无缓冲回 0。
+    private func bufferedAheadSeconds() -> Double {
+        guard let item = player.currentItem else { return 0 }
+        var end = 0.0
+        for range in item.loadedTimeRanges {
+            let r = range.timeRangeValue
+            end = max(end, r.start.seconds + r.duration.seconds)
+        }
+        return end.isFinite ? end : 0
+    }
+
+    /// 整首缓存下载延后：缓冲领先 60 秒/暂停/剩不到 30 秒
+    /// 才开始，不与流播抢带宽（stall 主因之一）。最多等
+    /// 3 分钟，仍不满足就放弃本轮（下次播再缓存）。
+    private func scheduleCacheDownload(url: URL, track: Track, cacheKey: String, gen: Int) {
+        cacheDownloadTask?.cancel()
+        cacheDownloadTask = Task { @MainActor [weak self] in
+            var ready = false
+            for _ in 0..<36 {
+                guard let self, gen == self.generation,
+                      self.currentTrack?.id == track.id, !Task.isCancelled else { return }
+                let ahead = self.bufferedAheadSeconds() - self.currentTime
+                let remain = self.duration > 0 ? self.duration - self.currentTime : 999
+                if ahead >= 60 || !self.isPlaying || remain <= 30 {
+                    ready = true
+                    AppLog.info("缓存", "开始整首缓存下载 《\(track.title)》 缓冲领先=\(Int(max(0, ahead)))s 播放中=\(self.isPlaying)")
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+            guard ready, !Task.isCancelled else {
+                AppLog.info("缓存", "缓冲一直不足，放弃本轮整首缓存 《\(track.title)》")
+                return
+            }
+            do {
+                let (tmp, resp) = try await URLSession.shared.download(from: url)
+                guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return }
+                ColderDiskCache.storeFile(at: tmp, kind: .audio, key: cacheKey)
+                AppLog.info("缓存", "歌曲音频已缓存 《\(track.title)》 现占用=\(ColderDiskCache.formatBytes(ColderDiskCache.totalBytes()))")
+            } catch {
+                if !Task.isCancelled {
+                    AppLog.debug("缓存", "歌曲音频缓存下载失败 《\(track.title)》")
                 }
             }
+        }
     }
 
     /// 把地址交给 AVPlayer 并起播。非 http/https/代理 scheme 的地址直接
     /// 拒掉并报错（进 AVPlayer 也只会把失败推迟到 item failed）。
-    private func startPlayback(url: URL, track: Track, gen: Int, resumeAt: Double = 0) {
+    private func startPlayback(url: URL, track: Track, gen: Int, resumeAt: Double = 0, autoplay: Bool = true) {
         guard gen == generation, currentTrack?.id == track.id else {
             AppLog.info("播放", "旧代际 AV 起播丢弃 gen=\(gen) 当前=\(generation)")
             return
@@ -968,6 +1036,11 @@ final class PlaybackStore: ObservableObject {
             asset.resourceLoader.setDelegate(proxyLoader, queue: .main)
         }
         let item = AVPlayerItem(asset: asset)
+        // 预缓冲：目标领先缓冲 20 秒，暂停时也允许用网络预拉
+        // （切档保进度/暂停恢复时不从零缓冲）。本地文件无碍。
+        item.preferredForwardBufferDuration = 20
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        stallCount = 0
         observe(item: item, gen: gen)
         let oldProxyURL = currentProxyURL
         player.replaceCurrentItem(with: item)
@@ -979,14 +1052,35 @@ final class PlaybackStore: ObservableObject {
         currentProxyURL = url.scheme == AudioProxyLoader.scheme ? url : nil
         player.volume = Float(max(0, min(1, volume)))
         ensureAudioSessionActive()
-        if resumeAt > 1 {
-            player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600),
-                        toleranceBefore: .zero, toleranceAfter: .zero)
-        }
-        AppLog.info("播放", "已装载 item，调 play()")
-        player.play()
-        isPlaying = true
         errorMessage = nil
+        if resumeAt > 1 {
+            // 先 seek 到位再 play：旧写法 seek 与 play 并发，
+            // 切档/续播会先从 0 响一截再跳到进度处。seek 容差
+            // 放宽到 0.5 秒（零容差在未缓冲段要等关键帧拉取，
+            // 是切档后长时间无声的原因之一）。
+            AppLog.info("播放", "已装载 item，seek 到 \(Int(resumeAt))s 后\(autoplay ? "起播" : "保持暂停")")
+            isPlaying = autoplay
+            player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600),
+                        toleranceBefore: CMTime(seconds: 0.5, preferredTimescale: 600),
+                        toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600)) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, gen == self.generation,
+                          self.player.currentItem === item else { return }
+                    if autoplay, self.isPlaying {
+                        self.player.play()
+                        AppLog.info("播放", "seek 到位，调 play()")
+                    }
+                    self.nowPlaying.writeNowPlaying()
+                }
+            }
+        } else if autoplay {
+            AppLog.info("播放", "已装载 item，调 play()")
+            player.play()
+            isPlaying = true
+        } else {
+            AppLog.info("播放", "已装载 item，保持暂停（切档保暂停态）")
+            isPlaying = false
+        }
         nowPlaying.writeNowPlaying()
     }
 
@@ -1033,8 +1127,11 @@ final class PlaybackStore: ObservableObject {
         })
         itemObservers.append(NotificationCenter.default.addObserver(
             forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
-        ) { _ in
-            AppLog.warn("播放", "播放卡顿（stalled）")
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, gen == self.generation else { return }
+                self.handleStalled(item: item, gen: gen)
+            }
         })
     }
 
@@ -1043,6 +1140,55 @@ final class PlaybackStore: ObservableObject {
         itemStatusObserver = nil
         for observer in itemObservers { NotificationCenter.default.removeObserver(observer) }
         itemObservers = []
+    }
+
+    /// 卡顿恢复（2026-12-14 日志 stalled 3 次只记日志无人
+    /// 处理）：先等 2.5 秒自愈（automaticallyWaits 缓冲够会
+    /// 自己续）；仍 waiting 第 1 次补 play()，第 2 次原地
+    /// seek 强制重拉 Range，第 3 次起直链转音频代理保进度
+    /// 重拉（代理没试过才转）。用户已暂停/切歌不干预。
+    private func handleStalled(item: AVPlayerItem, gen: Int) {
+        stallCount += 1
+        let count = stallCount
+        let reason = player.reasonForWaitingToPlay?.rawValue ?? "-"
+        AppLog.warn("播放", "播放卡顿（stalled）第\(count)次 进度=\(Int(currentTime))s 缓冲到=\(Int(bufferedAheadSeconds()))s 等待原因=\(reason)")
+        stallRecoveryTask?.cancel()
+        stallRecoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self, !Task.isCancelled, gen == self.generation,
+                  self.player.currentItem === item, self.isPlaying,
+                  let track = self.currentTrack else { return }
+            guard self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else {
+                AppLog.info("播放", "卡顿已自愈 进度=\(Int(self.currentTime))s")
+                return
+            }
+            if count >= 3, !self.proxyTried,
+               let direct = self.currentDirectURL,
+               direct.scheme == "http" || direct.scheme == "https" {
+                self.proxyTried = true
+                let source = (self.isFromLX || self.isFromCloud) ? "lx" : track.platform.rawValue
+                AppLog.warn("播放", "卡顿 \(count) 次未愈，直链转音频代理保进度重拉 source=\(source) 进度=\(Int(self.currentTime))s")
+                let proxyURL = self.proxyLoader.proxyURL(for: direct, source: source)
+                self.startPlayback(url: proxyURL, track: track, gen: gen,
+                                   resumeAt: self.currentTime)
+                return
+            }
+            if count >= 2 {
+                let t = self.currentTime
+                AppLog.warn("播放", "卡顿未愈，原地 seek 重拉 进度=\(Int(t))s")
+                self.player.seek(to: CMTime(seconds: t, preferredTimescale: 600),
+                                 toleranceBefore: CMTime(seconds: 0.5, preferredTimescale: 600),
+                                 toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600)) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, gen == self.generation, self.isPlaying else { return }
+                        self.player.play()
+                    }
+                }
+            } else {
+                AppLog.info("播放", "卡顿未愈，补 play()")
+                self.player.play()
+            }
+        }
     }
 
     /// 地址进了播放器才发现是死的（防盗链 403 / CDN 抽风 / 解码失败）：
@@ -1073,7 +1219,7 @@ final class PlaybackStore: ObservableObject {
             let source = (isFromLX || isFromCloud) ? "lx" : track.platform.rawValue
             AppLog.warn("播放", "直链播放失败，自动走音频代理重试一次 source=\(source) 地址=\(AppLog.safeURL(direct))")
             let proxyURL = proxyLoader.proxyURL(for: direct, source: source)
-            startPlayback(url: proxyURL, track: track, gen: gen)
+            startPlayback(url: proxyURL, track: track, gen: gen, resumeAt: currentTime)
             return
         }
         if !isFromLX, !isFromCloud, !officialFailureFallbackTried {
@@ -1108,7 +1254,8 @@ final class PlaybackStore: ObservableObject {
                 self.isFromLX = fallback.fromLX
                 self.isFromCloud = viaCloud
                 self.proxyTried = false
-                self.startPlayback(url: fallback.url, track: track, gen: gen)
+                self.startPlayback(url: fallback.url, track: track, gen: gen,
+                                   resumeAt: self.currentTime)
                 self.errorMessage = "官方直链播放失败（\(reason)），已转\(fallback.fromLX ? "自定义源" : "云盘")"
             }
             return
@@ -1172,7 +1319,7 @@ final class PlaybackStore: ObservableObject {
     /// 一次请求，慢、易被取消、404 还会误挡系统本可播的歌（日志
     /// catalog cancelled 多、整首从未真正起播）；直接 setQueue，
     /// 系统真进 playing 才算成，失败原因带状态码回落试听。
-    private func startAppleMusicTrack(track: Track, gen: Int, resumeAt: Double) async -> String? {
+    private func startAppleMusicTrack(track: Track, gen: Int, resumeAt: Double, autoplay: Bool = true) async -> String? {
         let storeID = track.sid
         // store id 必须是纯数字 catalog id；album:/playlist:/lib:/
         // 资料库 i. 开头等 id 喂给 setQueue 只会静默失败。
@@ -1236,7 +1383,13 @@ final class PlaybackStore: ObservableObject {
         isFromCloud = false
         errorMessage = nil
         if resumeAt > 1 { am.seek(to: resumeAt) }
-        isPlaying = true
+        if !autoplay {
+            // 切档/重拼队列时原本暂停：系统引擎起播验证后立刻
+            // 停在进度处，不许自己响（pause 不推进代际）。
+            am.pause()
+            AppLog.info("AppleMusic", "整首已装载保持暂停 进度=\(Int(resumeAt))s")
+        }
+        isPlaying = autoplay
         nowPlaying.writeNowPlaying()
         AppLog.info("AppleMusic", "整首已起播 《\(track.title)》 系统状态=\(am.playbackStateText) storeID=\(am.nowPlayingStoreID ?? "无")")
         return nil
@@ -1283,6 +1436,14 @@ final class PlaybackStore: ObservableObject {
                           $0 > self.queueIndex && self.queue[$0].platform == .apple
                               && self.queue[$0].sid == storeID
                       }) else { return }
+                // 定时「播完当前歌曲」：系统引擎自动进下一首
+                // 绕过了 handleTrackEnded，这里补判，否则 Apple
+                // Music 整首段永远不会到时停。
+                if self.sleepAfterCurrent {
+                    self.flushListening()
+                    self.fireSleepTimer()
+                    return
+                }
                 // 系统自动进下一首：同步 colder 队列/歌词/壁纸/时长结算。
                 self.flushListening()
                 self.onTrackChanged?()

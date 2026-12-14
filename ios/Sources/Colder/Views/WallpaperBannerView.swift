@@ -70,7 +70,8 @@ actor WallpaperService {
             guard let url = e.url.flatMap({ URL(string: $0.replacingOccurrences(of: " ", with: "%20")) }) else { return nil }
             return WallpaperVideo(
                 url: url,
-                posterURL: e.poster.flatMap { URL(string: "https://www.looksets.com" + $0) },
+                posterURL: e.poster.flatMap { URL(string: "https://www.looksets.com" + $0) }
+                    .map { Self.hiResPosterURL($0) },
                 title: e.slug,
                 platform: platforms[i % platforms.count],
                 width: e.width, height: e.height,
@@ -169,6 +170,9 @@ actor WallpaperService {
         var page = 1
         var added = 0
         while page <= maxPages {
+            // 前台抽帧时暂停分页，不与远程 4K MP4 争带宽
+            // （2026-12-14 日志抽帧期间目录分页到第 60 页）。
+            await Self.waitWhileForegroundExtraction()
             let device = landscape ? "desktop" : "phone"
             guard let (entries, more) = await Self.fetchFeedPage(
                 "https://www.looksets.com/api/feed?kind=live&device=\(device)&page=\(page)",
@@ -211,6 +215,8 @@ actor WallpaperService {
         AppLog.info("壁纸", "直链解析开始 待解析=\(pending.count) 已解析=\(resolved) 目录总条数=\(total)")
         var sincePersist = 0
         while !pending.isEmpty {
+            // 前台抽帧时暂停 8 并发详情解析，让带宽给抽帧。
+            await Self.waitWhileForegroundExtraction()
             let batch = Array(pending.prefix(8))
             pending.removeFirst(batch.count)
             let results = await withTaskGroup(of: (String, String?).self) { group in
@@ -265,7 +271,10 @@ actor WallpaperService {
             else { continue }
             entries.append(CatalogEntry(
                 slug: slug, width: w, height: h,
-                poster: firstMatch(card, #"src="(/media/w/[^"]+\.webp)""#),
+                // 海报取 srcset 最大档 thumb-1280（实测无 1920/2560，
+                // 404）；旧逻辑只取 src 的 thumb-360，横幅/开幕垫底糊。
+                poster: firstMatch(card, #"(/media/w/[^"]+thumb-1280\.webp)"#)
+                    ?? firstMatch(card, #"src="(/media/w/[^"]+\.webp)""#),
                 landscape: landscape, url: nil))
         }
         return (entries, more)
@@ -443,7 +452,7 @@ actor WallpaperService {
     }
 
     /// 播放器背景挑一张静态图：Looksets 海报/视频帧主路线，
-    /// 失败源本轮熔断直接下一源（MoeWalls、MyLiveWallpapers），
+    /// 条目失败只冷却该条换下一条，整源连败才短暂停，
     /// 哲风只用落盘缓存最后兜底、界面不显示。同一首歌只取
     /// 一次（缓存+进行中任务共享，横竖屏复用同一张），切歌
     /// 换新一张且不重复已用/已失败过的。
@@ -459,11 +468,19 @@ actor WallpaperService {
                 AppLog.info("壁纸", "播放器壁纸同歌正在调取，共享同一任务复用，不重复取")
                 return await inFlight.value
             }
+            // 快速切歌：取消旧歌未完成的调取，不让旧抽帧占闸
+            // 抢带宽、新歌排队等它（结果本来也会被丢弃）。
+            for (key, old) in playerStaticInFlight where key != trackKey {
+                old.cancel()
+                playerStaticInFlight[key] = nil
+            }
             let task = Task { await self.fetchPlayerStaticOnce(landscape: landscape, excluding: excluding) }
             playerStaticInFlight[trackKey] = task
             let result = await task.value
-            playerStaticInFlight[trackKey] = nil
-            if let result { playerStaticByTrack = [trackKey: result] }
+            if playerStaticInFlight[trackKey] != nil {
+                playerStaticInFlight[trackKey] = nil
+            }
+            if let result, !task.isCancelled { playerStaticByTrack = [trackKey: result] }
             return result
         }
         return await fetchPlayerStaticOnce(landscape: landscape, excluding: excluding)
@@ -472,60 +489,122 @@ actor WallpaperService {
     private func fetchPlayerStaticOnce(landscape: Bool,
                                        excluding: Set<URL>) async -> WallpaperVideo? {
         loadIfNeeded()
-        startSyncIfNeeded(force: false) // 后台扩 Looksets 目录
-        // 按源顺序逐源试：每源最多试 3 条，源熔断立即整源跳过。
-        // Looksets 候选不要求有海报（种子无海报可抽帧；海报
-        // 不足 2K 也抽原帧），分类 动漫>人物>风景、档内打乱，
-        // 已用/已排除的不再选（切歌换新不重复）。
+        // 不在这里踢目录同步：旧逻辑进播放器就 startSync，
+        // 分页+8 并发解析与抽帧争带宽（2026-12-14 日志抽帧
+        // 期间目录分页 20->60 页）。同步由首页/开幕启动，
+        // 且前台抽帧期间自动暂停。
+        // 按源固定顺序逐源试（不竞速）：Looksets 主、MoeWalls
+        // 第二、MyLiveWallpapers 第三、哲风缓存最后兜底。
+        // 每源有总时限预算，条目失败只冷却该条换下一条，
+        // 整源连败 6 条才短暂停 5 分钟。
+        var result: WallpaperVideo?
+        if Task.isCancelled { return nil }
         if let got = await attemptStaticPool(looksetsPool(landscape: landscape), source: "looksets",
-                                             limit: 3, landscape: landscape, excluding: excluding) {
-            return got
-        }
-        // MoeWalls 静态源已熔断时连池都不拉（省数秒拉池+代理）。
-        if !Self.staticSourceBroken(host: "go.moewalls.com") {
-            if let got = await attemptStaticPool(await moePool(), source: "moewalls",
-                                                 limit: 2, landscape: landscape, excluding: excluding) { return got }
+                                             limit: 4, budget: 40, landscape: landscape,
+                                             excluding: excluding) {
+            result = got
+        } else if !Self.staticSourceBroken(host: "go.moewalls.com"),
+                  let got = await attemptStaticPool(await moePool(), source: "moewalls",
+                                                    limit: 3, budget: 20, landscape: landscape,
+                                                    excluding: excluding) {
+            result = got
+        } else if !Self.staticSourceBroken(host: "mylivewallpapers.com"),
+                  let got = await attemptStaticPool(await mlwPool(), source: "mylivewallpapers",
+                                                    limit: 2, budget: 15, landscape: landscape,
+                                                    excluding: excluding) {
+            result = got
         } else {
-            AppLog.info("壁纸", "播放器静态源已熔断整源跳过 来源=moewalls，直接下一源")
+            result = await haoStaticFallback(landscape: landscape, excluding: excluding)
         }
-        if !Self.staticSourceBroken(host: "mylivewallpapers.com") {
-            if let got = await attemptStaticPool(await mlwPool(), source: "mylivewallpapers",
-                                                 limit: 2, landscape: landscape, excluding: excluding) { return got }
-        }
-        return await haoStaticFallback(landscape: landscape, excluding: excluding)
+        if Task.isCancelled { return nil }
+        // 预抽下一张 Looksets 帧落盘，切歌直接命中缓存不
+        // 现抽（延迟启动+可被前台抢占，不抢当前音频/壁纸）。
+        schedulePlayerFramePrefetch(landscape: landscape, excluding: excluding)
+        return result
     }
 
-    /// 单源尝试：最多试 limit 条，源熔断立即整源跳过。
+    /// 单源尝试：最多试 limit 条、总时限 budget 秒；候选按
+    /// 分类 动漫>人物>风景、4K 优先、落盘帧缓存优先排序，
+    /// 已用/已排除/条目冷却中的不选（切歌换新不重复）。
     private func attemptStaticPool(_ pool: [WallpaperVideo], source: String, limit: Int,
+                                   budget: TimeInterval,
                                    landscape: Bool, excluding: Set<URL>) async -> WallpaperVideo? {
         let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
-        if Self.staticSourceBroken(host: pool.first?.url.host) {
-            AppLog.info("壁纸", "播放器静态源已熔断整源跳过 来源=\(source)，直接下一源")
-            return nil
-        }
         let fresh = pool.filter {
             !excluding.contains($0.url) && !playerStaticUsed.contains($0.url)
+                && !Self.staticItemBroken($0)
                 && !($0.posterURL.map { excluding.contains($0) || playerStaticUsed.contains($0) } ?? false)
         }
-        for picked in Self.byCategory(fresh).prefix(limit) {
+        if Self.staticSourceBroken(host: pool.first?.url.host) {
+            // 整源短暂停只停网络抽帧，落盘帧缓存仍可直接复用。
+            for picked in Self.playerStaticOrder(fresh).prefix(limit) {
+                if let cached = Self.cachedFrame(picked) {
+                    playerStaticUsed.insert(picked.url)
+                    AppLog.info("壁纸", "播放器静态源短暂停但命中落盘帧 来源=\(source) 像素=\(cached.width)x\(cached.height) 复用=抽帧缓存")
+                    return cached
+                }
+            }
+            AppLog.info("壁纸", "播放器静态源短暂停整源跳过 来源=\(source)，直接下一源")
+            return nil
+        }
+        let started = Date()
+        for picked in Self.playerStaticOrder(fresh).prefix(limit) {
+            if Task.isCancelled { return nil }
+            let remaining = budget - Date().timeIntervalSince(started)
+            guard remaining > 3 else {
+                AppLog.warn("壁纸", "播放器静态源预算耗尽 来源=\(source) 预算=\(Int(budget))s，直接下一源")
+                break
+            }
             // 试过即记已用：失败条目下首歌也不再重试同一张。
             playerStaticUsed.insert(picked.url)
             if let poster = picked.posterURL { playerStaticUsed.insert(poster) }
             if playerStaticUsed.count > 1000 { playerStaticUsed = [picked.url] }
-            AppLog.info("壁纸", "播放器静态壁纸 来源=\(source) 池=\(pool.count)条 设备像素=\(dw)x\(dh) 横屏=\(landscape) 元数据=\(picked.width)x\(picked.height)")
+            AppLog.info("壁纸", "播放器静态壁纸 来源=\(source) 池=\(pool.count)条 可选=\(fresh.count)条 设备像素=\(dw)x\(dh) 横屏=\(landscape) 元数据=\(picked.width)x\(picked.height) 分类档=\(Self.categoryRank(picked))")
+            let itemDeadline = min(24, remaining)
             let got: WallpaperVideo?
             if let poster = picked.posterURL {
-                got = await Self.downloadStaticImage(picked, poster: poster)
+                got = await Self.downloadStaticImage(picked, poster: poster, deadline: itemDeadline)
             } else {
-                got = await Self.extractVideoFrame(picked)
+                got = await Self.extractVideoFrame(picked, deadline: itemDeadline)
             }
             if let got { return got }
             if Self.staticSourceBroken(host: picked.url.host) {
-                AppLog.info("壁纸", "播放器静态源本轮熔断 来源=\(source)，不再试该源其他条目，直接下一源")
+                AppLog.info("壁纸", "播放器静态源连败短暂停 来源=\(source)，直接下一源")
                 break
             }
         }
         return nil
+    }
+
+    private var playerFramePrefetchScheduled = false
+    /// 预抽下一张：延迟 20 秒等当前音频/壁纸稳定，只抽一条
+    /// Looksets 候选落盘；前台抽帧开始时立即被抢占放弃。
+    /// 已有落盘帧/条目冷却/已用过的不预抽，避免重复。
+    private func schedulePlayerFramePrefetch(landscape: Bool, excluding: Set<URL>) {
+        guard !playerFramePrefetchScheduled else { return }
+        playerFramePrefetchScheduled = true
+        Task {
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            await self.prefetchPlayerFrame(landscape: landscape, excluding: excluding)
+            self.playerFramePrefetchScheduled = false
+        }
+    }
+
+    private func prefetchPlayerFrame(landscape: Bool, excluding: Set<URL>) async {
+        guard !Self.staticSourceBroken(host: "www.looksets.com") else { return }
+        let fresh = looksetsPool(landscape: landscape).filter {
+            !excluding.contains($0.url) && !playerStaticUsed.contains($0.url)
+                && !Self.staticItemBroken($0)
+        }
+        // 排序把有落盘帧的放前面，跳过它们取第一条未缓存的
+        // 预抽（只逐条验缓存到第一条未缓存为止，不扫全池）。
+        guard let picked = Self.playerStaticOrder(fresh)
+            .first(where: { Self.cachedFrame($0) == nil }) else {
+            AppLog.info("壁纸", "预抽跳过：无未缓存候选（已有落盘帧或都在冷却/已用）")
+            return
+        }
+        AppLog.info("壁纸", "预抽下一张播放器壁纸帧 元数据=\(picked.width)x\(picked.height) 分类档=\(Self.categoryRank(picked))")
+        _ = await Self.extractVideoFrame(picked, deadline: 35, prefetch: true)
     }
 
     /// 哲风缓存最后兜底（界面不显示来源）。
@@ -1330,6 +1409,11 @@ struct WallpaperBannerView: View {
             }
             lastWallpaperIndex = newIndex
         }
+        .onChange(of: state.showPlayer) { shown in
+            AppLog.info("壁纸", shown
+                ? "播放器打开，首页壁纸视频停建让带宽给抽帧/音频（只留海报）"
+                : "播放器关闭，首页壁纸视频恢复")
+        }
         .onReceive(state.player.$isPlaying) { musicPlaying = $0 }
         .task {
             let videos = await WallpaperService.shared.fetchVideos()
@@ -1389,7 +1473,12 @@ struct WallpaperBannerView: View {
                     endPoint: .bottom
                 )
             }
-            if let pageVideo, index == pageIndex, !failedVideoURLs.contains(pageVideo.url),
+            // 播放器打开时首页视频停建（只留海报垫底）：旧逻辑
+            // 播放器全屏盖住首页后横幅视频仍在缓冲，与播放器
+            // 壁纸抽帧+音频争带宽（2026-12-14 日志抽帧超时、
+            // 音频卡顿同期发生）。关播放器后自动重建续播。
+            if let pageVideo, index == pageIndex, !state.showPlayer,
+               !failedVideoURLs.contains(pageVideo.url),
                videoCooldownUntil.map({ Date() >= $0 }) ?? true {
                 GeometryReader { geo in
                     LoopingVideoView(url: pageVideo.url) {

@@ -24,7 +24,8 @@ final class AppleMusicAPIService: PlatformService {
     private(set) var lastCatalogError = ""
 
     private func catalog(_ path: String, method: String = "GET",
-                         body: Data? = nil, userTokenRequired: Bool = false)
+                         body: Data? = nil, userTokenRequired: Bool = false,
+                         allowAuthRetry: Bool = true)
         async -> (obj: [String: Any]?, status: Int) {
         for attempt in 0..<2 {
             let devToken = await auth.developerToken(skipPasted: attempt == 1)
@@ -67,7 +68,7 @@ final class AppleMusicAPIService: PlatformService {
                 return (nil, 0)
             }
             if (resp.statusCode == 401 || resp.statusCode == 403), attempt == 0,
-               auth.hasPastedDevToken {
+               allowAuthRetry, auth.hasPastedDevToken {
                 AppLog.warn("AppleMusic", "自贴开发者 token 被拒 HTTP=\(resp.statusCode)，改公开网页 token 重试")
                 continue
             }
@@ -299,36 +300,58 @@ final class AppleMusicAPIService: PlatformService {
 
     // MARK: - 搜索（catalog 优先，iTunes 兜底）
 
+    /// 资料库歌单真实 id：myPlaylists 存 sid="lib:<id>" 防与
+    /// catalog 歌单撞，写接口必须剥前缀（旧删除/加歌没剥，
+    /// 把 lib:xxx 直接拼进路径，真机恒 401）。
+    private func libraryPlaylistId(_ playlist: Playlist) -> String? {
+        guard playlist.sid.hasPrefix("lib:") else { return nil }
+        let id = String(playlist.sid.dropFirst(4))
+        return id.isEmpty ? nil : id
+    }
+
     func createPlaylist(name: String) async throws {
         let body = try JSONSerialization.data(withJSONObject:
             ["attributes": ["name": name]])
         let (_, status) = await catalog("/v1/me/library/playlists",
                                         method: "POST", body: body,
-                                        userTokenRequired: true)
-        AppLog.info("歌单", "Apple Music 新建歌单《\(name)》HTTP=\(status)")
+                                        userTokenRequired: true,
+                                        allowAuthRetry: false)
+        AppLog.info("歌单", "Apple Music 新建歌单《\(name)》HTTP=\(status) 原因=\(lastCatalogError)")
         guard status == 200 || status == 201 else {
-            throw colderError("Apple Music 新建歌单失败 HTTP=\(status)（先在我的页授权登录）")
+            throw colderError("Apple Music 新建歌单失败 HTTP=\(status)\(lastCatalogError.isEmpty ? "" : "（\(lastCatalogError)）")，请确认已在「我的」登录 Apple Music")
         }
     }
 
     func deletePlaylist(_ playlist: Playlist) async throws {
-        let (_, status) = await catalog("/v1/me/library/playlists/\(playlist.sid)",
-                                        method: "DELETE", userTokenRequired: true)
-        AppLog.info("歌单", "Apple Music 删除歌单《\(playlist.name)》HTTP=\(status)")
+        // 系统/目录歌单不发请求：资料库歌曲/最近播放/目录歌单
+        // 本就不能删，发了只会 401/404 误导。
+        guard let id = libraryPlaylistId(playlist) else {
+            throw colderError("《\(playlist.name)》不是资料库歌单（系统/目录歌单），不能删除")
+        }
+        let (_, status) = await catalog("/v1/me/library/playlists/\(enc(id))",
+                                        method: "DELETE", userTokenRequired: true,
+                                        allowAuthRetry: false)
+        AppLog.info("歌单", "Apple Music 删除歌单《\(playlist.name)》HTTP=\(status) 原因=\(lastCatalogError)")
         guard status == 200 || status == 204 else {
-            throw colderError("Apple Music 删除歌单失败 HTTP=\(status)（官方接口可能不支持删除）")
+            // 只打一次、如实报：401 多为 Music-User-Token/开发者
+            // token 不被认；官方接口对资料库歌单删除支持有限，
+            // 不假装已删、也不连环重试。
+            throw colderError("Apple Music 删除歌单失败 HTTP=\(status)\(lastCatalogError.isEmpty ? "" : "（\(lastCatalogError)）")；若已登录仍失败，请在 Apple Music App 内删除")
         }
     }
 
-
     func addTrack(_ track: Track, to playlist: Playlist) async throws {
+        guard let id = libraryPlaylistId(playlist) else {
+            throw colderError("《\(playlist.name)》不是资料库歌单，不能往里加歌")
+        }
         let body = try JSONSerialization.data(withJSONObject:
             ["data": [["id": track.sid, "type": "songs"]]])
-        let (_, status) = await catalog("/v1/me/library/playlists/\(playlist.sid)/tracks",
-                                        method: "POST", body: body, userTokenRequired: true)
-        AppLog.info("歌单", "Apple Music 加入歌单《\(playlist.name)》HTTP=\(status)")
+        let (_, status) = await catalog("/v1/me/library/playlists/\(enc(id))/tracks",
+                                        method: "POST", body: body, userTokenRequired: true,
+                                        allowAuthRetry: false)
+        AppLog.info("歌单", "Apple Music 加入歌单《\(playlist.name)》HTTP=\(status) 原因=\(lastCatalogError)")
         guard status == 200 || status == 201 || status == 204 else {
-            throw colderError("Apple Music 加入歌单失败 HTTP=\(status)（先在我的页授权登录）")
+            throw colderError("Apple Music 加入歌单失败 HTTP=\(status)\(lastCatalogError.isEmpty ? "" : "（\(lastCatalogError)）")，请确认已在「我的」登录 Apple Music")
         }
     }
 
@@ -597,6 +620,11 @@ final class AppleMusicAPIService: PlatformService {
         private var spanBegin: Double?
         private var spanEnd: Double?
         private var spanText = ""
+        /// 嵌套 span 深度与忽略深度（翻译 x-translation /
+        /// 和声 x-bg span 的文字不进主行文本与逐字，旧解析
+        /// 会把翻译拼进歌词行、嵌套 span 覆盖外层时间）。
+        private var spanDepth = 0
+        private var ignoreDepth = 0
 
         func parser(_ parser: XMLParser, didStartElement elementName: String,
                     namespaceURI: String?, qualifiedName qName: String?,
@@ -605,24 +633,38 @@ final class AppleMusicAPIService: PlatformService {
                 curBegin = Self.ttmlSeconds(attributeDict["begin"])
                 curText = ""
                 curWords = []
+                spanDepth = 0; ignoreDepth = 0
+                spanBegin = nil; spanEnd = nil; spanText = ""
             } else if elementName == "span", curBegin != nil {
-                spanBegin = Self.ttmlSeconds(attributeDict["begin"])
-                spanEnd = Self.ttmlSeconds(attributeDict["end"])
-                spanText = ""
-            } else if elementName == "br", curBegin != nil {
+                let role = attributeDict["ttm:role"] ?? ""
+                if ignoreDepth > 0 || role.contains("translation") || role.contains("x-bg") {
+                    ignoreDepth += 1
+                    return
+                }
+                spanDepth += 1
+                if spanDepth == 1 {
+                    spanBegin = Self.ttmlSeconds(attributeDict["begin"])
+                    spanEnd = Self.ttmlSeconds(attributeDict["end"])
+                    spanText = ""
+                }
+            } else if elementName == "br", curBegin != nil, ignoreDepth == 0 {
                 curText += " "
                 spanText += " "
             }
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
+            guard ignoreDepth == 0 else { return }
             if curBegin != nil { curText += string }
             if spanBegin != nil { spanText += string }
         }
 
         func parser(_ parser: XMLParser, didEndElement elementName: String,
                     namespaceURI: String?, qualifiedName qName: String?) {
-            if elementName == "span", let sb = spanBegin {
+            if elementName == "span" {
+                if ignoreDepth > 0 { ignoreDepth -= 1; return }
+                spanDepth = max(0, spanDepth - 1)
+                guard spanDepth == 0, let sb = spanBegin else { return }
                 let w = spanText
                 if !w.isEmpty {
                     curWords.append(LyricWord(text: w, start: sb,
