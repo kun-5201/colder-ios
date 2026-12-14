@@ -1582,6 +1582,30 @@ extension QQMusicAPIService {
         return boards
     }
 
+    /// 私人漫游：电台 id=99 猜你喜欢（music.radioProxy.MbTrackRadioSvr
+    /// get_radio_track），连取几批去重。需登录，失败如实抛错不冒充。
+    func roamTracks() async throws -> [Track] {
+        guard isLoggedIn else { throw colderError("QQ 私人漫游需先登录 QQ 音乐") }
+        var pool: [Track] = []; var seen = Set<String>()
+        var lastError: Error?
+        for batch in 0..<4 {
+            do {
+                let d = try await musicuAuth(
+                    module: "music.radioProxy.MbTrackRadioSvr",
+                    method: "get_radio_track",
+                    param: ["id": 99, "firstplay": batch == 0 ? 1 : 0, "num": 15])
+                for tr in cdArr(d, "tracks").compactMap({ qqTrack($0, requireCover: false) })
+                where seen.insert(tr.id).inserted { pool.append(tr) }
+            } catch { lastError = error; break }
+            if pool.count >= 30 { break }
+        }
+        AppLog.info("漫游", "QQ 私人漫游取到 \(pool.count) 首")
+        if pool.isEmpty {
+            throw lastError ?? colderError("QQ 私人漫游接口返回空（登录可能已失效）")
+        }
+        return pool
+    }
+
     func chartTracks(topId: String) async throws -> [Track] {
         let d = try await musicuAnon(module: "music.musicToplist.Toplist",
                                      method: "GetDetail",

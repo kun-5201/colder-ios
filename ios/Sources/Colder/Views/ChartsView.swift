@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// 排行榜页（2026-12-12 用户定：tab「最近」换「排行榜」）。
-/// 点进来直接是各平台音乐排行榜：顶部切平台（网易/QQ/酷狗/Apple Music，
-/// 汽水/波点按用户定不进排行榜），
+/// 点进来直接是各平台音乐排行榜：顶部切平台（六平台全进，
+/// 2026-12-15 用户定各平台私人漫游/推荐流卡置顶，汽水/波点
+/// 无官方榜单只有推荐卡），
 /// 列该平台榜单（热歌榜/新歌榜/飙升榜等以接口实际为准），点榜单进去
 /// 歌曲卡片式排版（竖屏 3 列、横屏 6 列，封面+歌名+歌手+名次），
 /// 点歌播放。没有官方接口的平台如实显示，不编数据。
@@ -14,7 +15,7 @@ struct ChartsView: View {
     @State private var isLoading = true
     @State private var loadError: String?
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .apple]
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
     private var columnCount: Int { verticalSizeClass == .compact ? 6 : 3 }
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
@@ -118,14 +119,14 @@ struct ChartsView: View {
                     AsyncImage(url: url) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
-                        Image(systemName: "chart.bar.fill")
+                        Image(systemName: board.sid == "roam" ? "wave.3.right.circle.fill" : "chart.bar.fill")
                             .font(.custom("Kun2017-Regular", size: 28))
                             .foregroundStyle(.secondary)
                     }
                     .aspectRatio(1, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                 } else {
-                    Image(systemName: "chart.bar.fill")
+                    Image(systemName: board.sid == "roam" ? "wave.3.right.circle.fill" : "chart.bar.fill")
                         .font(.custom("Kun2017-Regular", size: 28))
                         .foregroundStyle(.secondary)
                 }
@@ -183,13 +184,13 @@ struct ChartDetailView: View {
                                     TrackCardView(track: track)
                                 }
                                 .overlay(alignment: .topLeading) {
-                                    Text("\(index + 1)")
+                                    if board.sid != "roam" { Text("\(index + 1)")
                                         .font(.custom("Kun2017-Regular", size: 13))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3)
                                         .background(Color.black.opacity(0.55), in: Capsule())
-                                        .padding(6)
+                                        .padding(6) }
                                 }
                             }
                             .buttonStyle(.plain)
@@ -204,6 +205,15 @@ struct ChartDetailView: View {
         }
         .navigationTitle(board.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if board.sid == "roam" {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { Task { await reload() } } label: {
+                        Label("换一批", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+            }
+        }
         .task { await reload() }
         .withMiniPlayerBar()
     }
@@ -211,13 +221,17 @@ struct ChartDetailView: View {
     private func reload() async {
         isLoading = true
         loadError = nil
-        let cached = ListDiskCache.load("chart-\(board.platform.rawValue)-\(board.sid)", as: Track.self)
-        if !cached.isEmpty { tracks = cached; isLoading = false }
+        if board.sid != "roam" {
+            let cached = ListDiskCache.load("chart-\(board.platform.rawValue)-\(board.sid)", as: Track.self)
+            if !cached.isEmpty { tracks = cached; isLoading = false }
+        }
         do {
             tracks = try await Charts.tracks(board: board)
-            ListDiskCache.save("chart-\(board.platform.rawValue)-\(board.sid)", tracks)
+            if board.sid != "roam" {
+                ListDiskCache.save("chart-\(board.platform.rawValue)-\(board.sid)", tracks)
+            }
             isLoading = false
-            if board.platform == .kugou { await enrichKugouCovers() }
+            if board.platform == .kugou && board.sid != "roam" { await enrichKugouCovers() }
             return
         } catch {
             tracks = []

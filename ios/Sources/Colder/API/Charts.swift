@@ -12,8 +12,36 @@ struct ChartBoard: Identifiable, Hashable, Codable {
 }
 
 enum Charts {
-    /// 榜单目录。没有官方接口的平台抛带说明的错，页面如实显示，不编。
+    /// 私人漫游/等价推荐流卡（2026-12-15 用户定：各平台都加进
+    /// 排行榜、卡片式）。sid=roam，点卡进列表点歌播放。
+    static func roamBoard(platform: Platform) -> ChartBoard {
+        let name: String, sub: String
+        switch platform {
+        case .netease: name = "私人漫游"; sub = "根据你的口味漫游"
+        case .qq: name = "私人漫游"; sub = "猜你喜欢电台"
+        case .kugou: name = "猜你喜欢"; sub = "私人漫游推荐"
+        case .qishui: name = "算法推荐"; sub = "为你推荐流"
+        case .bodian: name = "为你推荐"; sub = "个人 FM 推荐"
+        case .apple: name = "为你推荐"; sub = "Apple Music 电台推荐"
+        case .lx: name = "推荐"; sub = ""
+        }
+        return ChartBoard(sid: "roam", platform: platform, name: name,
+                          coverURL: nil, subtitle: sub)
+    }
+
+    /// 榜单目录：漫游卡置顶 + 官方榜单。榜单目录拉不到时只留
+    /// 漫游卡（漫游本身点开再拉，失败在详情页如实显示），不编榜单。
     static func boards(platform: Platform) async throws -> [ChartBoard] {
+        if platform == .lx { throw colderError("落雪自定义源没有排行榜") }
+        do {
+            return [roamBoard(platform: platform)] + (try await chartBoardsOnly(platform: platform))
+        } catch {
+            AppLog.warn("排行榜", "\(platform.displayName) 榜单目录失败，只留漫游卡：\((error as NSError).localizedDescription)")
+            return [roamBoard(platform: platform)]
+        }
+    }
+
+    private static func chartBoardsOnly(platform: Platform) async throws -> [ChartBoard] {
         switch platform {
         case .netease:
             // 网易公开榜单目录（2026-12-12 本地实测 code=200，list[]
@@ -44,13 +72,14 @@ enum Charts {
         case .apple:
             return try await AppleMusicAPIService().chartBoards()
         case .bodian:
-            throw colderError("波点暂无官方排行榜接口")
+            throw colderError("波点暂无官方排行榜接口（只有为你推荐）")
         case .lx:
             throw colderError("落雪自定义源没有排行榜")
         }
     }
 
     static func tracks(board: ChartBoard) async throws -> [Track] {
+        if board.sid == "roam" { return try await roamTracks(platform: board.platform) }
         switch board.platform {
         case .netease:
             // 网易榜单 id 即歌单 id，走现有歌单歌曲。
@@ -68,6 +97,23 @@ enum Charts {
         case .bodian, .lx:
             throw colderError("该平台暂无官方排行榜接口")
         }
+    }
+
+    /// 漫游/推荐流歌曲：各平台真实推荐接口，无接口/需登录如实抛错。
+    static func roamTracks(platform: Platform) async throws -> [Track] {
+        let tracks: [Track]
+        switch platform {
+        case .netease: tracks = try await NeteaseAPIService().personalFM()
+        case .qq: tracks = try await QQMusicAPIService().roamTracks()
+        case .kugou: tracks = try await KugouAPIService().roamTracks()
+        case .qishui: tracks = try await QishuiAPIService().recommend()
+        case .bodian: tracks = try await BodianAPIService().recommend()
+        case .apple: tracks = try await AppleMusicAPIService().recommend()
+        case .lx: throw colderError("落雪自定义源没有私人漫游")
+        }
+        AppLog.info("漫游", "\(platform.displayName) 漫游/推荐流 \(tracks.count) 首")
+        if tracks.isEmpty { throw colderError("\(platform.displayName) 漫游接口返回空") }
+        return tracks
     }
 
     // MARK: 酷狗（网页榜单目录+榜单页，Coda 同路线；本地实测可达）

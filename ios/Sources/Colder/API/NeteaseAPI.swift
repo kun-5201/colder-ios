@@ -374,6 +374,26 @@ final class NeteaseAPIService: PlatformService {
         return try await search("周杰伦")
     }
 
+    /// 私人漫游（私人 FM）：eapi /v1/radio/get 连取几批去重。
+    /// 需登录；未登录/接口空如实抛错，不拿新歌速递冒充漫游。
+    func personalFM() async throws -> [Track] {
+        guard !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty else {
+            throw colderError("网易私人漫游需先登录网易云音乐")
+        }
+        var pool: [Track] = []; var seen = Set<String>()
+        for _ in 0..<6 {
+            let data = try await eapiRequest("/v1/radio/get", [:])
+            let rows = cdArr(data, "data")
+            for tr in rows.compactMap({ toTrack($0) }) where seen.insert(tr.id).inserted {
+                pool.append(tr)
+            }
+            if pool.count >= 30 { break }
+        }
+        AppLog.info("漫游", "网易私人漫游取到 \(pool.count) 首")
+        if pool.isEmpty { throw colderError("网易私人漫游接口返回空（登录可能已失效）") }
+        return pool
+    }
+
     func createPlaylist(name: String) async throws {
         let data = try await eapiRequest("/playlist/create",
             ["name": name, "privacy": 0, "type": "NORMAL"])

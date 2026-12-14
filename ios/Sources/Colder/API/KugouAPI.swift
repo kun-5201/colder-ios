@@ -736,6 +736,30 @@ final class KugouAPIService: PlatformService {
         return try await search("周杰伦")
     }
 
+    /// 猜你喜欢/私人漫游：persnfm personal_recommend 连取几批；
+    /// 接口空时退每日推荐池（recommend 同源真实推荐），都不通如实抛错。
+    func roamTracks() async throws -> [Track] {
+        var pool: [Track] = []; var seen = Set<String>()
+        for _ in 0..<4 {
+            guard let res = try? await gateway(
+                path: "/v2/personal_recommend", method: "POST",
+                params: ["action": "play", "mode": "normal", "platform": "ios",
+                         "area_code": "1", "m_type": "1", "remain_songcnt": "0"],
+                xRouter: "persnfm.service.kugou.com") else { break }
+            let batch = Self.firstSongArray(res.json).compactMap { kugouTrack($0) }
+            if batch.isEmpty { break }
+            for tr in batch where seen.insert(tr.id).inserted { pool.append(tr) }
+            if pool.count >= 30 { break }
+        }
+        if pool.isEmpty {
+            AppLog.info("漫游", "酷狗 personal_recommend 空，退每日推荐池")
+            pool = try await recommend()
+        }
+        AppLog.info("漫游", "酷狗猜你喜欢取到 \(pool.count) 首")
+        if pool.isEmpty { throw colderError("酷狗猜你喜欢接口返回空") }
+        return Array(pool.prefix(60))
+    }
+
     // MARK: - 取链
 
     private static func qualityTiers(_ q: String?) -> [String] {
