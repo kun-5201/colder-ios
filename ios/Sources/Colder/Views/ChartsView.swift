@@ -14,6 +14,8 @@ struct ChartsView: View {
     @State private var boards: [ChartBoard] = []
     @State private var isLoading = true
     @State private var loadError: String?
+    @State private var roamLoading = false
+    @State private var roamError: String?
 
     private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
     private var columnCount: Int { verticalSizeClass == .compact ? 6 : 3 }
@@ -56,12 +58,30 @@ struct ChartsView: View {
                     } else {
                         LazyVGrid(columns: columns, spacing: 20) {
                             ForEach(boards) { board in
-                                NavigationLink {
-                                    ChartDetailView(board: board)
-                                } label: {
-                                    boardCard(board)
+                                if board.sid == "roam" {
+                                    // 私人漫游点击就播放（2026-12-15 用户定，
+                                    // 全部平台都是）：直接拉推荐流整列作队列
+                                    // 开始播放，不进列表页。
+                                    Button { playRoam(board) } label: {
+                                        boardCard(board)
+                                            .overlay {
+                                                if roamLoading {
+                                                    ProgressView().tint(.white)
+                                                        .padding(10)
+                                                        .background(Color.black.opacity(0.45), in: Circle())
+                                                }
+                                            }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(roamLoading)
+                                } else {
+                                    NavigationLink {
+                                        ChartDetailView(board: board)
+                                    } label: {
+                                        boardCard(board)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                         .padding(.horizontal, 20)
@@ -72,6 +92,13 @@ struct ChartsView: View {
                 }
             }
             .task(id: platform) { await reload() }
+            .alert("私人漫游", isPresented: Binding(
+                get: { roamError != nil },
+                set: { if !$0 { roamError = nil } })) {
+                Button("好", role: .cancel) { roamError = nil }
+            } message: {
+                Text(roamError ?? "")
+            }
         }
         .withMiniPlayerBar()
     }
@@ -90,6 +117,29 @@ struct ChartsView: View {
             AppLog.warn("排行榜", "\(platform.displayName) 榜单目录失败：\(loadError ?? "")")
         }
         isLoading = false
+    }
+
+    /// 私人漫游点击就播放：拉推荐流整列作队列直接播，不进列表页；
+    /// 播放中队列快播完由 PlaybackStore 自动拉新一批续上。
+    private func playRoam(_ board: ChartBoard) {
+        guard !roamLoading else { return }
+        roamLoading = true
+        AppLog.info("漫游", "\(board.platform.displayName) 点击私人漫游，直接拉流播放")
+        Task {
+            do {
+                let tracks = try await Charts.roamTracks(platform: board.platform)
+                    .filter { !$0.sid.isEmpty }
+                guard let first = tracks.first else {
+                    throw colderError("\(board.platform.displayName) 漫游没有可播放歌曲")
+                }
+                AppLog.info("漫游", "\(board.platform.displayName) 点击播放 \(tracks.count) 首，第一首《\(first.title)》")
+                state.play(first, queue: tracks, roam: board.platform)
+            } catch {
+                roamError = error.localizedDescription
+                AppLog.warn("漫游", "\(board.platform.displayName) 点击播放失败：\(error.localizedDescription)")
+            }
+            roamLoading = false
+        }
     }
 
     /// 私人漫游卡恒为网格第一个（同尺寸方形卡，不是大横幅）。

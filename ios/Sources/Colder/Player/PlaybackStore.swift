@@ -90,6 +90,14 @@ final class PlaybackStore: ObservableObject {
     @Published private(set) var repeatMode: RepeatMode = .off
     @Published private(set) var isShuffled = false
 
+    /// 私人漫游模式（2026-12-15 用户定：点击就播放、自动更新）：
+    /// 漫游平台非空时队列快播完自动拉新一批续上，不断流不重复，
+    /// 不显示歌曲清单。普通点歌/清空队列退出漫游。
+    private(set) var roamPlatform: Platform?
+    private var roamSeenIDs = Set<String>()
+    private var roamRefilling = false
+    private var roamSession = 0
+
     /// 切歌的回调（state 接上后换壁纸视频）：手动下一首、手动上一首、
     /// 歌自然播完三条路各调一次；同一条换壁纸路径，不要另写一套。
     var onTrackChanged: (() -> Void)?
@@ -479,7 +487,7 @@ final class PlaybackStore: ObservableObject {
 
     // MARK: - 播放控制
 
-    func play(_ track: Track, queue: [Track]) {
+    func play(_ track: Track, queue: [Track], roam: Platform? = nil) {
         // 同一首正在取链时重复点播不重启：重启会 cancel 在飞任务，
         // 官方/云盘/LX 连环 CancellationError（2026-12-12 真机日志：
         // 连点同一首，LX 每次刚调脚本就被 cancelled）。
@@ -491,8 +499,58 @@ final class PlaybackStore: ObservableObject {
         let q = queue.isEmpty ? [track] : queue
         self.queue = q
         queueIndex = q.firstIndex(of: track) ?? 0
+        roamSession += 1
+        roamPlatform = roam
+        roamSeenIDs = roam == nil ? [] : Set(q.map { Self.roamKey($0) })
+        roamRefilling = false
+        if let roam {
+            AppLog.info("漫游", "\(roam.displayName) 私人漫游开始播放 \(q.count) 首，队列剩余≤3首自动拉新一批")
+        }
         loadCurrent()
         savePlaybackMemory(force: true)
+        maybeRefillRoam()
+    }
+
+    private static func roamKey(_ t: Track) -> String {
+        let norm = { (x: String) in x.lowercased().filter { $0.isLetter || $0.isNumber } }
+        return t.id + "|" + norm(t.title) + "|" + norm(t.artist)
+    }
+
+    /// 漫游自动更新：剩余 ≤3 首时后台拉新一批，去重后拼到队尾；
+    /// 全重复最多连拉 3 批；失败记日志，下次切歌再试，不断流。
+    func maybeRefillRoam() {
+        guard let platform = roamPlatform, !roamRefilling else { return }
+        let remaining = queue.count - 1 - queueIndex
+        guard remaining <= 3 else { return }
+        roamRefilling = true
+        let session = roamSession
+        AppLog.info("漫游", "\(platform.displayName) 队列剩余 \(remaining) 首，自动拉新一批")
+        Task { @MainActor in
+            defer { if session == roamSession { roamRefilling = false } }
+            for attempt in 1...3 {
+                guard session == roamSession, roamPlatform == platform else { return }
+                do {
+                    let batch = try await Charts.roamTracks(platform: platform)
+                    guard session == roamSession, roamPlatform == platform else { return }
+                    let fresh = batch.filter {
+                        !$0.sid.isEmpty && !roamSeenIDs.contains(Self.roamKey($0))
+                    }
+                    if fresh.isEmpty {
+                        AppLog.info("漫游", "\(platform.displayName) 第\(attempt)批 \(batch.count) 首全重复，再拉一批")
+                        continue
+                    }
+                    fresh.forEach { roamSeenIDs.insert(Self.roamKey($0)) }
+                    queue += fresh
+                    AppLog.info("漫游", "\(platform.displayName) 自动续上 \(fresh.count) 首，队列共 \(queue.count) 首（已播去重池 \(roamSeenIDs.count)）")
+                    savePlaybackMemory(force: true)
+                    return
+                } catch {
+                    AppLog.warn("漫游", "\(platform.displayName) 自动拉新失败（第\(attempt)次）：\(error.localizedDescription)，下次切歌再试")
+                    return
+                }
+            }
+            AppLog.warn("漫游", "\(platform.displayName) 连拉3批全重复，暂不续，下次切歌再试")
+        }
     }
 
     func playAt(index: Int) {
@@ -500,6 +558,7 @@ final class PlaybackStore: ObservableObject {
         queueIndex = index
         loadCurrent()
         savePlaybackMemory(force: true)
+        maybeRefillRoam()
     }
 
     func toggle() {
@@ -580,6 +639,7 @@ final class PlaybackStore: ObservableObject {
     func next() {
         guard !queue.isEmpty else { return }
         guard let target = advanceTarget() else {
+            if roamPlatform != nil { maybeRefillRoam() }
             // 顺序到底停住：最后一首且循环关时不切歌，也不换壁纸。
             AppLog.debug("播放", "下一首已到队尾且循环关，停住不切")
             return
@@ -614,6 +674,10 @@ final class PlaybackStore: ObservableObject {
     /// 下一首的目标下标（手动下一首与播完自动进共用）：随机挑一首不一样
     /// 的；顺序 +1；全部循环绕回队首；顺序到底返回 nil（停住）。
     private func advanceTarget() -> Int? {
+        if roamPlatform != nil {
+            // 漫游顺序播新歌，不随机回旧歌、不绕回队首重复。
+            return queueIndex + 1 < queue.count ? queueIndex + 1 : nil
+        }
         if isShuffled, queue.count > 1 {
             var idx = queueIndex
             while idx == queueIndex { idx = Int.random(in: 0..<queue.count) }
@@ -817,6 +881,10 @@ final class PlaybackStore: ObservableObject {
     /// 停止并清空：先推进代际取消在飞取链（免得停播后取链回来又起播），
     /// 再停 player、释放代理映射、清状态、清锁屏信息。
     private func stop() {
+        roamSession += 1
+        roamPlatform = nil
+        roamSeenIDs = []
+        roamRefilling = false
         advanceGeneration()
         flushListening()
         stopAppleMusicEngine()
@@ -1429,6 +1497,30 @@ final class PlaybackStore: ObservableObject {
         }
         if let target = advanceTarget() {
             playAt(index: target)
+        } else if roamPlatform != nil {
+            // 漫游播到队尾新一批还没到：现拉一批续上，不断流。
+            let endIndex = queueIndex
+            let session = roamSession
+            isPlaying = false
+            AppLog.info("漫游", "播到队尾，现拉新一批续播")
+            Task { @MainActor in
+                self.maybeRefillRoam()
+                for _ in 0..<40 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard session == self.roamSession, self.roamPlatform != nil else { return }
+                    if self.queue.count > endIndex + 1 {
+                        self.playAt(index: endIndex + 1)
+                        return
+                    }
+                    if !self.roamRefilling { break }
+                }
+                if session == self.roamSession, self.queue.count <= endIndex + 1 {
+                    AppLog.warn("漫游", "新一批没拉到，停在队尾")
+                    self.currentTime = 0
+                    self.savePlaybackMemory(force: true)
+                    self.nowPlaying.writeNowPlaying()
+                }
+            }
         } else {
             // 最后一首播完停住（双引擎都停）；记忆进度归零，
             // 下次恢复从头待播不停在歌尾。
@@ -1602,6 +1694,7 @@ final class PlaybackStore: ObservableObject {
                 self.savePlaybackMemory(force: true)
                 self.fetchLyrics(track: track, gen: gen)
                 self.nowPlaying.writeNowPlaying()
+                self.maybeRefillRoam()
             }
         }
         am.onPlaybackEnded = { [weak self] in

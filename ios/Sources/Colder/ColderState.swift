@@ -285,10 +285,10 @@ final class ColderState: ObservableObject {
         AppLog.info("搜索", "\(platform.displayName)《\(q)》加载第\(next + 1)页 新增\(fresh.count)首 累计\(searchResults.count)首 还有更多=\(searchHasMore)")
     }
 
-    func play(_ track: Track, queue: [Track]? = nil) {
+    func play(_ track: Track, queue: [Track]? = nil, roam: Platform? = nil) {
         let q = queue ?? recommendations[currentPlatform] ?? [track]
         addToHistory(track)
-        player.play(track, queue: q)
+        player.play(track, queue: q, roam: roam)
     }
 
     /// 进播放器页：只有点顶部动态壁纸才调（卡片点一下只播歌，不进播放器页）
