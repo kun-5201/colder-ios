@@ -833,7 +833,7 @@ private final class FrameResumeBox {
 
 extension WallpaperService {
     /// 单次生成：真超时竞速，超时取消生成器立即返回。
-    nonisolated static func generateFrame(_ gen: AVAssetImageGenerator,
+    nonisolated fileprivate static func generateFrame(_ gen: AVAssetImageGenerator,
                                           at seconds: Double,
                                           timeout: TimeInterval) async -> FrameAttemptResult {
         let box = FrameResumeBox()

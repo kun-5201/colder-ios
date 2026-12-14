@@ -407,7 +407,7 @@ final class PlatformRegistry {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
                 let race = TimeoutRace(cont)
-                let work = Task { race.finish(await operation()) }
+                let work = Task { _ = race.finish(await operation()) }
                 holder.attach(work: work, race: race)
                 Task {
                     try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
