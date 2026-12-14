@@ -80,9 +80,9 @@ struct ChartsView: View {
         isLoading = true
         loadError = nil
         let cached = ListDiskCache.load("charts-\(platform.rawValue)", as: ChartBoard.self)
-        if !cached.isEmpty { boards = cached; isLoading = false }
+        if !cached.isEmpty { boards = Self.roamFirst(cached, platform: platform); isLoading = false }
         do {
-            boards = try await Charts.boards(platform: platform)
+            boards = Self.roamFirst(try await Charts.boards(platform: platform), platform: platform)
             ListDiskCache.save("charts-\(platform.rawValue)", boards)
         } catch {
             boards = []
@@ -90,6 +90,11 @@ struct ChartsView: View {
             AppLog.warn("排行榜", "\(platform.displayName) 榜单目录失败：\(loadError ?? "")")
         }
         isLoading = false
+    }
+
+    /// 私人漫游卡恒为网格第一个（同尺寸方形卡，不是大横幅）。
+    private static func roamFirst(_ boards: [ChartBoard], platform: Platform) -> [ChartBoard] {
+        [Charts.roamBoard(platform: platform)] + boards.filter { $0.sid != "roam" }
     }
 
     private func platformChip(_ p: Platform) -> some View {
@@ -113,7 +118,11 @@ struct ChartsView: View {
         VStack(alignment: .center, spacing: 6) {
             ZStack {
                 RoundedRectangle(cornerRadius: 14)
-                    .fill(Color(.secondarySystemBackground))
+                    .fill(board.sid == "roam"
+                          ? AnyShapeStyle(LinearGradient(
+                              colors: [platformColor(board.platform), platformColor(board.platform).opacity(0.55)],
+                              startPoint: .topLeading, endPoint: .bottomTrailing))
+                          : AnyShapeStyle(Color(.secondarySystemBackground)))
                     .aspectRatio(1, contentMode: .fit)
                 if let url = board.coverURL {
                     AsyncImage(url: url) { image in
@@ -125,8 +134,16 @@ struct ChartsView: View {
                     }
                     .aspectRatio(1, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
+                } else if board.sid == "roam" {
+                    VStack(spacing: 6) {
+                        Image(systemName: "wave.3.right.circle.fill")
+                            .font(.system(size: 34))
+                        Text(board.name)
+                            .font(.custom("Kun2017-Regular", size: 16))
+                    }
+                    .foregroundStyle(.white)
                 } else {
-                    Image(systemName: board.sid == "roam" ? "wave.3.right.circle.fill" : "chart.bar.fill")
+                    Image(systemName: "chart.bar.fill")
                         .font(.custom("Kun2017-Regular", size: 28))
                         .foregroundStyle(.secondary)
                 }
