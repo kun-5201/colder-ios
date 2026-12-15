@@ -45,6 +45,8 @@ private struct PlayerContentView: View {
     @State private var usedHaoStatic: Set<URL> = []
     @State private var playerLandscape = false
     @State private var lyricsOn = LyricsSettings.enabled
+    /// 歌词展开多行版（点歌词切换，平时两行）。
+    @State private var lyricsExpanded = false
     @State private var lyricSource = LyricsSettings.sourceRaw
     @State private var routeName = ""
     @State private var routeIsBluetooth = false
@@ -354,64 +356,107 @@ private struct PlayerContentView: View {
         return out
     }
 
+    /// 歌词显示（用户截图规格）：平时居中两行——当前行逐字
+    /// 高亮大字、下一行灰白小字；点歌词展开多行版——居中
+    /// 多行，当前行逐字高亮（专辑色），上下行灰白按距离渐隐，
+    /// 编曲/制作人等 credits 行就在歌词流里随行滚动；再点收回。
     private func lyricBlock(compact: Bool) -> some View {
         let current = engine.lyrics.isEmpty ? -1
             : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
         return Group {
             if !lyricsOn {
                 Color.clear.frame(height: compact ? 44 : 64)
-            } else {
-                VStack(spacing: compact ? 4 : 10) {
-                    if current >= 0 {
-                        highlightedLine(engine.lyrics[current],
-                                        size: compact ? 21 : 24)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(1).minimumScaleFactor(0.55)
-                            .frame(maxWidth: .infinity)
-                            .scaleEffect(LyricsSettings.style == "amll" ? 1.06 : 1.0)
-                            .animation(.spring(response: 0.45, dampingFraction: 0.85),
-                                       value: current)
-                            .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
-                        if LyricsSettings.style == "amll",
-                           current + 1 < engine.lyrics.count,
-                           engine.lyrics[current + 1].time - engine.currentTime > 4 {
-                            // AMLL 间奏点：下一行还远时三点呼吸。
-                            HStack(spacing: 6) {
-                                ForEach(0..<3, id: \.self) { _ in
-                                    Circle().fill(Color.white.opacity(0.7))
-                                        .frame(width: 7, height: 7)
-                                }
-                            }
-                            .padding(.vertical, 2)
+            } else if current >= 0 {
+                VStack(spacing: lyricsExpanded ? 14 : 10) {
+                    if lyricsExpanded {
+                        ForEach(expandedIndices(current: current), id: \.self) { idx in
+                            lyricFlowRow(idx: idx, current: current,
+                                         currentSize: compact ? 24 : 27,
+                                         otherSize: compact ? 20 : 23)
                         }
+                    } else {
+                        highlightedLine(engine.lyrics[current],
+                                        size: compact ? 25 : 30)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2).minimumScaleFactor(0.6)
+                            .frame(maxWidth: .infinity)
+                            .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
                         if LyricsSettings.translationEnabled,
                            !engine.lyrics[current].translation.isEmpty {
                             Text(engine.lyrics[current].translation)
-                                .font(.custom("Kun2017-Regular", size: compact ? 13 : 16))
+                                .font(.custom("Kun2017-Regular", size: 15))
                                 .foregroundStyle(Color.white.opacity(0.75))
+                                .multilineTextAlignment(.center)
                                 .lineLimit(1).minimumScaleFactor(0.55)
                         }
                         Text(current + 1 < engine.lyrics.count
                              ? engine.lyrics[current + 1].text : " ")
-                            .font(.custom("Kun2017-Regular", size: compact ? 15 : 20))
-                            .foregroundStyle(Color.white.opacity(
-                                LyricsSettings.style == "amll" ? 0.45 : 0.65))
-                            .blur(radius: LyricsSettings.style == "amll" ? 1.6 : 0)
+                            .font(.custom("Kun2017-Regular", size: compact ? 18 : 22))
+                            .foregroundStyle(Color.white.opacity(0.75))
                             .multilineTextAlignment(.center)
-                            .lineLimit(1).minimumScaleFactor(0.55)
+                            .lineLimit(2).minimumScaleFactor(0.6)
                             .frame(maxWidth: .infinity)
                             .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
-                    } else {
-                        Text("暂无歌词")
-                            .font(.custom("Kun2017-Regular", size: compact ? 19 : 22))
-                            .foregroundStyle(Color.white.opacity(0.6))
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .frame(minHeight: lyricsExpanded ? (compact ? 300 : 380) : 110,
+                       alignment: .center)
+                .contentShape(Rectangle())
                 .onTapGesture {
-                    if current >= 0 { engine.seek(to: engine.lyrics[current].time) }
+                    withAnimation(.easeInOut(duration: 0.3)) {
+                        lyricsExpanded.toggle()
+                    }
+                }
+                .accessibilityLabel(lyricsExpanded ? "歌词多行，点按收回两行" : "歌词两行，点按展开多行")
+                .accessibilityAddTraits(.isButton)
+            } else {
+                Text("暂无歌词")
+                    .font(.custom("Kun2017-Regular", size: compact ? 19 : 22))
+                    .foregroundStyle(Color.white.opacity(0.6))
+                    .frame(minHeight: 110, alignment: .center)
+            }
+        }
+    }
+
+    /// 展开版可见行：当前行上下各留行，credits 行同在流里。
+    private func expandedIndices(current: Int) -> [Int] {
+        let lo = max(0, current - 2)
+        let hi = min(engine.lyrics.count - 1, current + 4)
+        guard lo <= hi else { return [] }
+        return Array(lo...hi)
+    }
+
+    @ViewBuilder
+    private func lyricFlowRow(idx: Int, current: Int,
+                              currentSize: CGFloat, otherSize: CGFloat) -> some View {
+        let distance = abs(idx - current)
+        if idx == current {
+            VStack(spacing: 6) {
+                highlightedLine(engine.lyrics[idx], size: currentSize)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2).minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity)
+                    .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
+                if LyricsSettings.translationEnabled,
+                   !engine.lyrics[idx].translation.isEmpty {
+                    Text(engine.lyrics[idx].translation)
+                        .font(.custom("Kun2017-Regular", size: 15))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(1).minimumScaleFactor(0.55)
                 }
             }
+        } else {
+            Text(engine.lyrics[idx].text)
+                .font(.custom("Kun2017-Regular", size: otherSize))
+                .foregroundStyle(Color.white.opacity(
+                    distance == 1 ? 0.72 : distance == 2 ? 0.5 : distance == 3 ? 0.36 : 0.24))
+                .blur(radius: distance >= 3 ? 0.8 : 0)
+                .multilineTextAlignment(.center)
+                .lineLimit(2).minimumScaleFactor(0.6)
+                .frame(maxWidth: .infinity)
+                .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
         }
     }
 
@@ -820,28 +865,48 @@ private struct PlayerContentView: View {
         }
     }
 
-    /// 横屏歌词两行：当前行专辑色、下一行灰白，左对齐不溢出。
+    /// 横屏歌词同规格：平时居中两行，点开多行渐隐。
     private var landscapeLyrics: some View {
         let current = engine.lyrics.isEmpty ? -1
             : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
-        return VStack(alignment: .leading, spacing: 4) {
+        return Group {
             if !lyricsOn {
                 Color.clear.frame(height: 52)
             } else if current >= 0 {
-                highlightedLine(engine.lyrics[current], size: 22)
-                    .lineLimit(1).minimumScaleFactor(0.55)
-                Text(current + 1 < engine.lyrics.count
-                     ? engine.lyrics[current + 1].text : " ")
-                    .font(.custom("Kun2017-Regular", size: 18))
-                    .foregroundStyle(Color.white.opacity(0.65))
-                    .lineLimit(1).minimumScaleFactor(0.55)
+                VStack(spacing: lyricsExpanded ? 8 : 6) {
+                    if lyricsExpanded {
+                        ForEach(expandedIndices(current: current), id: \.self) { idx in
+                            lyricFlowRow(idx: idx, current: current,
+                                         currentSize: 23, otherSize: 19)
+                        }
+                    } else {
+                        highlightedLine(engine.lyrics[current], size: 26)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2).minimumScaleFactor(0.6)
+                            .frame(maxWidth: .infinity)
+                        Text(current + 1 < engine.lyrics.count
+                             ? engine.lyrics[current + 1].text : " ")
+                            .font(.custom("Kun2017-Regular", size: 19))
+                            .foregroundStyle(Color.white.opacity(0.75))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(1).minimumScaleFactor(0.6)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.3)) {
+                        lyricsExpanded.toggle()
+                    }
+                }
             } else {
                 Text("暂无歌词")
                     .font(.custom("Kun2017-Regular", size: 20))
                     .foregroundStyle(Color.white.opacity(0.6))
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 4)
     }
 
