@@ -15,18 +15,20 @@ enum Charts {
     /// 私人漫游/等价推荐流卡（2026-12-15 用户定：各平台都加进
     /// 排行榜、卡片式）。sid=roam，点卡进列表点歌播放。
     static func roamBoard(platform: Platform) -> ChartBoard {
-        let name: String, sub: String
+        let name: String
         switch platform {
-        case .netease: name = "私人漫游"; sub = "根据你的口味漫游"
-        case .qq: name = "私人漫游"; sub = "猜你喜欢电台"
-        case .kugou: name = "猜你喜欢"; sub = "私人漫游推荐"
-        case .qishui: name = "算法推荐"; sub = "为你推荐流"
-        case .bodian: name = "为你推荐"; sub = "个人 FM 推荐"
-        case .apple: name = "为你推荐"; sub = "Apple Music 电台推荐"
-        case .lx: name = "推荐"; sub = ""
+        case .netease: name = "私人漫游"
+        case .qq: name = "私人漫游"
+        case .kugou: name = "猜你喜欢"
+        case .qishui: name = "算法推荐"
+        case .bodian: name = "为你推荐"
+        case .apple: name = "为你推荐"
+        case .lx: name = "推荐"
         }
+        // 2026-12-15 用户定：漫游卡下不要副标题（「根据你的口味
+        // 漫游」等），全部平台都是，只留卡片名。
         return ChartBoard(sid: "roam", platform: platform, name: name,
-                          coverURL: nil, subtitle: sub)
+                          coverURL: nil, subtitle: "")
     }
 
     /// 榜单目录：漫游卡置顶 + 官方榜单。榜单目录拉不到时只留

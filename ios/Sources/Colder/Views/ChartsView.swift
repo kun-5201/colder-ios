@@ -201,7 +201,7 @@ struct ChartsView: View {
             Text(board.name)
                 .font(.custom("Kun2017-Regular", size: 14))
                 .lineLimit(1)
-            if !board.subtitle.isEmpty {
+            if board.sid != "roam", !board.subtitle.isEmpty {
                 Text(board.subtitle)
                     .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.secondary)
