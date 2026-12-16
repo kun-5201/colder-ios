@@ -212,9 +212,26 @@ struct LXSourceManageView: View {
                 let script: String = try await Task.detached(priority: .userInitiated) {
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    // iCloud/文件 App 里的 .js 可能还没下载到本地：
+                    // 先触发下载，再用文件协调读，拿到完整内容再校验。
+                    try? FileManager.default.startDownloadingUbiquitousItem(at: url)
                     let data: Data
                     do {
-                        data = try Data(contentsOf: url)
+                        var coordError: NSError?
+                        var readData: Data?
+                        var readError: Error?
+                        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { readURL in
+                            do { readData = try Data(contentsOf: readURL) } catch { readError = error }
+                        }
+                        if let readData {
+                            data = readData
+                        } else if let readError {
+                            throw readError
+                        } else if let coordError {
+                            throw coordError
+                        } else {
+                            data = try Data(contentsOf: url)
+                        }
                     } catch {
                         throw colderError("文件读取失败：\(error.localizedDescription)")
                     }

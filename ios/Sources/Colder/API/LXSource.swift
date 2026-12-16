@@ -205,6 +205,32 @@ enum LXSourceStore {
     /// 用 GBK 存 .js；旧版 UTF-8 解不开直接报「脚本为空」，误导用户）。
     /// 两种都解不开才返回 nil。
     static func decodeScriptData(_ data: Data) -> String? {
+        // 本地文件常见 UTF-16（Windows/微信转发另存）：先认 BOM，
+        // 否则 UTF-16 字节被 GB18030 硬解成乱码，脚本跑起来不注册
+        // request，报「5 秒内没有注册」误导用户（v1.0.53 修）。
+        let bytes = [UInt8](data.prefix(4))
+        if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0xFE {
+            return String(data: data, encoding: .utf16LittleEndian)
+        }
+        if bytes.count >= 2, bytes[0] == 0xFE, bytes[1] == 0xFF {
+            return String(data: data, encoding: .utf16BigEndian)
+        }
+        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
+            return String(data: data.dropFirst(3), encoding: .utf8)
+        }
+        // 无 BOM 的 UTF-16：ASCII 字符隔一个 0 字节，抽样判奇偶位零占比。
+        if data.count >= 64 {
+            let sample = [UInt8](data.prefix(512))
+            let evenZeros = sample.enumerated().filter { $0.offset % 2 == 0 && $0.element == 0 }.count
+            let oddZeros = sample.enumerated().filter { $0.offset % 2 == 1 && $0.element == 0 }.count
+            let pairs = sample.count / 2
+            if oddZeros > pairs * 3 / 4, evenZeros < pairs / 4 {
+                if let s = String(data: data, encoding: .utf16LittleEndian) { return s }
+            }
+            if evenZeros > pairs * 3 / 4, oddZeros < pairs / 4 {
+                if let s = String(data: data, encoding: .utf16BigEndian) { return s }
+            }
+        }
         if let s = String(data: data, encoding: .utf8) { return s }
         return String(data: data, encoding: String.Encoding(rawValue: 0x80000632))
     }
@@ -405,21 +431,31 @@ final class LXSourceRegistry {
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw fail("脚本内容为空")
         }
-        let instance = LXScriptInstance(script: script)
+        AppLog.info("LX源", "校验源脚本《\(label)》长度=\(script.count) 首字=\(script.first { !$0.isWhitespace }.map(String.init) ?? "空")")
+        var instance = LXScriptInstance(script: script)
         do {
             try instance.load()
         } catch {
-            throw fail("脚本加载失败：\(error.localizedDescription)")
+            // 异步注册超时可能是远程配置慢/队列忙：换新实例再试一次，
+            // 与 URL 导入同一校验路径，不因一次超时误判本地文件无效。
+            AppLog.warn("LX源", "源脚本首次加载失败，重试一次：\(error.localizedDescription)")
+            instance = LXScriptInstance(script: script)
+            do {
+                try instance.load()
+            } catch {
+                AppLog.error("LX源", "源脚本重试仍失败《\(label)》长度=\(script.count) 已上报平台=\(instance.reportedPlatforms.joined(separator: ","))：\(error.localizedDescription)")
+                throw fail("脚本加载失败：\(error.localizedDescription)（文件长度 \(script.count)，确认选的是完整 .js 源脚本）")
+            }
         }
         // 有的脚本先拉远程配置再发 inited，load() 返回时 platforms 还是空的；
-        // 等一等（最多 5 秒，同步发 inited 的当场就到，不等）。
-        instance.waitForInited()
+        // 等一等（最多 10 秒，同步发 inited 的当场就到，不等）。
+        instance.waitForInited(timeout: 10)
         let rawPlatforms = instance.platforms
         guard !rawPlatforms.isEmpty else {
             let reported = instance.reportedPlatforms
             let reason: String
             if reported.isEmpty {
-                reason = "脚本 5 秒内没有上报任何平台（没有发 inited，或远程配置拉取失败）"
+                reason = "脚本没有上报任何平台（没有发 inited，或远程配置拉取失败；文件长度 \(script.count)，确认选的是完整 .js 源脚本）"
             } else {
                 reason = "脚本没有可用的 musicUrl 音源（只上报了 \(reported.joined(separator: "、"))，都没有 musicUrl 动作）"
             }
@@ -1703,7 +1739,8 @@ final class LXScriptInstance {
     /// 成功后 loaded = true；失败不记 loaded，下次 resolve 会重试加载。
     /// 只能在 jsQueue 之外的线程调（内部 jsQueue.sync）。
     /// 有的脚本先拉远程配置再注册 request 处理：evaluateScript 刚回来时
-    /// handler 还是空的，load() 在外面等一等（最多 5 秒）；同步注册的当场就到，不等。
+    /// handler 还是空的，load() 在外面等一等（最多 15 秒，远程配置慢时
+    /// 5 秒不够，本地导入曾误报没注册）；同步注册的当场就到，不等。
     func load() throws {
         var loadError: Error?
         Self.jsQueue.sync {
@@ -1716,7 +1753,7 @@ final class LXScriptInstance {
         if !hasRequestHandler() {
             waitForRequestHandler()
             if !hasRequestHandler() {
-                throw colderError("不是有效的落雪音源脚本：5 秒内没有注册 request 处理")
+                throw colderError("不是有效的落雪音源脚本：15 秒内没有注册 request 处理")
             }
         }
         Self.jsQueue.sync { loaded = true }
@@ -1726,7 +1763,7 @@ final class LXScriptInstance {
         Self.jsQueue.sync { self.hasRequestHandlerOnQueue }
     }
 
-    func waitForRequestHandler(timeout: TimeInterval = 5) {
+    func waitForRequestHandler(timeout: TimeInterval = 15) {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if hasRequestHandler() { return }
