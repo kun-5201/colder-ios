@@ -79,9 +79,7 @@ struct AccountInfoSheet: View {
                         HStack {
                             Text("平台同步")
                             Spacer()
-                            Text(UserDefaults.standard.string(
-                                forKey: "colder.listening.status.\(platform.rawValue)")
-                                ?? "播放满 10 秒自动同步")
+                            Text(Self.syncText(platform))
                                 .font(.custom("Kun2017-Regular", size: 13))
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.trailing)
@@ -130,6 +128,15 @@ struct AccountInfoSheet: View {
                 }
             }
         }
+    }
+
+    /// 平台同步真实秒数：累计已同步（平台确认成功才记）+
+    /// 待同步（失败保留重试的秒数），不再只显示最后一批。
+    private static func syncText(_ platform: Platform) -> String {
+        ListeningSyncStore.refreshStatus(platform)
+        return UserDefaults.standard.string(
+            forKey: ListeningSyncStore.statusKey(platform))
+            ?? "播放满 10 秒自动同步"
     }
 
     private static func listeningText(_ platform: Platform) -> String {

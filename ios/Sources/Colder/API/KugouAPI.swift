@@ -1719,11 +1719,8 @@ extension KugouAPIService {
 
     func reportListening(track: Track, seconds: Int) async throws {
         guard isLoggedIn else { throw colderError("酷狗未登录，听歌时长不上报") }
-        if let failedAt = Self.lastReportHistoryFailureAt,
-           Date().timeIntervalSince(failedAt) < 1800 {
-            AppLog.warn("酷狗", "听歌时长上报熔断中（上次失败 \(Int(Date().timeIntervalSince(failedAt)))s 前），本次不上报")
-            throw colderError("酷狗听歌时长上报熔断中")
-        }
+        // 熔断已删（2026-12-16 日志熔断 27 次秒数全丢）：失败由
+        // ListeningSyncStore 待同步队列保留 + 10 分钟退避重试。
         // 播放历史上报（persnfm profile sync）：client_playlist 行
         // A=3 长播(>120s)/A=4 短播。旧构造三处错（对照公开
         // kugou_sdk recommend/request.rs 的 ReportHistoryRequest）：
@@ -1764,12 +1761,18 @@ extension KugouAPIService {
     }
 
     private func persnfmReportHistory(row: JVal, seconds: Int) async throws {
+        let clienttime = Int(Date().timeIntervalSince1970)
+        // body 必须带 key=sign_params_key(lite 族)：旧版省略，
+        // 真机恒 err=200101（2026-12-16 日志）。公式与标准族
+        // signParamsKey 同形，换 lite appid/盐/clientver。
+        let key = ColderCrypto.md5Hex(
+            Self.liteAppid + Self.androidLiteSalt + Self.liteClientver + String(clienttime))
         let body: JVal = .o([
             ("appid", .i(Int(Self.liteAppid) ?? 3116)),
             ("clientver", .i(Int(Self.liteClientver) ?? 11440)),
-            ("clienttime", .i(Int(Date().timeIntervalSince1970))),
+            ("clienttime", .i(clienttime)),
             ("platform", .s("android")), ("mid", .s(device.mid)),
-            ("area_code", .s("1")),
+            ("area_code", .s("1")), ("key", .s(key)),
             ("userid", .i(Int(login.userid) ?? 0)), ("token", .s(login.token)),
             ("action", .s("sync")), ("mode", .s("normal")),
             ("playlist_ver", .i(2)), ("complete", .i(1)),

@@ -1728,7 +1728,7 @@ extension QQMusicAPIService {
         ]
         var lastError: Error?
         for (pname, param) in params {
-            for web in [true, false] {
+            for web in [false, true] {
                 let name = "\(pname)/\(web ? "网页" : "安卓")comm"
                 do {
                     let data = web
@@ -1741,10 +1741,10 @@ extension QQMusicAPIService {
                 } catch {
                     lastError = error
                     AppLog.warn("QQ", "听歌时长上报 \(name) 失败：\(error.localizedDescription)")
-                    if error.localizedDescription.contains("500003") {
-                        AppLog.warn("QQ", "听歌时长上报回 500003 登录通道被拒，熔断停试（换构造无用，需查凭证通道）")
-                        throw error
-                    }
+                    // 500003 不再熔断停试（2026-12-16 日志 46 次：
+                    // 网页 comm 先试回 500003 就抛错，安卓 comm
+                    // 从未试过）。全构造×双 comm 试完，失败由
+                    // 待同步队列保留退避重试，秒数不丢。
                 }
             }
         }

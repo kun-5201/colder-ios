@@ -26,6 +26,115 @@ enum PlaybackMemorySettings {
     }
 }
 
+/// 听歌时长同步账本（2026-12-16 日志定位：网易累计 7.1 小时
+/// 账号页只显示“已同步 83 秒”——旧 status 每批覆盖、只剩最后一
+/// 批秒数；QQ 46 次 500003、酷狗熔断 27 次失败后秒数直接丢弃，
+/// 无重试。现改为：每段实际收听先入持久待同步队列，平台确认
+/// 成功才记入累计已同步并出队，失败保留待重试，账号页显示
+/// 累计已同步 + 待同步真实秒数。只存曲目元数据，不存凭证。）
+enum ListeningSyncStore {
+    struct Entry: Codable {
+        var track: Track
+        var seconds: Int
+        var firstAt: Double
+    }
+    private static let pendingKey = "colder.listening.pending.v1"
+    static func totalKey(_ p: Platform) -> String { "colder.listening.total.\(p.rawValue)" }
+    static func syncedKey(_ p: Platform) -> String { "colder.listening.synced.\(p.rawValue)" }
+    static func statusKey(_ p: Platform) -> String { "colder.listening.status.\(p.rawValue)" }
+    private static func retryKey(_ p: Platform) -> String { "colder.listening.nextRetry.\(p.rawValue)" }
+
+    static func pending() -> [Entry] {
+        guard let data = UserDefaults.standard.data(forKey: pendingKey),
+              let list = try? JSONDecoder().decode([Entry].self, from: data)
+        else { return [] }
+        return list
+    }
+    private static func save(_ list: [Entry]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: pendingKey)
+        }
+    }
+    static func pendingSeconds(_ p: Platform) -> Int {
+        pending().filter { $0.track.platform == p }.reduce(0) { $0 + $1.seconds }
+    }
+    static func syncedSeconds(_ p: Platform) -> Int {
+        let v = UserDefaults.standard.integer(forKey: syncedKey(p))
+        if v > 0 { return v }
+        // 旧版 status 只存最后一批秒数（如“已同步 83 秒”），
+        // 以它为累计下限种子，不虚报此前未知总量。
+        if let s = UserDefaults.standard.string(forKey: statusKey(p)),
+           s.hasPrefix("已同步"),
+           let n = Int(s.filter(\.isNumber)), n > 0 {
+            UserDefaults.standard.set(n, forKey: syncedKey(p))
+            return n
+        }
+        return 0
+    }
+    /// 入队：同曲合并（小段攒满 10 秒才发，防误触刷时长，
+    /// 暂停/切歌的零头不再丢）。
+    static func enqueue(track: Track, seconds: Int) {
+        guard seconds > 0 else { return }
+        var list = pending()
+        if let i = list.firstIndex(where: { $0.track.id == track.id }) {
+            list[i].seconds += seconds
+            list[i].track = track
+        } else {
+            list.append(Entry(track: track, seconds: seconds,
+                              firstAt: Date().timeIntervalSince1970))
+        }
+        // 上限防无限膨胀：保留最近 500 首待同步。
+        if list.count > 500 { list = Array(list.suffix(500)) }
+        save(list)
+        refreshStatus(track.platform)
+    }
+    static func refreshStatus(_ p: Platform) {
+        let synced = syncedSeconds(p)
+        let pending = pendingSeconds(p)
+        let text = pending > 0
+            ? "已同步累计 \(synced) 秒，待同步 \(pending) 秒"
+            : "已同步累计 \(synced) 秒"
+        UserDefaults.standard.set(text, forKey: statusKey(p))
+    }
+    private static var draining = false
+    /// 逐条上报待同步队列；成功记累计并出队，失败保留并对该
+    /// 平台退避 10 分钟再试（QQ 500003/酷狗熔断不再每首刷请求，
+    /// 秒数也不丢）。reporter 由 PlaybackStore.bind 接 registry。
+    @MainActor
+    static func drain(reporter: @escaping (Track, Int) async throws -> Void) {
+        guard !draining else { return }
+        draining = true
+        Task { @MainActor in
+            defer { draining = false }
+            var list = pending()
+            var i = 0
+            while i < list.count {
+                let entry = list[i]
+                let p = entry.track.platform
+                let nextRetry = UserDefaults.standard.double(forKey: retryKey(p))
+                guard entry.seconds >= 10,
+                      Date().timeIntervalSince1970 >= nextRetry else { i += 1; continue }
+                do {
+                    try await reporter(entry.track, entry.seconds)
+                    let synced = syncedSeconds(p) + entry.seconds
+                    UserDefaults.standard.set(synced, forKey: syncedKey(p))
+                    UserDefaults.standard.removeObject(forKey: retryKey(p))
+                    AppLog.info("听歌时长", "\(p.displayName)《\(entry.track.title)》上报成功 \(entry.seconds)s，累计已同步 \(synced)s")
+                    list.remove(at: i)
+                    save(list)
+                    refreshStatus(p)
+                } catch {
+                    UserDefaults.standard.set(
+                        Date().timeIntervalSince1970 + 600, forKey: retryKey(p))
+                    AppLog.warn("听歌时长", "\(p.displayName)《\(entry.track.title)》上报失败 \(entry.seconds)s 保留待重试：\(error.localizedDescription)")
+                    refreshStatus(p)
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
 /// 播放记忆快照：只存曲目元数据（不存直链/凭证，续播时重新
 /// 取链，过期直链不会被复活）。
 struct PlaybackMemorySnapshot: Codable {
@@ -180,6 +289,10 @@ final class PlaybackStore: ObservableObject {
         listeningReporter = { [weak registry] track, seconds in
             guard let registry else { return }
             try await registry.reportListening(track: track, seconds: seconds)
+        }
+        // 启动即重试上次未同步成功的听歌时长（退避到期才发）。
+        if let reporter = listeningReporter {
+            ListeningSyncStore.drain(reporter: reporter)
         }
         likeHandler = { [weak registry] track, liked in
             guard let registry else { return }
@@ -1711,6 +1824,7 @@ final class PlaybackStore: ObservableObject {
     private func noteListeningTick(seconds: Double) {
         if isPlaying, let track = currentTrack {
             if listenedTrack?.id != track.id {
+                if listenedTrack != nil { flushListening() }
                 listenedTrack = track; listenedSeconds = 0; lastTickTime = nil
             }
             if let last = lastTickTime {
@@ -1718,34 +1832,33 @@ final class PlaybackStore: ObservableObject {
                 if delta > 0, delta < 2 { listenedSeconds += delta }
             }
             lastTickTime = seconds
+            if listenedSeconds >= 60 { flushListening(keepCurrent: true) }
         } else {
             lastTickTime = nil
         }
     }
 
-    /// 听歌时长同步结算：实际收听满 10 秒才上报（防误触刷时长），
-    /// 本地按平台累计，平台上报结果记日志/账号页状态，不假装计入。
-    private func flushListening() {
+    /// 听歌时长同步结算：实际收听秒数全量入持久待同步队列
+    /// （零头同曲合并攒满 10 秒才发），本地累计与待同步分开记，
+    /// 平台确认成功才记累计已同步；失败保留重试不丢秒数。
+    /// keepCurrent=true 为播放中每 60 秒分段结算（长播/被杀不丢，
+    /// 同步增量进行，不等切歌才一次报几百秒）。
+    private func flushListening(keepCurrent: Bool = false) {
         guard let track = listenedTrack else { return }
         let seconds = Int(listenedSeconds)
-        listenedTrack = nil; listenedSeconds = 0; lastTickTime = nil
-        guard seconds >= 10 else { return }
-        let key = "colder.listening.total.\(track.platform.rawValue)"
+        if keepCurrent {
+            listenedSeconds -= Double(seconds)
+        } else {
+            listenedTrack = nil; listenedSeconds = 0; lastTickTime = nil
+        }
+        guard seconds > 0 else { return }
+        let key = ListeningSyncStore.totalKey(track.platform)
         let total = UserDefaults.standard.integer(forKey: key) + seconds
         UserDefaults.standard.set(total, forKey: key)
-        AppLog.info("听歌时长", "\(track.platform.displayName)《\(track.title)》实际收听 \(seconds)s，本地累计 \(total)s，上报中")
-        guard let reporter = listeningReporter else { return }
-        Task { @MainActor in
-            do {
-                try await reporter(track, seconds)
-                UserDefaults.standard.set("已同步 \(seconds) 秒",
-                    forKey: "colder.listening.status.\(track.platform.rawValue)")
-                AppLog.info("听歌时长", "\(track.platform.displayName) 上报成功 \(seconds)s")
-            } catch {
-                UserDefaults.standard.set("同步失败：\(error.localizedDescription)",
-                    forKey: "colder.listening.status.\(track.platform.rawValue)")
-                AppLog.warn("听歌时长", "\(track.platform.displayName) 上报失败：\(error.localizedDescription)")
-            }
+        ListeningSyncStore.enqueue(track: track, seconds: seconds)
+        AppLog.info("听歌时长", "\(track.platform.displayName)《\(track.title)》实际收听 \(seconds)s 入待同步队列，本地累计 \(total)s，待同步 \(ListeningSyncStore.pendingSeconds(track.platform))s")
+        if let reporter = listeningReporter {
+            ListeningSyncStore.drain(reporter: reporter)
         }
     }
 
