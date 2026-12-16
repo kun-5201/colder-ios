@@ -350,12 +350,18 @@ final class LXSourceRegistry {
         guard resp.statusCode == 200, let script = LXSourceStore.decodeScriptData(data) else {
             throw colderError("脚本下载失败（HTTP \(resp.statusCode)）")
         }
-        return try importScript(script: script, nameHint: nil, origin: origin, sourceUrl: raw)
+        return try importScript(script: script, nameHint: nil, origin: origin, sourceUrl: raw).meta
     }
 
-    /// 从本地 .js 文本导入（「我」页文件选择器读到的内容）。
-    func importScriptFile(_ script: String) throws -> LXSourceMeta {
-        try importScript(script: script, nameHint: nil, origin: "local", sourceUrl: nil)
+    /// 从本地 .js 文件导入（源管理页文件选择器读到的内容，v1.0.52）。
+    /// 更新本地源两条路：① replacingId 指定某一行本地源，选新文件原地
+    /// 替换（保 id / 启用状态 / 列表顺序，更新版本/sha/平台）；
+    /// ② 不指定时同名本地源再次导入自动原地替换。校验失败抛错且不
+    /// 动旧脚本/旧清单，旧版保留。落盘 Application Support/lx-sources
+    /// （manifest.json + <id>.js），重启保留。返回 replaced 区分
+    /// 「新导入」与「已更新」，供界面如实提示。
+    func importScriptFile(_ script: String, replacingId: String? = nil) throws -> (meta: LXSourceMeta, replaced: Bool) {
+        try importScript(script: script, nameHint: nil, origin: "local", sourceUrl: nil, replacingId: replacingId)
     }
 
     func delete(id: String) {
@@ -429,36 +435,68 @@ final class LXSourceRegistry {
         return (name ?? "自定义源", description, version, author, homepage, platforms, instance)
     }
 
-    private func importScript(script: String, nameHint: String?, origin: String, sourceUrl: String?) throws -> LXSourceMeta {
+    private func importScript(script: String, nameHint: String?, origin: String, sourceUrl: String?, replacingId: String? = nil) throws -> (meta: LXSourceMeta, replaced: Bool) {
+        // 先校验再动盘：坏脚本不占位、更新失败旧版原样保留。
         let validated = try validate(script: script, displayName: nameHint)
-        let count = list().count
-        guard count < LXSourceStore.maxSources else {
-            throw colderError("自定义源已满 20 个，先删一个再导入")
+        let displayName = validated.name == "自定义源" ? (nameHint ?? "自定义源") : validated.name
+        let existing = list()
+        // 本地源更新目标：显式指定行优先；否则同名本地源自动替换
+        //（无 @name 的通用名「自定义源」不按同名匹配，避免误替别的源）。
+        var target: LXSourceMeta?
+        if let replacingId {
+            guard let row = existing.first(where: { $0.id == replacingId }) else {
+                throw colderError("要更新的本地源不存在，可能已被删除")
+            }
+            guard row.origin == "local" else {
+                throw colderError("只有本地文件导入的源才能选文件更新，URL 源启动自动检查更新")
+            }
+            target = row
+        } else if origin == "local", displayName != "自定义源" {
+            target = existing.first {
+                $0.origin == "local"
+                    && $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .caseInsensitiveCompare(displayName.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+            }
         }
-        let id = UUID().uuidString.lowercased()
+        // 满 20 个只拦新导入；原地更新不占新名额，照样能更。
+        if target == nil {
+            guard existing.count < LXSourceStore.maxSources else {
+                throw colderError("自定义源已满 20 个，先删一个再导入")
+            }
+        }
+        let id = target?.id ?? UUID().uuidString.lowercased()
         let meta = LXSourceMeta(
             id: id,
-            name: validated.name == "自定义源" ? (nameHint ?? "自定义源") : validated.name,
+            name: displayName,
             description: validated.description,
             version: validated.version,
             author: validated.author,
             homepage: validated.homepage,
             platforms: validated.platforms,
-            origin: origin,
-            sourceUrl: sourceUrl,
-            enabled: true,
-            importedAt: Date().timeIntervalSince1970,
+            origin: target?.origin ?? origin,
+            sourceUrl: target == nil ? sourceUrl : nil,
+            enabled: target?.enabled ?? true,
+            importedAt: target?.importedAt ?? Date().timeIntervalSince1970,
             sha256: LXSourceStore.sha256Hex(script)
         )
         try ioQueue.sync {
             try FileManager.default.createDirectory(at: LXSourceStore.directory, withIntermediateDirectories: true)
             try Data(script.utf8).write(to: LXSourceStore.scriptURL(id: id), options: .atomic)
             var manifest = LXSourceStore.loadManifest()
-            manifest.append(meta)
+            if let idx = manifest.firstIndex(where: { $0.id == id }) {
+                manifest[idx] = meta
+            } else {
+                manifest.append(meta)
+            }
             LXSourceStore.saveManifest(manifest)
         }
         replaceInstance(id: id, instance: validated.instance)
-        return meta
+        if let target {
+            AppLog.info("LX源", "本地源已更新《\(meta.name)》v\(target.version) -> v\(meta.version) 平台=\(meta.platforms.joined(separator: ","))（保 id/启用，重启保留）")
+        } else if origin == "local" {
+            AppLog.info("LX源", "本地源已从文件导入《\(meta.name)》v\(meta.version) 平台=\(meta.platforms.joined(separator: ","))（重启保留）")
+        }
+        return (meta, target != nil)
     }
 
     /// 取实例：有就用，没有就从磁盘读脚本、加载（重启后第一次取歌走这里）。
