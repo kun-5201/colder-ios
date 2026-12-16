@@ -144,12 +144,18 @@ struct LXSourceMeta: Codable, Identifiable {
     var enabled: Bool
     var importedAt: TimeInterval
     var sha256: String
-    /// 个人版内置源（构建注入）：不可删除、不可停用。
+    /// 内置默认源的目录键（如 "xinghai"）；用户自加源为 nil。删掉后
+    /// 靠这个键记墓碑，重启不复活。旧清单没有此字段，解码为 nil。
+    var builtinKey: String?
+    /// 脚本最后更新时间（内置源种子=仓库 latest.js 最后提交时间；
+    /// 自动更新拉到新版时刷新为当时）。内置源按它降序，最新优先。
+    var updatedAt: TimeInterval?
+    /// 内置默认源（pdone 17 源）：可禁用、可删除，删后不复活。
     var isBuiltin: Bool { origin == "builtin" }
 }
 
 enum LXSourceStore {
-    static let maxSources = 20
+    static let maxSources = 40
     static let maxScriptBytes = 1_048_576
 
     static var directory: URL {
@@ -284,50 +290,135 @@ final class LXSourceRegistry {
     /// 导入顺序（manifest 顺序），「我」页按这个顺序画，兜底按这个顺序试。
     func list() -> [LXSourceMeta] {
         let all = ioQueue.sync { LXSourceStore.loadManifest() }
-        return all.filter { $0.isBuiltin } + all.filter { !$0.isBuiltin }
+        // 用户自加源在前（付费源优先）；内置 17 源按最后更新时间降序，
+        // 最新更新的排最前，取链优先试最新活着的，失败逐个往下试。
+        let builtin = all.filter { $0.isBuiltin }.sorted {
+            ($0.updatedAt ?? $0.importedAt) > ($1.updatedAt ?? $1.importedAt)
+        }
+        return all.filter { !$0.isBuiltin } + builtin
     }
 
-    /// 个人版：构建时注入的内置源地址（Info.plist，公开版为空）。
-    /// 地址原文绝不写日志。
-    static var builtinSourceURL: String? {
-        guard let v = Bundle.main.object(forInfoDictionaryKey: "LXBuiltinSourceURL") as? String,
-              !v.isEmpty, !v.contains("$(") else { return nil }
-        return v
+    /// 内置默认源目录：pdone/lx-music-source 全部 17 个源（用户
+    /// 2026-12-16 定全部内置）。URL 导入方式：首次启动逐个现拉
+    /// latest.js 校验落盘，之后启动自动检查更新（refreshImportedSources
+    /// 含内置源）；不把脚本打进包。seedUpdatedAt = 2026-12-16 核查的
+    /// 各源 latest.js 在仓库的最后提交时间，决定初始顺序（最新优先）；
+    /// 之后谁自动更新到新版谁 updatedAt 刷新、自动排到前面。
+    struct BuiltinSource {
+        let key: String
+        let name: String
+        let seedUpdatedAt: TimeInterval
+        var url: String { "https://raw.githubusercontent.com/pdone/lx-music-source/main/\(key)/latest.js" }
+    }
+
+    static let builtinCatalog: [BuiltinSource] = [
+        .init(key: "xinghai", name: "XingHai", seedUpdatedAt: 1796881014),      // 2026-12-10
+        .init(key: "xinglan", name: "XingLan", seedUpdatedAt: 1794120458),      // 2026-11-08
+        .init(key: "feichangdao", name: "FeiChangDao", seedUpdatedAt: 1794120457),
+        .init(key: "qingliang", name: "QingLiang", seedUpdatedAt: 1794120457),
+        .init(key: "suyin", name: "SuYin", seedUpdatedAt: 1794120457),
+        .init(key: "yuningxi", name: "YuNingXi", seedUpdatedAt: 1794120457),
+        .init(key: "fish", name: "Fish", seedUpdatedAt: 1793249839),            // 2026-10-29
+        .init(key: "helloworld", name: "HelloWorld", seedUpdatedAt: 1793249839),
+        .init(key: "hyw", name: "HYW", seedUpdatedAt: 1793249839),
+        .init(key: "jiexiang", name: "JieXiang", seedUpdatedAt: 1793249839),
+        .init(key: "changqing", name: "ChangQing", seedUpdatedAt: 1789353934),  // 2026-09-14
+        .init(key: "huanyin", name: "HuanYin", seedUpdatedAt: 1789353934),
+        .init(key: "qdy", name: "QDY", seedUpdatedAt: 1789353934),
+        .init(key: "huibq", name: "Huibq", seedUpdatedAt: 1769068554),          // 2026-01-22
+        .init(key: "juhe", name: "JuheApi", seedUpdatedAt: 1762939666),         // 2025-11-12
+        .init(key: "grass", name: "Grass", seedUpdatedAt: 1745223655),          // 2025-04-21
+        .init(key: "flower", name: "Flower", seedUpdatedAt: 1731656886),        // 2024-11-15
+    ]
+
+    /// 已处理过的内置源键（导入成功或用户删掉都记）：重启不重复添加、
+    /// 用户删掉不复活。导入失败不记，但记失败时间，24 小时内不重试，
+    /// 避免死源每次启动/取链都现拉校验拖慢。
+    private static let seededKey = "colder.lx.builtinSeeded.v1"
+    private static let seedFailKey = "colder.lx.builtinSeedFail.v1"
+
+    private func seededKeys() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: Self.seededKey) ?? [])
+    }
+
+    private func markSeeded(_ key: String) {
+        var set = seededKeys()
+        set.insert(key)
+        UserDefaults.standard.set(Array(set), forKey: Self.seededKey)
     }
 
     private var ensuringBuiltin = false
     private let ensureLock = NSLock()
 
-    /// 确保内置源已导入且启用（启动、取链前、源管理页都会调）。
+    /// 确保内置 17 源已导入（启动、取链前、源管理页都会调；同会话
+    /// 只跑一轮）。已在清单里、用户删过（墓碑）、或用户已手动导入同
+    /// URL 的跳过；其余并发导入（每批 4 个），校验不过的记失败时间
+    /// 24 小时后再试，不阻塞其他源。
     func ensureBuiltin() async {
-        guard let url = Self.builtinSourceURL else { return }
         ensureLock.lock()
         if ensuringBuiltin { ensureLock.unlock(); return }
         ensuringBuiltin = true
         ensureLock.unlock()
         defer { ensureLock.lock(); ensuringBuiltin = false; ensureLock.unlock() }
-        if let existing = list().first(where: { $0.isBuiltin }) {
-            if !existing.enabled { setEnabled(id: existing.id, enabled: true) }
-            await refreshSource(existing: existing, urlString: url)
-            return
+        let existing = list()
+        let seeded = seededKeys()
+        let fails = UserDefaults.standard.dictionary(forKey: Self.seedFailKey) as? [String: Double] ?? [:]
+        let now = Date().timeIntervalSince1970
+        var pending: [BuiltinSource] = []
+        for item in Self.builtinCatalog {
+            if seeded.contains(item.key) { continue }
+            if existing.contains(where: { $0.builtinKey == item.key || $0.sourceUrl == item.url }) {
+                markSeeded(item.key)
+                continue
+            }
+            if let t = fails[item.key], now - t < 24 * 3600 { continue }
+            pending.append(item)
         }
-        do {
-            _ = try await importFromURL(url, origin: "builtin")
-            AppLog.info("LX源", "内置源已导入并启用（不可删除）")
-        } catch {
-            AppLog.error("LX源", "内置源导入失败：\(error.localizedDescription)")
+        guard !pending.isEmpty else { return }
+        AppLog.info("LX源", "内置源待导入 \(pending.count) 个：\(pending.map(\.name).joined(separator: "、"))")
+        var ok = 0
+        var failed: [String] = []
+        for chunkStart in stride(from: 0, to: pending.count, by: 4) {
+            let chunk = Array(pending[chunkStart..<min(chunkStart + 4, pending.count)])
+            await withTaskGroup(of: (String, Bool).self) { group in
+                for item in chunk {
+                    group.addTask {
+                        do {
+                            _ = try await self.importFromURL(item.url, origin: "builtin",
+                                                             builtinKey: item.key,
+                                                             updatedAt: item.seedUpdatedAt)
+                            return (item.key, true)
+                        } catch {
+                            AppLog.warn("LX源", "内置源《\(item.name)》导入失败：\(error.localizedDescription)")
+                            return (item.key, false)
+                        }
+                    }
+                }
+                for await (key, success) in group {
+                    if success {
+                        ok += 1
+                        markSeeded(key)
+                    } else {
+                        failed.append(key)
+                        var f = UserDefaults.standard.dictionary(forKey: Self.seedFailKey) as? [String: Double] ?? [:]
+                        f[key] = Date().timeIntervalSince1970
+                        UserDefaults.standard.set(f, forKey: Self.seedFailKey)
+                    }
+                }
+            }
         }
+        AppLog.info("LX源", "内置源导入完成 成功=\(ok) 失败=\(failed.count)（失败的 24 小时后重试）")
     }
 
     /// URL 导入的源启动检查更新（按导入链接现拉，变了才替换）。
     func refreshImportedSources() async {
-        for meta in list() where meta.origin == "url" {
+        for meta in list() where meta.origin == "url" || meta.origin == "builtin" {
             if let u = meta.sourceUrl { await refreshSource(existing: meta, urlString: u) }
         }
     }
 
-    /// 内置源启动检查更新：按注入链接现拉脚本，内容变了才替换
-    ///（保 id/启用状态）；拉不到保留旧脚本。地址原文不写日志。
+    /// 源启动检查更新：按导入链接现拉脚本，内容变了才替换
+    ///（保 id/启用状态，更新到新版刷新 updatedAt 排到前面）；拉不到保留旧脚本。
     func refreshSource(existing: LXSourceMeta, urlString: String) async {
         guard let url = URL(string: urlString) else { return }
         do {
@@ -353,7 +444,8 @@ final class LXSourceRegistry {
                     manifest[i].homepage = validated.homepage
                     manifest[i].platforms = validated.platforms
                     manifest[i].sha256 = sha
-                    manifest[i].enabled = existing.isBuiltin ? true : existing.enabled
+                    manifest[i].enabled = existing.enabled
+                    manifest[i].updatedAt = Date().timeIntervalSince1970
                 }
                 LXSourceStore.saveManifest(manifest)
             }
@@ -366,7 +458,8 @@ final class LXSourceRegistry {
 
     /// 从 URL 导入：GitHub 链接先转 raw 再拉取，校验后落盘。
     /// 注意：用户粘贴的 URL 原文绝不写进任何日志/报告——诊断里只用主机名。
-    func importFromURL(_ urlString: String, origin: String = "url") async throws -> LXSourceMeta {
+    func importFromURL(_ urlString: String, origin: String = "url",
+                       builtinKey: String? = nil, updatedAt: TimeInterval? = nil) async throws -> LXSourceMeta {
         let raw = LXSourceStore.githubRawURL(urlString)
         guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
@@ -376,7 +469,7 @@ final class LXSourceRegistry {
         guard resp.statusCode == 200, let script = LXSourceStore.decodeScriptData(data) else {
             throw colderError("脚本下载失败（HTTP \(resp.statusCode)）")
         }
-        return try importScript(script: script, nameHint: nil, origin: origin, sourceUrl: raw).meta
+        return try importScript(script: script, nameHint: nil, origin: origin, sourceUrl: raw, builtinKey: builtinKey, updatedAt: updatedAt).meta
     }
 
     /// 从本地 .js 文件导入（源管理页文件选择器读到的内容，v1.0.52）。
@@ -391,9 +484,9 @@ final class LXSourceRegistry {
     }
 
     func delete(id: String) {
-        guard !list().contains(where: { $0.id == id && $0.isBuiltin }) else {
-            AppLog.warn("LX源", "内置源不可删除")
-            return
+        // 内置源可删除：记墓碑，重启不复活。
+        if let key = list().first(where: { $0.id == id })?.builtinKey {
+            markSeeded(key)
         }
         ioQueue.sync {
             try? FileManager.default.removeItem(at: LXSourceStore.scriptURL(id: id))
@@ -408,7 +501,7 @@ final class LXSourceRegistry {
         ioQueue.sync {
             var manifest = LXSourceStore.loadManifest()
             for i in manifest.indices where manifest[i].id == id {
-                manifest[i].enabled = manifest[i].isBuiltin ? true : enabled
+                manifest[i].enabled = enabled
             }
             LXSourceStore.saveManifest(manifest)
         }
@@ -471,7 +564,7 @@ final class LXSourceRegistry {
         return (name ?? "自定义源", description, version, author, homepage, platforms, instance)
     }
 
-    private func importScript(script: String, nameHint: String?, origin: String, sourceUrl: String?, replacingId: String? = nil) throws -> (meta: LXSourceMeta, replaced: Bool) {
+    private func importScript(script: String, nameHint: String?, origin: String, sourceUrl: String?, replacingId: String? = nil, builtinKey: String? = nil, updatedAt: TimeInterval? = nil) throws -> (meta: LXSourceMeta, replaced: Bool) {
         // 先校验再动盘：坏脚本不占位、更新失败旧版原样保留。
         let validated = try validate(script: script, displayName: nameHint)
         let displayName = validated.name == "自定义源" ? (nameHint ?? "自定义源") : validated.name
@@ -494,10 +587,10 @@ final class LXSourceRegistry {
                         .caseInsensitiveCompare(displayName.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
             }
         }
-        // 满 20 个只拦新导入；原地更新不占新名额，照样能更。
+        // 满上限只拦新导入；原地更新不占新名额，照样能更。
         if target == nil {
             guard existing.count < LXSourceStore.maxSources else {
-                throw colderError("自定义源已满 20 个，先删一个再导入")
+                throw colderError("自定义源已满 \(LXSourceStore.maxSources) 个，先删一个再导入")
             }
         }
         let id = target?.id ?? UUID().uuidString.lowercased()
@@ -513,7 +606,9 @@ final class LXSourceRegistry {
             sourceUrl: target == nil ? sourceUrl : nil,
             enabled: target?.enabled ?? true,
             importedAt: target?.importedAt ?? Date().timeIntervalSince1970,
-            sha256: LXSourceStore.sha256Hex(script)
+            sha256: LXSourceStore.sha256Hex(script),
+            builtinKey: target?.builtinKey ?? builtinKey,
+            updatedAt: updatedAt ?? target?.updatedAt
         )
         try ioQueue.sync {
             try FileManager.default.createDirectory(at: LXSourceStore.directory, withIntermediateDirectories: true)

@@ -2,8 +2,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// 落雪自定义源管理页（“我”页 → 落雪自定义源）。
-/// 源脚本由用户自己加 URL 或本地 .js 文件导入，存在本地，不包进 App，
-/// 不内置任何第三方源脚本。URL 源启动自动检查更新；本地源同名再次
+/// 内置 pdone 全部 17 个免费源作默认列表（URL 现拉导入、启动自动
+/// 更新、按最后更新时间最新优先，可禁用/删除，删后不复活）；用户
+/// 也可自己加 URL 或本地 .js 文件导入。脚本存在本地，不打进包。
+/// URL 源启动自动检查更新；本地源同名再次
 /// 导入自动原地更新，也可点每行「更新」选新文件替换（保 id/启用）。
 struct LXSourceManageView: View {
     @State private var sources: [LXSourceMeta] = []
@@ -43,7 +45,7 @@ struct LXSourceManageView: View {
             } header: {
                 Text("添加自定义源")
             } footer: {
-                Text("宿主版本 lx.version \(LXScriptRuntime.hostVersion)（lx-music 最新协议，桌面 2.12.7 / 移动 1.9.4 同款；2.0.0 是协议版号不是旧版）。URL 导入的源启动自动检查更新；本地 .js 文件导入的源重启保留，同名再次导入自动原地更新，也可点该行「更新」选新文件替换（保留启用状态）。最多 20 个，单脚本 1MB。源脚本只存本机。")
+                Text("宿主版本 lx.version \(LXScriptRuntime.hostVersion)（lx-music 最新协议，桌面 2.12.7 / 移动 1.9.4 同款；2.0.0 是协议版号不是旧版）。URL 导入的源启动自动检查更新；本地 .js 文件导入的源重启保留，同名再次导入自动原地更新，也可点该行「更新」选新文件替换（保留启用状态）。内置 17 个免费源按最后更新时间最新优先排，取链先试最新活着的；可禁用/删除，删掉重启不复活。最多 \(LXSourceStore.maxSources) 个，单脚本 1MB。源脚本只存本机。")
             }
 
             Section {
@@ -74,25 +76,19 @@ struct LXSourceManageView: View {
                             .font(.caption)
                             .disabled(isImporting)
                         }
-                        if meta.isBuiltin {
-                            Text("不可删除").font(.caption).foregroundStyle(.secondary)
-                        }
                         Toggle("", isOn: Binding(
                             get: { meta.enabled },
                             set: { LXSourceRegistry.shared.setEnabled(id: meta.id, enabled: $0); reload() }
                         ))
                         .labelsHidden()
-                        .disabled(meta.isBuiltin)
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        if !meta.isBuiltin {
-                            Button(role: .destructive) {
-                                LXSourceRegistry.shared.delete(id: meta.id)
-                                message = "已删除：\(meta.name)"
-                                reload()
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
+                        Button(role: .destructive) {
+                            LXSourceRegistry.shared.delete(id: meta.id)
+                            message = "已删除：\(meta.name)"
+                            reload()
+                        } label: {
+                            Label("删除", systemImage: "trash")
                         }
                         if meta.origin == "local" {
                             Button {
@@ -106,11 +102,11 @@ struct LXSourceManageView: View {
                     }
                 }
                 .onDelete { indexSet in
-                    for i in indexSet where !sources[i].isBuiltin { LXSourceRegistry.shared.delete(id: sources[i].id) }
+                    for i in indexSet { LXSourceRegistry.shared.delete(id: sources[i].id) }
                     reload()
                 }
             } header: {
-                Text("已加的源（\(sources.count)/20）")
+                Text("已加的源（\(sources.count)/\(LXSourceStore.maxSources)）")
             }
         }
         .navigationTitle("落雪自定义源")
