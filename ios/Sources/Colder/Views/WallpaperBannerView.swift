@@ -22,6 +22,7 @@ actor WallpaperService {
         var width: Int
         var height: Int
         var poster: String?
+        var preview: String? = nil
         var landscape: Bool
         var url: String?
         var triedAt: Double = 0
@@ -67,16 +68,39 @@ actor WallpaperService {
         return entries.enumerated().compactMap { i, e in
             // 直链含空格（Death Note 等）须百分号编码再建 URL，
             // 裸空格 AVPlayer 加载会一直不就绪（2026-12-13 日志）。
-            guard let url = e.url.flatMap({ URL(string: $0.replacingOccurrences(of: " ", with: "%20")) }) else { return nil }
+            guard let url = e.url.flatMap({ Self.encodedURL($0) }) else { return nil }
             return WallpaperVideo(
                 url: url,
-                posterURL: e.poster.flatMap { URL(string: "https://www.looksets.com" + $0) }
+                posterURL: Self.sanitizedPosterPath(e.poster)
+                    .flatMap { URL(string: "https://www.looksets.com" + $0) }
                     .map { Self.hiResPosterURL($0) },
+                previewURL: e.preview.flatMap { Self.encodedURL("https://www.looksets.com" + $0) },
                 title: e.slug,
                 platform: platforms[i % platforms.count],
                 width: e.width, height: e.height,
                 rlevel: max(e.width, e.height) >= 7680 ? 8 : (max(e.width, e.height) >= 3840 ? 4 : 3))
         }
+    }
+
+    /// URL 空格等非法字符百分号编码（已编码的 %XX 不重复编码）。
+    nonisolated static func encodedURL(_ s: String) -> URL? {
+        if let u = URL(string: s), !s.contains(" ") { return u }
+        let enc = s.replacingOccurrences(of: " ", with: "%20")
+        return URL(string: enc)
+    }
+
+    /// 海报路径清洗：旧版正则贪婪匹配 srcset 整串，海报字段
+    /// 存的是 "/media/w/.../thumb-360.webp 360w, .../thumb-1280.webp"
+    /// 这种带空格逗号的垃圾串，拼 URL 必失败、海报恒 nil、横幅
+    /// 只剩渐变（2026-12-17 真机截图+日志）。从旧串里抠出
+    /// 真正的 thumb 路径（优先 1280 档），旧目录不用重拉就修复。
+    nonisolated static func sanitizedPosterPath(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        for tier in ["thumb-1280", "thumb-720", "thumb-540", "thumb-360"] {
+            if let m = firstMatch(raw, #"(/media/w/[^\s",]+"# + tier + #"\.webp)"#) { return m }
+        }
+        if raw.hasPrefix("/media/"), !raw.contains(" "), !raw.contains(",") { return raw }
+        return nil
     }
 
     /// Looksets 池（主路线）：本方向已解析 + 另一方向已解析
@@ -94,15 +118,79 @@ actor WallpaperService {
         return all.filter { seen.insert($0.url).inserted }
     }
 
-    /// 首页横幅池：Looksets 主路线优先，池不足才补
+
+    // MARK: CNB 精选壁纸池（用户 2026-12-17 定用 CNB 加速）
+    // 精选子集（动漫>人物>风景、2K/4K 条目）的预览片+海报镜像到
+    // CNB Release，清单 JSON 也在 CNB；顶部卡片/开幕/海报优先走
+    // CNB 直链，原片仍 Looksets 供播放器抽 2K/4K 帧。清单拉不到
+    // 回原固定顺序 Looksets→MoeWalls→MyLiveWallpapers→哲风兜底。
+    // 界面不显示来源标签，日志记来源与条数。
+    private struct CNBManifest: Codable {
+        struct Item: Codable {
+            var slug: String; var width: Int; var height: Int
+            var cat: Int; var landscape: Bool
+            var original: String; var preview: String; var poster: String
+        }
+        var version: Int; var items: [Item]
+    }
+    private static let cnbManifestURL = "https://cnb.cool/kun-appstore/kun-appstore/-/releases/download/wallpaper-pool-v1/manifest.json"
+    private var cnbCache: (Date, [WallpaperVideo])?
+
+    private func cnbPool() async -> [WallpaperVideo] {
+        if let c = cnbCache, Date().timeIntervalSince(c.0) < 1800, !c.1.isEmpty { return c.1 }
+        let platforms = Platform.allCases.filter { $0 != .lx }
+        var manifest: CNBManifest?
+        if let url = URL(string: Self.cnbManifestURL) {
+            var req = URLRequest(url: url); req.timeoutInterval = 8
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200 {
+                manifest = try? JSONDecoder().decode(CNBManifest.self, from: data)
+                if manifest != nil, let file = catalogFile?.deletingLastPathComponent()
+                    .appendingPathComponent("cnb-wallpaper-manifest.json") {
+                    try? data.write(to: file, options: .atomic)
+                }
+            }
+        }
+        if manifest == nil,
+           let file = catalogFile?.deletingLastPathComponent()
+               .appendingPathComponent("cnb-wallpaper-manifest.json"),
+           let data = try? Data(contentsOf: file) {
+            manifest = try? JSONDecoder().decode(CNBManifest.self, from: data)
+            if manifest != nil { AppLog.info("壁纸", "CNB清单联网拉取失败，用本地缓存清单") }
+        }
+        guard let manifest, manifest.items.count >= 24 else {
+            AppLog.warn("壁纸", "CNB精选池清单不可用（条数=\(manifest?.items.count ?? 0)），回原固定顺序")
+            return []
+        }
+        let videos = manifest.items.enumerated().compactMap { i, it -> WallpaperVideo? in
+            guard let original = Self.encodedURL(it.original) else { return nil }
+            return WallpaperVideo(
+                url: original,
+                posterURL: URL(string: it.poster),
+                previewURL: URL(string: it.preview),
+                title: it.slug,
+                platform: platforms[i % platforms.count],
+                width: it.width, height: it.height,
+                rlevel: max(it.width, it.height) >= 3840 ? 4 : 3)
+        }
+        let ordered = Self.bannerOrder(videos)
+        cnbCache = (Date(), ordered)
+        AppLog.info("壁纸", "CNB精选池就绪 \(ordered.count)条（预览片+海报走CNB直链，原片供抽帧）")
+        return ordered
+    }
+
+    /// 首页横幅池：CNB 精选池优先，其后 Looksets 主路线，，池不足才补
     /// MoeWalls/MyLiveWallpapers；全失败才走哲风最后兜底
     /// （账号已冻结、界面不显示，只用匿名列表/缓存）。
     func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
         loadIfNeeded()
         startSyncIfNeeded(force: forceRefresh)
-        let raced = await raceDynamicPool(
+        let cnb = await cnbPool()
+        let raced0 = await raceDynamicPool(
             landscape: true, scene: "首页横幅",
             looksets: looksetsPool(landscape: true))
+        var seenCNB = Set<URL>()
+        let raced = (cnb + raced0).filter { seenCNB.insert($0.url).inserted }
         if !raced.isEmpty {
             AppLog.info("壁纸", "横幅池混排共\(raced.count)条 目录总条数=\(catalog.count)")
             return raced
@@ -120,9 +208,12 @@ actor WallpaperService {
         loadIfNeeded()
         startSyncIfNeeded(force: false)
         // 开幕同首页 Looksets 优先；竖屏并入横屏池裁切铺满。
-        let raced = await raceDynamicPool(
+        let cnb = await cnbPool()
+        let raced0 = await raceDynamicPool(
             landscape: landscape, scene: "开幕",
             looksets: looksetsPool(landscape: landscape))
+        var seenCNB = Set<URL>()
+        let raced = (cnb + raced0).filter { seenCNB.insert($0.url).inserted }
         if !raced.isEmpty {
             AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")混排池 \(raced.count) 条 目录总条数=\(catalog.count)")
             return raced
@@ -149,7 +240,16 @@ actor WallpaperService {
         defer { syncing = false }
         let last = UserDefaults.standard.double(forKey: Self.lastSyncKey)
         let fresh = !force && last > 0 && Date().timeIntervalSince1970 - last < 6 * 3600
-        if fresh {
+        // 旧目录没有预览片字段/海报是垃圾串：覆盖率低就全量
+        // 重拉目录回填（后台进行，横幅先用已有海报垫底）。
+        let resolvedEntries = catalog.values.filter { $0.url != nil }
+        let previewCovered = resolvedEntries.filter { $0.preview != nil }.count
+        let needBackfill = !resolvedEntries.isEmpty
+            && Double(previewCovered) < Double(resolvedEntries.count) * 0.8
+        if needBackfill {
+            AppLog.info("壁纸", "目录预览片回填 已解析=\(resolvedEntries.count) 有预览=\(previewCovered)，全量重拉目录补预览/海报")
+        }
+        if fresh && !needBackfill {
             AppLog.info("壁纸", "全量目录 6 小时内已同步，增量查新条 目录总条数=\(catalog.count)")
             _ = await fetchCatalog(landscape: true, maxPages: 1)
             _ = await fetchCatalog(landscape: false, maxPages: 1)
@@ -184,7 +284,8 @@ actor WallpaperService {
             for e in entries {
                 if var old = catalog[e.slug] {
                     old.width = e.width; old.height = e.height
-                    old.poster = e.poster ?? old.poster
+                    old.poster = Self.sanitizedPosterPath(e.poster) ?? Self.sanitizedPosterPath(old.poster)
+                    old.preview = e.preview ?? old.preview
                     catalog[e.slug] = old
                 } else {
                     catalog[e.slug] = e
@@ -273,8 +374,11 @@ actor WallpaperService {
                 slug: slug, width: w, height: h,
                 // 海报取 srcset 最大档 thumb-1280（实测无 1920/2560，
                 // 404）；旧逻辑只取 src 的 thumb-360，横幅/开幕垫底糊。
-                poster: firstMatch(card, #"(/media/w/[^"]+thumb-1280\.webp)"#)
+                // srcset 里多档连排，正则必须排除空格/逗号，
+                // 否则贪婪匹配整串、海报 URL 构造失败恒 nil。
+                poster: firstMatch(card, #"(/media/w/[^\s",]+thumb-1280\.webp)"#)
                     ?? firstMatch(card, #"src="(/media/w/[^"]+\.webp)""#),
+                preview: firstMatch(card, #"data-preview="([^"]+\.mp4)""#),
                 landscape: landscape, url: nil))
         }
         return (entries, more)
@@ -584,7 +688,14 @@ actor WallpaperService {
         guard !playerFramePrefetchScheduled else { return }
         playerFramePrefetchScheduled = true
         Task {
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            // 延迟 40 秒且横幅视频未就绪时继续等：预抽 4K 帧
+            // 是最抢带宽的活，不能与横幅首帧/当前音频抢。
+            try? await Task.sleep(nanoseconds: 40_000_000_000)
+            var waited = 0
+            while ExtWallpaperCache.shared.bannerVideoLoading, waited < 60 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                waited += 2
+            }
             await self.prefetchPlayerFrame(landscape: landscape, excluding: excluding)
             self.playerFramePrefetchScheduled = false
         }
@@ -1203,8 +1314,13 @@ final class PlayerLayerView: UIView {
 
 struct LoopingVideoView: UIViewRepresentable {
     let url: URL
+    /// 播放器打开时只暂停不拆层：拆了重建要重新缓冲 4K/预览片，
+    /// 是横幅反复 15 秒未就绪和滑动卡顿的来源之一。
+    var isPaused: Bool = false
     /// 视频确认失败时回调（横幅退回封面图，不黑屏）。
     var onFailed: (() -> Void)? = nil
+    /// 首帧就绪回调（横幅视频淡入盖住海报）。
+    var onReady: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -1251,20 +1367,26 @@ struct LoopingVideoView: UIViewRepresentable {
         player.actionAtItemEnd = .none
         player.automaticallyWaitsToMinimizeStalling = false
         item.preferredForwardBufferDuration = 2
+        ExtWallpaperCache.shared.noteBannerLoading(true)
         AppLog.info("壁纸", "视频层加载 url=\(AppLog.safeURL(url)) bounds=\(Int(view.bounds.width))x\(Int(view.bounds.height))")
         view.playerLayer.player = player
         coordinator.player = player
         coordinator.onFailed = onFailed
+        coordinator.onReady = onReady
+        coordinator.isPaused = isPaused
         let videoURL = url
         coordinator.statusObservation = item.observe(\.status, options: [.new]) { item, _ in
             DispatchQueue.main.async {
                 switch item.status {
                 case .readyToPlay:
                     coordinator.watchdog?.cancel()
+                    ExtWallpaperCache.shared.noteBannerLoading(false)
                     AppLog.info("壁纸", "壁纸视频开始播放 \(AppLog.safeURL(videoURL))")
-                    player.play()
+                    coordinator.onReady?()
+                    if !coordinator.isPaused { player.play() }
                 case .failed:
                     coordinator.watchdog?.cancel()
+                    ExtWallpaperCache.shared.noteBannerLoading(false)
                     let reason = item.error.map { AppLog.scrub("\($0)") } ?? "未知错误"
                     AppLog.error("壁纸", "壁纸视频播放失败 \(AppLog.safeURL(videoURL))：\(reason)，退回封面")
                     coordinator.onFailed?()
@@ -1277,27 +1399,41 @@ struct LoopingVideoView: UIViewRepresentable {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
-        ) { _ in
+        ) { [weak coordinator] _ in
             player.seek(to: .zero)
-            player.play()
+            if coordinator?.isPaused != true { player.play() }
         }
-        player.play()
+        if !isPaused { player.play() }
         coordinator.currentURL = url
-        // 看门狗 15 秒（旧 8 秒在慢网下大量误杀、每 8 秒换一
-        // 条新视频抢带宽、永远就绪不了，日志 601 次）；海报
-        // 在视频下垫底，等久一点不黑屏。就绪/失败/清理时取消。
-        let watchdog = DispatchWorkItem { [weak coordinator] in
-            guard let coordinator, coordinator.currentURL == videoURL,
-                  coordinator.player?.currentItem?.status != .readyToPlay else { return }
-            AppLog.error("壁纸", "视频15秒未就绪 status=\(String(describing: coordinator.player?.currentItem?.status)) 错误=\(coordinator.player?.currentItem?.error.map { AppLog.scrub("\($0)") } ?? "无") url=\(AppLog.safeURL(videoURL))，换下一条")
-            coordinator.onFailed?()
+        // 看门狗按进度判：预览片只有几十到一百多 KB，6 秒还没
+        // 任何已缓冲区间就是这条链路卡死，快速换条不干等；
+        // 已有缓冲进度说明在下载，延长到总 14 秒不误杀慢网。
+        // 海报在视频下垫底，换条期间画面不空。
+        func armWatchdog(after seconds: TimeInterval, final: Bool) {
+            let item = DispatchWorkItem { [weak coordinator] in
+                guard let coordinator, coordinator.currentURL == videoURL,
+                      coordinator.player?.currentItem?.status != .readyToPlay else { return }
+                let ranges = coordinator.player?.currentItem?.loadedTimeRanges.count ?? 0
+                if !final, ranges > 0 {
+                    AppLog.info("壁纸", "视频6秒未就绪但已有缓冲区间=\(ranges)，延长等待 url=\(AppLog.safeURL(videoURL))")
+                    armWatchdog(after: 8, final: true)
+                    return
+                }
+                ExtWallpaperCache.shared.noteBannerLoading(false)
+                AppLog.error("壁纸", "视频\(final ? 14 : 6)秒未就绪且无进度 缓冲区间=\(ranges) 错误=\(coordinator.player?.currentItem?.error.map { AppLog.scrub("\($0)") } ?? "无") url=\(AppLog.safeURL(videoURL))，换下一条")
+                coordinator.onFailed?()
+            }
+            coordinator.watchdog = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
         }
-        coordinator.watchdog = watchdog
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: watchdog)
+        armWatchdog(after: 6, final: false)
     }
 
     func updateUIView(_ uiView: PlayerLayerView, context: Context) {
         context.coordinator.onFailed = onFailed
+        context.coordinator.onReady = onReady
+        context.coordinator.isPaused = isPaused
+        if isPaused { context.coordinator.player?.pause() }
         if context.coordinator.currentURL != url {
             // 切歌换壁纸：新 URL 必须真的换 item，不能只对旧 player 调 play()。
             AppLog.info("壁纸", "壁纸视频切换 \(AppLog.safeURL(context.coordinator.currentURL ?? url)) -> \(AppLog.safeURL(url))")
@@ -1305,15 +1441,17 @@ struct LoopingVideoView: UIViewRepresentable {
             load(url: url, into: uiView, coordinator: context.coordinator)
             return
         }
-        // 只在已就绪且暂停时补 play；每次 SwiftUI 更新都 play
-        // 会反复打断缓冲（卡顿源）。
-        if context.coordinator.player?.currentItem?.status == .readyToPlay,
+        // 只在已就绪、未被要求暂停且暂停时补 play；每次
+        // SwiftUI 更新都 play 会反复打断缓冲（卡顿源）。
+        if !isPaused,
+           context.coordinator.player?.currentItem?.status == .readyToPlay,
            context.coordinator.player?.timeControlStatus == .paused {
             context.coordinator.player?.play()
         }
     }
 
     static func dismantleUIView(_ uiView: PlayerLayerView, coordinator: Coordinator) {
+        ExtWallpaperCache.shared.noteBannerLoading(false)
         coordinator.cleanup()
     }
 
@@ -1323,6 +1461,8 @@ struct LoopingVideoView: UIViewRepresentable {
         var endObserver: NSObjectProtocol?
         var statusObservation: NSKeyValueObservation?
         var onFailed: (() -> Void)?
+        var onReady: (() -> Void)?
+        var isPaused = false
         var watchdog: DispatchWorkItem?
 
         func cleanup() {
@@ -1362,6 +1502,11 @@ struct WallpaperBannerView: View {
     /// 音乐播放状态（player 是嵌套 ObservableObject，单独订阅刷新按钮图标）。
     @State private var musicPlaying = false
     @State private var lastWallpaperIndex = 0
+    /// 滑页防抖：停稳 350ms 才建新页视频，快速连滑只显示海报。
+    @State private var settledPage = 0
+    @State private var settleToken = UUID()
+    /// 当前视频首帧就绪的地址：就绪前 opacity 0 只露海报，就绪淡入。
+    @State private var readyVideoURL: URL?
 
     private var platforms: [Platform] { Platform.allCases.filter { $0 != .lx } }
 
@@ -1387,8 +1532,15 @@ struct WallpaperBannerView: View {
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .onAppear {
             pageIndex = platforms.firstIndex(of: state.currentPlatform) ?? 0
+            settledPage = pageIndex
         }
         .onChange(of: pageIndex) { newIndex in
+            readyVideoURL = nil
+            let token = UUID(); settleToken = token
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                if settleToken == token { settledPage = newIndex }
+            }
             consecutiveVideoFailures = 0
             videoCooldownUntil = nil
             state.selectPlatform(platforms[newIndex])
@@ -1408,11 +1560,13 @@ struct WallpaperBannerView: View {
                 AppLog.debug("壁纸", "切歌换壁纸视频 序号 \(lastWallpaperIndex)->\(newIndex)，当前无可用视频走封面/渐变")
             }
             lastWallpaperIndex = newIndex
+            readyVideoURL = nil
+            settledPage = pageIndex
         }
         .onChange(of: state.showPlayer) { shown in
             AppLog.info("壁纸", shown
-                ? "播放器打开，首页壁纸视频停建让带宽给抽帧/音频（只留海报）"
-                : "播放器关闭，首页壁纸视频恢复")
+                ? "播放器打开，首页壁纸视频只暂停不拆层（关播放器直接恢复不重新缓冲）"
+                : "播放器关闭，首页壁纸视频恢复播放")
         }
         .onReceive(state.player.$isPlaying) { musicPlaying = $0 }
         .task {
@@ -1423,25 +1577,25 @@ struct WallpaperBannerView: View {
                 // 服务层已按 Looksets 优先+分类排好，不再打乱
                 // 前段（旧逻辑把 MoeWalls 洗到最前、代理超时
                 // 拖起播）；横幅池上限 400 条够轮换，省内存。
-                state.wallpapers = Array(dedup.prefix(400))
+                state.wallpapers = Array(dedup.prefix(240))
                 let byHost = Dictionary(grouping: state.wallpapers) { $0.url.host ?? "-" }
                     .map { "\($0.key)=\($0.value.count)" }.sorted().joined(separator: " ")
                 AppLog.info("壁纸", "横幅池就绪 条数=\(state.wallpapers.count) 来源分布 \(byHost)")
             } else {
                 AppLog.warn("壁纸", "壁纸列表为空，横幅走封面/渐变兜底")
             }
-            // 全量直链后台分批解析：每 20 秒把新解析出的条目
-            // 打乱追加进轮换池（不打乱已有顺序，当前画面不跳）。
-            for _ in 0..<90 {
-                if state.wallpapers.count >= 500 { break }
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
-                let grown = await WallpaperService.shared.fetchVideos()
-                let known = Set(state.wallpapers.map { $0.url })
-                let fresh = grown.filter { !known.contains($0.url) }.shuffled()
-                if !fresh.isEmpty {
-                    state.wallpapers += fresh
-                    AppLog.info("壁纸", "横幅池增量追加 \(fresh.count) 条，现共 \(state.wallpapers.count) 条")
-                }
+            // 30 秒后刷新一次池（拿预览片回填/CNB 清单后的条目）：
+            // 旧逻辑每 20 秒追加数千条（一次 +2892）卡主线程重渲染。
+            // 只在有预览片条数明显增加时替换，当前画面不跳。
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            let grown = await WallpaperService.shared.fetchVideos()
+            var seen2 = Set<URL>()
+            let dedup2 = Array(grown.filter { seen2.insert($0.url).inserted }.prefix(240))
+            let oldPreview = state.wallpapers.filter { $0.previewURL != nil }.count
+            let newPreview = dedup2.filter { $0.previewURL != nil }.count
+            if newPreview > oldPreview + 10 {
+                state.wallpapers = dedup2
+                AppLog.info("壁纸", "横幅池刷新 有预览 \(oldPreview)->\(newPreview) 条，现共 \(state.wallpapers.count) 条")
             }
         }
     }
@@ -1452,36 +1606,33 @@ struct WallpaperBannerView: View {
         ZStack {
             // 底：封面图（有就显示）或渐变；视频只在当前页建播放器，
             // 盖在封面上面真播放；视频失败退回封面，横幅永不黑屏。
+            // 海报垫底必须真显示：带缓存/降采样/失败日志的加载器，
+            // 海报先出、视频就绪再淡入盖住；渐变只作最后兜底。
+            LinearGradient(
+                colors: wallpaperGradient(for: index),
+                startPoint: .top,
+                endPoint: .bottom
+            )
             if let posterURL = pageVideo?.posterURL {
-                AsyncImage(url: posterURL) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        LinearGradient(
-                            colors: wallpaperGradient(for: index),
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    }
+                CachedCoverImage(url: posterURL, maxPixel: 1280, logResult: index == pageIndex)
+                    .clipped()
+            } else if index == pageIndex {
+                Color.clear.onAppear {
+                    AppLog.warn("壁纸", "当前横幅无海报地址，只剩渐变兜底")
                 }
-                .clipped()
-            } else {
-                LinearGradient(
-                    colors: wallpaperGradient(for: index),
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
             }
             // 播放器打开时首页视频停建（只留海报垫底）：旧逻辑
             // 播放器全屏盖住首页后横幅视频仍在缓冲，与播放器
             // 壁纸抽帧+音频争带宽（2026-12-14 日志抽帧超时、
             // 音频卡顿同期发生）。关播放器后自动重建续播。
-            if let pageVideo, index == pageIndex, !state.showPlayer,
+            // 播预览片不播 4K 原片（横幅只有 362x190pt）；播放器
+            // 打开只暂停不拆层；滑页停稳才建层。就绪前透明露海报。
+            if let pageVideo, index == pageIndex, index == settledPage,
                !failedVideoURLs.contains(pageVideo.url),
                videoCooldownUntil.map({ Date() >= $0 }) ?? true {
+                let playURL = pageVideo.previewURL ?? pageVideo.url
                 GeometryReader { geo in
-                    LoopingVideoView(url: pageVideo.url) {
+                    LoopingVideoView(url: playURL, isPaused: state.showPlayer, onFailed: {
                         consecutiveVideoFailures += 1
                         failedVideoURLs.insert(pageVideo.url)
                         if consecutiveVideoFailures >= 3 {
@@ -1503,7 +1654,10 @@ struct WallpaperBannerView: View {
                             AppLog.warn("壁纸", "壁纸视频失败换下一条 \(AppLog.safeURL(pageVideo.url)) 已失败=\(failedVideoURLs.count)/\(state.wallpapers.count) 连败=\(consecutiveVideoFailures)/3")
                             retryOffset += 1
                         }
-                    }
+                    }, onReady: {
+                        withAnimation(.easeIn(duration: 0.35)) { readyVideoURL = playURL }
+                    })
+                    .opacity(readyVideoURL == playURL ? 1 : 0)
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
                 .id("\(index)-\(state.wallpaperIndex)-\(pageVideo.url.absoluteString)")

@@ -38,21 +38,18 @@ struct SplashView: View {
                 .ignoresSafeArea()
 
                 if let posterURL = video?.posterURL {
-                    AsyncImage(url: posterURL) { phase in
-                        if case .success(let image) = phase {
-                            image.resizable().scaledToFill()
-                        }
-                    }
+                    CachedCoverImage(url: posterURL, maxPixel: 1280, logResult: true)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
                     .ignoresSafeArea()
                 }
 
                 if let video, !videoFailed {
-                    LoopingVideoView(url: video.url) {
+                    LoopingVideoView(url: video.previewURL ?? video.url, onFailed: {
                         AppLog.warn("开幕", "开幕视频播放失败，退封面/渐变")
                         videoFailed = true
-                    }
+                    }, onReady: { videoReady = true })
+                    .opacity(videoReady ? 1 : 0)
                     .id(video.url)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .ignoresSafeArea()

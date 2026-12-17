@@ -47,7 +47,7 @@ import UniformTypeIdentifiers
 //   最近关键帧、多时间点重试、抽帧全局串行、目录同步在
 //   前台抽帧时暂停、播放器打开时首页视频停建。
 
-private final class ExtWallpaperCache {
+final class ExtWallpaperCache {
     static let shared = ExtWallpaperCache()
     private let lock = NSLock()
     private var pools: [String: (Date, [WallpaperVideo])] = [:]
@@ -68,6 +68,18 @@ private final class ExtWallpaperCache {
     /// 已落盘抽帧文件名的哈希集合（懒扫一次目录），选候选
     /// 时 O(1) 判断哪条有缓存帧可直接复用，不逐条 stat。
     private var cachedFrameHashes: Set<String>? = nil
+    /// 首页横幅视频加载中（未就绪）：预抽帧据此让路，不与
+    /// 横幅首帧抢带宽（2026-12-17 日志预抽与横幅同抢、
+    /// 横幅 15 秒未就绪连败熔断）。
+    private var bannerLoadingUntil: Date? = nil
+    func noteBannerLoading(_ loading: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        bannerLoadingUntil = loading ? Date().addingTimeInterval(20) : nil
+    }
+    var bannerVideoLoading: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return bannerLoadingUntil.map { $0 > Date() } ?? false
+    }
 
     func markItemBroken(_ key: String, seconds: TimeInterval) {
         lock.lock(); defer { lock.unlock() }
@@ -653,15 +665,25 @@ extension WallpaperService {
             .map { $0.video }
     }
 
+    /// 横幅排序：分类 动漫>人物>风景 为先，档内有预览片
+    /// （秒起）> 只有原片、有海报 > 无海报，其余打乱。
+    nonisolated static func bannerOrder(_ pool: [WallpaperVideo]) -> [WallpaperVideo] {
+        pool.shuffled()
+            .map { v in (categoryRank(v), v.previewURL == nil ? 1 : 0,
+                         v.posterURL == nil ? 1 : 0, v) }
+            .sorted { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }
+            .map { $0.3 }
+    }
+
     func raceDynamicPool(landscape: Bool, scene: String,
                          looksets: [WallpaperVideo]) async -> [WallpaperVideo] {
-        // v3：旧缓存是 3:1:1 混排池，换 key 立即失效不复用。
-        let raceKey = "v3-\(scene)-\(landscape)"
+        // v4：排序改有预览片/海报优先，旧缓存立即失效不复用。
+        let raceKey = "v4-\(scene)-\(landscape)"
         if let cached = ExtWallpaperCache.shared.raceGet(raceKey), !cached.isEmpty {
             return cached
         }
         var segments: [(String, [WallpaperVideo])] = []
-        if !looksets.isEmpty { segments.append(("looksets", Self.byCategory(looksets))) }
+        if !looksets.isEmpty { segments.append(("looksets", Self.bannerOrder(looksets))) }
         var total = looksets.count
         if total < 24 {
             let moe = await moePool()

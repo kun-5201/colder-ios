@@ -240,6 +240,9 @@ struct WallpaperVideo: Identifiable, Hashable {
     var url: URL
     /// 壁纸封面图（视频加载中/失败时垫底，横幅永不黑屏）。
     var posterURL: URL? = nil
+    /// 站方小预览片（Looksets data-preview，约 960x540/几十到一百多 KB）：
+    /// 首页横幅只有 362x190pt，播预览片秒起；原片 2K/4K 只供播放器抽帧。
+    var previewURL: URL? = nil
     var title: String
     /// 该视频属于哪个平台的壁纸页（手动滑一张换一个平台时跟着切）
     var platform: Platform

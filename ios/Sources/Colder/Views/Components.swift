@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -128,17 +129,33 @@ struct TrackRowView: View {
 /// 命中直接显示不联网；miss 联网取图成功后落盘。日志记命中。
 struct CachedCoverImage: View {
     let url: URL
+    /// 降采样上限（像素）：封面卡约 640、海报 1280，避免全尺寸解码卡滑动。
+    var maxPixel: Int = 640
+    /// 海报垫底用：失败/成功记日志（横幅只剩渐变时能查到海报哪步失败）。
+    var logResult: Bool = false
     @State private var image: UIImage?
     var body: some View {
         Group {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
+            } else if logResult {
+                Color.clear
             } else {
                 Image(systemName: "music.note")
                     .foregroundStyle(.white.opacity(0.85))
             }
         }
-        .task(id: url) { image = await CoverCacheLoader.shared.image(for: url) }
+        .task(id: url) {
+            let img = await CoverCacheLoader.shared.image(for: url, maxPixel: maxPixel)
+            image = img
+            if logResult {
+                if img != nil {
+                    AppLog.info("壁纸", "海报加载成功 \(AppLog.safeURL(url))")
+                } else {
+                    AppLog.warn("壁纸", "海报加载失败 \(AppLog.safeURL(url))，横幅只剩渐变兜底")
+                }
+            }
+        }
     }
 }
 
@@ -221,17 +238,23 @@ func coverCandidateURLs(for url: URL) -> [URL] {
 
 actor CoverCacheLoader {
     static let shared = CoverCacheLoader()
-    private let memory = NSCache<NSURL, UIImage>()
+    private let memory: NSCache<NSURL, UIImage> = {
+        let c = NSCache<NSURL, UIImage>()
+        c.countLimit = 300
+        c.totalCostLimit = 64 * 1024 * 1024
+        return c
+    }()
     /// 失败负缓存：同 URL 10 分钟内不重打（列表来回滑不再刷请求）。
     private var failedUntil: [URL: Date] = [:]
 
-    func image(for url: URL) async -> UIImage? {
-        if let hit = memory.object(forKey: url as NSURL) { return hit }
+    func image(for url: URL, maxPixel: Int = 640) async -> UIImage? {
+        let memKey = "\(url.absoluteString)#\(maxPixel)" as NSString
+        if let hit = memory.object(forKey: memKey as NSURL) { return hit }
         let key = ColderDiskCache.coverKey(for: url)
         if ColderDiskCache.isEnabled,
            let data = ColderDiskCache.data(kind: .cover, key: key),
-           let img = UIImage(data: data) {
-            memory.setObject(img, forKey: url as NSURL)
+           let img = Self.downsampled(data, maxPixel: maxPixel) {
+            memory.setObject(img, forKey: memKey as NSURL, cost: Int(img.size.width * img.size.height * 4))
             AppLog.debug("缓存", "封面缓存命中 \(AppLog.safeURL(url))")
             return img
         }
@@ -246,10 +269,14 @@ actor CoverCacheLoader {
                 if attempt > 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
                 do {
                     var req = URLRequest(url: candidate); req.timeoutInterval = 15
+                    if let h = candidate.host, h.hasSuffix("looksets.com") {
+                        req.setValue("https://www.looksets.com/", forHTTPHeaderField: "Referer")
+                        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+                    }
                     let (data, response) = try await URLSession.shared.data(for: req)
                     let http = (response as? HTTPURLResponse)?.statusCode ?? 0
-                    if http == 200, let img = UIImage(data: data) {
-                        memory.setObject(img, forKey: url as NSURL)
+                    if http == 200, let img = Self.downsampled(data, maxPixel: maxPixel) {
+                        memory.setObject(img, forKey: memKey as NSURL, cost: Int(img.size.width * img.size.height * 4))
                         ColderDiskCache.store(data, kind: .cover, key: key)
                         failedUntil.removeValue(forKey: url)
                         return img
@@ -268,5 +295,21 @@ actor CoverCacheLoader {
         }
         failedUntil[url] = Date().addingTimeInterval(10 * 60)
         return nil
+    }
+
+    /// ImageIO 降采样解码：封面/海报不全尺寸解码，滑动不卡。
+    nonisolated static func downsampled(_ data: Data, maxPixel: Int) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return UIImage(data: data)
+        }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cg)
     }
 }
