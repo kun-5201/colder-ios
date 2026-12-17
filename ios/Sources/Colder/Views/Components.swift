@@ -238,8 +238,8 @@ func coverCandidateURLs(for url: URL) -> [URL] {
 
 actor CoverCacheLoader {
     static let shared = CoverCacheLoader()
-    private let memory: NSCache<NSURL, UIImage> = {
-        let c = NSCache<NSURL, UIImage>()
+    private let memory: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
         c.countLimit = 300
         c.totalCostLimit = 64 * 1024 * 1024
         return c
@@ -249,12 +249,12 @@ actor CoverCacheLoader {
 
     func image(for url: URL, maxPixel: Int = 640) async -> UIImage? {
         let memKey = "\(url.absoluteString)#\(maxPixel)" as NSString
-        if let hit = memory.object(forKey: memKey as NSURL) { return hit }
+        if let hit = memory.object(forKey: memKey) { return hit }
         let key = ColderDiskCache.coverKey(for: url)
         if ColderDiskCache.isEnabled,
            let data = ColderDiskCache.data(kind: .cover, key: key),
            let img = Self.downsampled(data, maxPixel: maxPixel) {
-            memory.setObject(img, forKey: memKey as NSURL, cost: Int(img.size.width * img.size.height * 4))
+            memory.setObject(img, forKey: memKey, cost: Int(img.size.width * img.size.height * 4))
             AppLog.debug("缓存", "封面缓存命中 \(AppLog.safeURL(url))")
             return img
         }
@@ -276,7 +276,7 @@ actor CoverCacheLoader {
                     let (data, response) = try await URLSession.shared.data(for: req)
                     let http = (response as? HTTPURLResponse)?.statusCode ?? 0
                     if http == 200, let img = Self.downsampled(data, maxPixel: maxPixel) {
-                        memory.setObject(img, forKey: memKey as NSURL, cost: Int(img.size.width * img.size.height * 4))
+                        memory.setObject(img, forKey: memKey, cost: Int(img.size.width * img.size.height * 4))
                         ColderDiskCache.store(data, kind: .cover, key: key)
                         failedUntil.removeValue(forKey: url)
                         return img
