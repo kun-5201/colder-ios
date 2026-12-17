@@ -902,45 +902,66 @@ final class PlaybackStore: ObservableObject {
         loadCurrent(resumeAt: currentTime)
     }
 
-    /// 播放页下载：当前直链整首落盘到歌曲缓存（显式下载打开缓存开关）。
-    /// 下载当前歌曲到本地缓存（照 Coda 下载：取链后整首下到本地，
-    /// 之后同歌直接播本地）。旧版只认 currentDirectURL：播缓存/
-    /// 代理时它为空直接失败，且下载不带平台 Referer 被 CDN 拒、
-    /// 全程无日志（用户报「无法下载」，2026-12-13）。改：已有
-    /// 缓存直接成功；无直链先重新取链（官方失败走 LX）；带
-    /// Referer/UA 下载；逐路记日志。
+    /// 播放页下载：显式下载单独落 Documents/Downloads 并登记
+    /// 下载列表（可导出），同时进歌曲缓存供本地播。自动缓存
+    /// 不登记。Apple Music DRM 如实拒绝。无直链重新取链
+    /// （官方失败走 LX，LX 下载同样可导出并标来源）。
     func downloadCurrent(completion: @escaping (Bool) -> Void) {
         guard let track = currentTrack else { completion(false); return }
         if track.platform == .apple {
-            // Apple Music 整首是 DRM，系统播放器播的不能当普通文件下载，
-            // 30 秒试听也不冒充整首下载。如实失败，界面显示原因。
             AppLog.warn("下载", "Apple Music 整首是 DRM，不能下载为文件 《\(track.title)》")
             errorMessage = "Apple Music 整首是 DRM，不能下载"
             completion(false); return
+        }
+        if DownloadStore.shared.isDownloaded(track) {
+            AppLog.info("下载", "《\(track.title)》已在下载列表，无需重下")
+            completion(true); return
         }
         ColderDiskCache.setEnabled(true)
         let key = ColderDiskCache.audioKey(platform: track.platform.rawValue,
                                            id: track.sid,
                                            quality: AudioQuality.current.rawValue)
-        if ColderDiskCache.cachedAudioFile(key: key) != nil {
-            AppLog.info("下载", "《\(track.title)》已在本地缓存，无需重下")
-            completion(true); return
+        let qualityText = (streamQuality?.isEmpty == false && streamQuality != "缓存")
+            ? streamQuality! : AudioQuality.current.displayName
+        if let cached = ColderDiskCache.cachedAudioFile(key: key) {
+            AppLog.info("下载", "《\(track.title)》已在本地缓存，登记为下载")
+            completion(DownloadStore.shared.register(
+                track: track, sourceFile: cached, quality: qualityText, fromLX: isFromLX))
+            return
         }
-        let direct = currentDirectURL
+        if let direct = currentDirectURL, direct.isFileURL {
+            completion(DownloadStore.shared.register(
+                track: track, sourceFile: direct, quality: qualityText, fromLX: isFromLX))
+            return
+        }
+        // 代理 scheme 的地址下不了，当无直链重新取链。
+        let direct = currentDirectURL.flatMap {
+            ($0.scheme == "http" || $0.scheme == "https") ? $0 : nil
+        }
+        let wasLX = isFromLX
         Task { @MainActor in
             var src = direct
+            var quality = qualityText
+            var fromLX = wasLX
             if src == nil {
                 AppLog.info("下载", "《\(track.title)》无现成直链，重新取链")
-                src = try? await self.streamResolver?(track).url
-                if src == nil {
-                    src = try? await self.lxStreamResolver?(track).url
+                if let info = try? await self.streamResolver?(track) {
+                    src = info.url
+                    if !info.quality.isEmpty { quality = info.quality }
+                    fromLX = info.fromLX
+                }
+                if src == nil, let info = try? await self.lxStreamResolver?(track) {
+                    src = info.url
+                    if !info.quality.isEmpty { quality = info.quality }
+                    fromLX = true
                 }
             }
             guard let src, src.scheme == "http" || src.scheme == "https" else {
                 AppLog.error("下载", "《\(track.title)》取链失败，下载不了")
+                self.errorMessage = "下载失败：取不到播放地址"
                 completion(false); return
             }
-            AppLog.info("下载", "开始下载 《\(track.title)》 host=\(src.host ?? "-")")
+            AppLog.info("下载", "开始下载 《\(track.title)》 host=\(src.host ?? "-") 来源=\(fromLX ? "落雪兜底" : "官方/云盘")")
             var req = URLRequest(url: src)
             req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
                          forHTTPHeaderField: "User-Agent")
@@ -958,11 +979,16 @@ final class PlaybackStore: ObservableObject {
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 if code == 200 {
                     ColderDiskCache.storeFile(at: tmp, kind: .audio, key: key)
-                    ok = ColderDiskCache.cachedAudioFile(key: key) != nil
+                    if let cached = ColderDiskCache.cachedAudioFile(key: key) {
+                        ok = DownloadStore.shared.register(
+                            track: track, sourceFile: cached, quality: quality, fromLX: fromLX)
+                    }
                 }
                 AppLog.info("下载", "《\(track.title)》下载 http=\(code) 结果=\(ok ? "成功" : "失败")")
+                if !ok { self.errorMessage = "下载失败（http \(code)），已记日志" }
             } catch {
                 AppLog.error("下载", "《\(track.title)》下载失败：\(error.localizedDescription)")
+                self.errorMessage = "下载失败：\(error.localizedDescription)"
             }
             completion(ok)
         }
@@ -1189,6 +1215,20 @@ final class PlaybackStore: ObservableObject {
             var viaCloud = false
             var lastError: Error?
             var officialError: Error?
+            // 显式下载优先：下载列表里的歌直接播本地文件，
+            // 清理缓存/关缓存都不影响（下载在 Documents）。
+            if track.platform != .apple,
+               let record = DownloadStore.shared.record(for: track) {
+                let file = DownloadStore.shared.fileURL(for: record)
+                if FileManager.default.fileExists(atPath: file.path) {
+                    AppLog.info("下载", "播本地下载文件 《\(track.title)》 格式=\(record.format)")
+                    self.streamQuality = record.quality
+                    self.isFromLX = record.fromLX
+                    self.isFromCloud = false
+                    self.startPlayback(url: file, track: track, gen: gen, resumeAt: resumeAt, autoplay: autoplay)
+                    return
+                }
+            }
             // 歌曲音频缓存：播过的歌落盘，命中直接播本地文件不取链。
             let cacheKey = ColderDiskCache.audioKey(
                 platform: track.platform.rawValue, id: track.sid,

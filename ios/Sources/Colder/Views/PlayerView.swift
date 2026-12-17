@@ -51,6 +51,9 @@ private struct PlayerContentView: View {
     @State private var routeName = ""
     @State private var routeIsBluetooth = false
     @State private var downloadState = 0 // 0 未下 1 下载中 2 已下载
+    @State private var showDownloadMenu = false
+    @State private var shareItems: [Any] = []
+    @State private var showShare = false
     @AppStorage("colder.player.liked") private var likedIDs = ""
     @State private var audioQuality = AudioQuality.current
 
@@ -104,6 +107,7 @@ private struct PlayerContentView: View {
         .navigationBarHidden(true)
         .statusBarHidden(true)
         .onAppear {
+            downloadState = track.map { DownloadStore.shared.isDownloaded($0) ? 2 : 0 } ?? 0
             audioQuality = AudioQuality.current
             bridge.attach(engine: engine)
             bridge.onSpaceKey = { engine.toggle() }
@@ -113,7 +117,7 @@ private struct PlayerContentView: View {
         }
         .onDisappear { bridge.detach() }
         .onChange(of: track?.id) { _ in
-            downloadState = 0
+            downloadState = track.map { DownloadStore.shared.isDownloaded($0) ? 2 : 0 } ?? 0
             artistPhotoURL = nil
             loadAlbumColor()
             loadHaoStatic()
@@ -156,6 +160,29 @@ private struct PlayerContentView: View {
         }
         .fullScreenCover(isPresented: $showStagePage) {
             StagePageView(engine: engine, bridge: bridge, stageEnabled: $stageEnabled)
+        }
+        .sheet(isPresented: $showShare) {
+            ActivityShareSheet(items: shareItems)
+        }
+        .confirmationDialog("已下载", isPresented: $showDownloadMenu, titleVisibility: .visible) {
+            Button("导出这首") {
+                guard let track, let record = DownloadStore.shared.record(for: track) else { return }
+                if let url = DownloadStore.shared.exportURL(for: record) {
+                    shareItems = [url]
+                    showShare = true
+                } else {
+                    likeError = "导出失败：文件不存在或已损坏，已记日志"
+                    downloadState = 0
+                }
+            }
+            Button("删除下载", role: .destructive) {
+                guard let track, let record = DownloadStore.shared.record(for: track) else { return }
+                DownloadStore.shared.remove(record)
+                downloadState = 0
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("这首已下载，可导出到文件。")
         }
         .sheet(isPresented: $showComments) {
             CommentsSheet(track: track, platforms: platforms)
@@ -504,6 +531,10 @@ private struct PlayerContentView: View {
     private var actionRow: some View {
         HStack(spacing: 0) {
             Button {
+                if downloadState == 2 {
+                    showDownloadMenu = true
+                    return
+                }
                 guard downloadState == 0 else { return }
                 downloadState = 1
                 if track?.platform == .apple {
@@ -520,12 +551,12 @@ private struct PlayerContentView: View {
                           : downloadState == 1 ? "arrow.down.circle"
                           : "arrow.down.to.line")
                         .font(.system(size: 23, weight: .light))
-                    Text("下载").font(.custom("Kun2017-Regular", size: 13))
+                    Text(downloadState == 2 ? "已下载" : "下载").font(.custom("Kun2017-Regular", size: 13))
                 }
                 .foregroundStyle(.white.opacity(0.9))
                 .frame(maxWidth: .infinity, minHeight: 40)
             }
-            .accessibilityLabel("下载")
+            .accessibilityLabel(downloadState == 2 ? "已下载，点按导出" : "下载")
             .disabled(track == nil)
             Button { toggleLike() } label: {
                 VStack(spacing: 5) {

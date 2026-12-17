@@ -184,6 +184,30 @@ struct MeView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        DownloadsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.down.circle")
+                                .foregroundStyle(.teal)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("下载")
+                                Text("已下载歌曲、导出到文件")
+                                    .font(.custom("Kun2017-Regular", size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("\(DownloadStore.shared.records.count) 首")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("下载")
+                } footer: {
+                    Text("播放页点下载的歌在这里，可单首导出或批量打包导出。Apple Music 整首是 DRM，不能下载导出。")
+                }
+
+                Section {
                     Toggle("缓存", isOn: $cacheEnabled)
                         .onChange(of: cacheEnabled) { ColderDiskCache.setEnabled($0) }
                     Picker("缓存上限", selection: $cacheLimitMB) {
@@ -208,7 +232,7 @@ struct MeView: View {
                 } header: {
                     Text("缓存")
                 } footer: {
-                    Text("播过的歌曲和封面自动缓存；上限档位照 lizikun，超限按最久未用自动清理。壁纸全量目录单独持久化。")
+                    Text("播过的歌曲和封面自动缓存；上限档位照 lizikun，超限按最久未用自动清理。清理缓存不会删除「下载」里的歌曲。")
                 }
 
                 Section {
