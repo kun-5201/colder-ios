@@ -2346,10 +2346,16 @@ enum LXFallback {
     }
 
     private static func qualityLabel(_ tier: String) -> String {
+        // 实际档如实分开标（全音质下载要靠它判档，不许把母带/全景声
+        // 和无损混成一个 flac，也不许低档冒充高档）。
         switch tier {
-        case "master", "atmos", "hires", "flac24bit": return "flac"
-        case "320k": return "320k"
-        default: return "128k"
+        case "master": return "臻品母带"
+        case "atmos": return "全景声"
+        case "hires", "flac24bit": return "高解析 Hi-Res"
+        case "flac": return "无损 FLAC"
+        case "320k": return "极高 320K"
+        case "192k": return "高品质 192K"
+        default: return "标准 128K"
         }
     }
 }
@@ -2508,9 +2514,13 @@ final class LXService: PlatformService {
 private enum LXFallbackQuality {
     static func label(_ tier: String) -> String {
         switch tier {
-        case "master", "atmos", "hires", "flac24bit": return "flac"
-        case "320k": return "320k"
-        default: return "128k"
+        case "master": return "臻品母带"
+        case "atmos": return "全景声"
+        case "hires", "flac24bit": return "高解析 Hi-Res"
+        case "flac": return "无损 FLAC"
+        case "320k": return "极高 320K"
+        case "192k": return "高品质 192K"
+        default: return "标准 128K"
         }
     }
 }

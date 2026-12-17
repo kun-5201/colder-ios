@@ -45,6 +45,32 @@ enum AudioQuality: String, CaseIterable, Identifiable {
         }
     }
 
+    /// 档位高低（全音质下载逐档试/实际档判定用，越大越高）。
+    var rank: Int {
+        switch self {
+        case .standard: return 1
+        case .high: return 2
+        case .exhigh: return 3
+        case .lossless: return 4
+        case .hires: return 5
+        case .master: return 6
+        case .atmos: return 7
+        }
+    }
+
+    /// 实际档标签判级：认不出回 0（不冒充任何档）。
+    static func rank(ofLabel label: String) -> Int {
+        let s = label.lowercased()
+        if s.contains("atmos") || s.contains("全景") || s.contains("杜比") || s.contains("spatial") { return 7 }
+        if s.contains("master") || s.contains("母带") || s.contains("臻品") || s.contains("jymaster") { return 6 }
+        if s.contains("hires") || s.contains("hi-res") || s.contains("高解析") || s.contains("flac24") || s.contains("24bit") { return 5 }
+        if s.contains("flac") || s.contains("无损") || s.contains("lossless") { return 4 }
+        if s.contains("320") || s.contains("极高") || s.contains("exhigh") { return 3 }
+        if s.contains("192") || s.contains("高品质") { return 2 }
+        if s.contains("128") || s.contains("标准") { return 1 }
+        return 0
+    }
+
     // MARK: - UserDefaults
 
     static let defaultsKey = "colder.audioQuality"
@@ -97,5 +123,24 @@ struct AudioQualityPickerView: View {
         }
         .navigationTitle("默认音质")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+
+/// 下载音质选择（与播放音质分开存，互不覆盖）：
+/// nil = 最高可得（从全景声逐档往下试），默认就是它。
+enum DownloadQualitySettings {
+    static let defaultsKey = "colder.downloadQuality"
+    static var selected: AudioQuality? {
+        guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
+              raw != "auto" else { return nil }
+        return AudioQuality(rawValue: raw)
+    }
+    static var displayName: String {
+        selected?.displayName ?? "最高可得"
+    }
+    static func select(_ quality: AudioQuality?) {
+        UserDefaults.standard.set(quality?.rawValue ?? "auto", forKey: defaultsKey)
+        AppLog.info("下载", "下载音质选档=\(quality?.displayName ?? "最高可得")（与播放音质分开存）")
     }
 }

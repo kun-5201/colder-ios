@@ -52,6 +52,7 @@ private struct PlayerContentView: View {
     @State private var routeIsBluetooth = false
     @State private var downloadState = 0 // 0 未下 1 下载中 2 已下载
     @State private var showDownloadMenu = false
+    @State private var showDownloadQuality = false
     @State private var shareItems: [Any] = []
     @State private var showShare = false
     @AppStorage("colder.player.liked") private var likedIDs = ""
@@ -164,6 +165,16 @@ private struct PlayerContentView: View {
         .sheet(isPresented: $showShare) {
             ActivityShareSheet(items: shareItems)
         }
+        .sheet(isPresented: $showDownloadQuality) {
+            NavigationStack {
+                DownloadQualityPickerView { quality in
+                    downloadState = 1
+                    engine.downloadCurrent(quality: quality) { ok in
+                        downloadState = ok ? 2 : 0
+                    }
+                }
+            }
+        }
         .confirmationDialog("已下载", isPresented: $showDownloadMenu, titleVisibility: .visible) {
             Button("导出这首") {
                 guard let track, let record = DownloadStore.shared.record(for: track) else { return }
@@ -174,6 +185,9 @@ private struct PlayerContentView: View {
                     likeError = "导出失败：文件不存在或已损坏，已记日志"
                     downloadState = 0
                 }
+            }
+            Button("重新下载（选音质）") {
+                showDownloadQuality = true
             }
             Button("删除下载", role: .destructive) {
                 guard let track, let record = DownloadStore.shared.record(for: track) else { return }
@@ -536,14 +550,13 @@ private struct PlayerContentView: View {
                     return
                 }
                 guard downloadState == 0 else { return }
-                downloadState = 1
                 if track?.platform == .apple {
                     // DRM 整首不能下载，如实说明，不假装下载中。
-                    downloadState = 0
                     likeError = "Apple Music 整首是 DRM，不能下载"
                     AppLog.warn("下载", "Apple Music DRM 不能下载")
                 } else {
-                    engine.downloadCurrent { ok in downloadState = ok ? 2 : 0 }
+                    // 全音质下载：先选档（默认最高可得），选完立即下。
+                    showDownloadQuality = true
                 }
             } label: {
                 VStack(spacing: 5) {

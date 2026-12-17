@@ -54,6 +54,14 @@ struct DownloadsView: View {
                                     } label: {
                                         Label("导出这首", systemImage: "square.and.arrow.up")
                                     }
+                                    Button {
+                                        AppLog.info("下载", "重新下载（最高可得）《\(record.track.title)》")
+                                        state.player.downloadTrack(record.track, quality: nil) { ok in
+                                            if !ok { message = "重新下载失败，已记日志" }
+                                        }
+                                    } label: {
+                                        Label("重新下载最高可得", systemImage: "arrow.down.circle")
+                                    }
                                     Button(role: .destructive) {
                                         store.remove(record)
                                         selection.remove(record.id)
@@ -184,5 +192,59 @@ struct DownloadsView: View {
             }
             packing = false
         }
+    }
+}
+
+/// 下载音质选择：最高可得 + 全部 7 档，与播放音质分开存。
+/// 在播放页点下载时选一档立即下；在我的页选则存为默认。
+struct DownloadQualityPickerView: View {
+    var onPick: (AudioQuality?) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            Button {
+                DownloadQualitySettings.select(nil)
+                onPick(nil)
+                dismiss()
+            } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("最高可得（默认）").foregroundStyle(.primary)
+                        Text("从全景声逐档往下试，官方→云盘→落雪源，实际档如实显示")
+                            .font(.custom("Kun2017-Regular", size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if DownloadQualitySettings.selected == nil {
+                        Image(systemName: "checkmark").foregroundStyle(.blue)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            ForEach(AudioQuality.allCases.reversed()) { quality in
+                Button {
+                    DownloadQualitySettings.select(quality)
+                    onPick(quality)
+                    dismiss()
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(quality.displayName).foregroundStyle(.primary)
+                            Text("\(quality.detail)；拿不到自动逐档往下并报实际档")
+                                .font(.custom("Kun2017-Regular", size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if DownloadQualitySettings.selected == quality {
+                            Image(systemName: "checkmark").foregroundStyle(.blue)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+            }
+        }
+        .navigationTitle("下载音质")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

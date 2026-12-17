@@ -201,10 +201,22 @@ struct MeView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    NavigationLink {
+                        DownloadQualityPickerView { _ in }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "waveform")
+                                .foregroundStyle(.teal)
+                            Text("下载音质")
+                            Spacer()
+                            Text(DownloadQualitySettings.displayName)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 } header: {
                     Text("下载")
                 } footer: {
-                    Text("播放页点下载的歌在这里，可单首导出或批量打包导出。Apple Music 整首是 DRM，不能下载导出。")
+                    Text("播放页点下载的歌在这里，可单首导出或批量打包导出。下载音质与播放音质分开存，默认最高可得，拿不到逐档往下并显示实际档。Apple Music 整首是 DRM，不能下载导出。")
                 }
 
                 Section {

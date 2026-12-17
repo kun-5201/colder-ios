@@ -902,95 +902,207 @@ final class PlaybackStore: ObservableObject {
         loadCurrent(resumeAt: currentTime)
     }
 
-    /// 播放页下载：显式下载单独落 Documents/Downloads 并登记
-    /// 下载列表（可导出），同时进歌曲缓存供本地播。自动缓存
-    /// 不登记。Apple Music DRM 如实拒绝。无直链重新取链
-    /// （官方失败走 LX，LX 下载同样可导出并标来源）。
-    func downloadCurrent(completion: @escaping (Bool) -> Void) {
+    /// 全音质下载（用户 2026-12-17 定解锁全音质下载）：
+    /// 所选档（nil=最高可得，从全景声起）逐档往下试，
+    /// 每档官方→云盘→落雪源（含内置 17 源+自加源，聆澜优先
+    /// 由 LX 注册表顺序保证）；实际档达到所选档才立即下，
+    /// 达不到先留作候选继续试其他来源/更低档，最后下能拿到
+    /// 的最高实际档并如实显示，绝不低档冒充高档。
+    /// 云盘/落雪内部本身逐档降（落雪脚本档位 ladder），只在
+    /// 起始档试一次并记实际档，避免重复慢试。Apple DRM 拒绝。
+    func downloadCurrent(quality: AudioQuality? = DownloadQualitySettings.selected,
+                         completion: @escaping (Bool) -> Void) {
         guard let track = currentTrack else { completion(false); return }
+        downloadTrack(track, quality: quality, completion: completion)
+    }
+
+    func downloadTrack(_ track: Track,
+                       quality: AudioQuality? = DownloadQualitySettings.selected,
+                       completion: @escaping (Bool) -> Void) {
         if track.platform == .apple {
             AppLog.warn("下载", "Apple Music 整首是 DRM，不能下载为文件 《\(track.title)》")
             errorMessage = "Apple Music 整首是 DRM，不能下载"
             completion(false); return
         }
-        if DownloadStore.shared.isDownloaded(track) {
-            AppLog.info("下载", "《\(track.title)》已在下载列表，无需重下")
+        let startTier = quality ?? .atmos
+        let existing = DownloadStore.shared.record(for: track)
+        if let existing, quality == nil,
+           AudioQuality.rank(ofLabel: existing.quality) >= AudioQuality.atmos.rank {
+            AppLog.info("下载", "《\(track.title)》已下载最高档 \(existing.quality)，无需重下")
             completion(true); return
         }
         ColderDiskCache.setEnabled(true)
-        let key = ColderDiskCache.audioKey(platform: track.platform.rawValue,
-                                           id: track.sid,
-                                           quality: AudioQuality.current.rawValue)
-        let qualityText = (streamQuality?.isEmpty == false && streamQuality != "缓存")
-            ? streamQuality! : AudioQuality.current.displayName
-        if let cached = ColderDiskCache.cachedAudioFile(key: key) {
-            AppLog.info("下载", "《\(track.title)》已在本地缓存，登记为下载")
-            completion(DownloadStore.shared.register(
-                track: track, sourceFile: cached, quality: qualityText, fromLX: isFromLX))
-            return
-        }
-        if let direct = currentDirectURL, direct.isFileURL {
-            completion(DownloadStore.shared.register(
-                track: track, sourceFile: direct, quality: qualityText, fromLX: isFromLX))
-            return
-        }
-        // 代理 scheme 的地址下不了，当无直链重新取链。
-        let direct = currentDirectURL.flatMap {
-            ($0.scheme == "http" || $0.scheme == "https") ? $0 : nil
-        }
-        let wasLX = isFromLX
+        AppLog.info("下载", "全音质下载开始 《\(track.title)》 平台=\(track.platform.displayName) 起始档=\(startTier.displayName)\(quality == nil ? "（最高可得）" : "") 已有=\(existing?.quality ?? "无")")
         Task { @MainActor in
-            var src = direct
-            var quality = qualityText
-            var fromLX = wasLX
-            if src == nil {
-                AppLog.info("下载", "《\(track.title)》无现成直链，重新取链")
-                if let info = try? await self.streamResolver?(track) {
-                    src = info.url
-                    if !info.quality.isEmpty { quality = info.quality }
-                    fromLX = info.fromLX
+            struct Candidate {
+                var url: URL
+                var label: String
+                var rank: Int
+                var fromLX: Bool
+                var source: String
+                var tier: AudioQuality
+            }
+            var best: Candidate?
+            func consider(_ c: Candidate) {
+                if best == nil || c.rank > best!.rank { best = c }
+            }
+            let tiers = AudioQuality.allCases
+                .filter { $0.rank <= startTier.rank }
+                .sorted { $0.rank > $1.rank }
+            var triedCloud = false
+            var triedLX = false
+            for tier in tiers {
+                let qt = self.qualityTrack(track, selected: tier)
+                // 官方
+                do {
+                    if let info = try await self.streamResolver?(qt) {
+                        let rank = AudioQuality.rank(ofLabel: info.quality)
+                        AppLog.info("下载", "尝试 平台=\(track.platform.displayName) 档位=\(tier.displayName) 来源=官方 结果=成功 实际档=\(info.quality.isEmpty ? "未知" : info.quality)")
+                        let c = Candidate(url: info.url, label: info.quality, rank: rank,
+                                          fromLX: info.fromLX, source: "官方", tier: tier)
+                        if rank >= tier.rank {
+                            completion(await self.finishDownload(track: track, candidateURL: c.url,
+                                label: c.label, fromLX: c.fromLX, source: c.source,
+                                requested: startTier, existing: existing))
+                            return
+                        }
+                        consider(c)
+                    } else {
+                        AppLog.warn("下载", "尝试 平台=\(track.platform.displayName) 档位=\(tier.displayName) 来源=官方 结果=无地址")
+                    }
+                } catch {
+                    AppLog.warn("下载", "尝试 平台=\(track.platform.displayName) 档位=\(tier.displayName) 来源=官方 结果=失败 \(error.localizedDescription)")
                 }
-                if src == nil, let info = try? await self.lxStreamResolver?(track) {
-                    src = info.url
-                    if !info.quality.isEmpty { quality = info.quality }
-                    fromLX = true
-                }
-            }
-            guard let src, src.scheme == "http" || src.scheme == "https" else {
-                AppLog.error("下载", "《\(track.title)》取链失败，下载不了")
-                self.errorMessage = "下载失败：取不到播放地址"
-                completion(false); return
-            }
-            AppLog.info("下载", "开始下载 《\(track.title)》 host=\(src.host ?? "-") 来源=\(fromLX ? "落雪兜底" : "官方/云盘")")
-            var req = URLRequest(url: src)
-            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-                         forHTTPHeaderField: "User-Agent")
-            let referers: [Platform: String] = [
-                .netease: "https://music.163.com/", .qq: "https://y.qq.com/",
-                .kugou: "https://www.kugou.com/", .qishui: "https://music.douyin.com/",
-                .bodian: "https://www.kuwo.cn/", .apple: "https://music.apple.com/",
-                .lx: "https://music.163.com/"]
-            if let r = referers[track.platform] {
-                req.setValue(r, forHTTPHeaderField: "Referer")
-            }
-            var ok = false
-            do {
-                let (tmp, resp) = try await URLSession.shared.download(for: req)
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                if code == 200 {
-                    ColderDiskCache.storeFile(at: tmp, kind: .audio, key: key)
-                    if let cached = ColderDiskCache.cachedAudioFile(key: key) {
-                        ok = DownloadStore.shared.register(
-                            track: track, sourceFile: cached, quality: quality, fromLX: fromLX)
+                // 云盘（只试一次，文件质量固定）
+                if !triedCloud {
+                    triedCloud = true
+                    if let cloud = self.cloudStreamResolver {
+                        do {
+                            let hit = try await cloud(qt)
+                            let rank = AudioQuality.rank(ofLabel: hit.quality)
+                            AppLog.info("下载", "尝试 平台=\(track.platform.displayName) 档位=\(tier.displayName) 来源=云盘 结果=成功 实际档=\(hit.quality.isEmpty ? "未知" : hit.quality)")
+                            let c = Candidate(url: hit.url, label: hit.quality, rank: rank,
+                                              fromLX: false, source: "云盘", tier: tier)
+                            if rank >= tier.rank {
+                                completion(await self.finishDownload(track: track, candidateURL: c.url,
+                                    label: c.label, fromLX: c.fromLX, source: c.source,
+                                    requested: startTier, existing: existing))
+                                return
+                            }
+                            consider(c)
+                        } catch {
+                            AppLog.warn("下载", "尝试 平台=\(track.platform.displayName) 档位=\(tier.displayName) 来源=云盘 结果=失败 \(error.localizedDescription)")
+                        }
                     }
                 }
-                AppLog.info("下载", "《\(track.title)》下载 http=\(code) 结果=\(ok ? "成功" : "失败")")
-                if !ok { self.errorMessage = "下载失败（http \(code)），已记日志" }
-            } catch {
-                AppLog.error("下载", "《\(track.title)》下载失败：\(error.localizedDescription)")
-                self.errorMessage = "下载失败：\(error.localizedDescription)"
+                // 落雪源（内部逐档降，只在起始档试一次）
+                if !triedLX {
+                    triedLX = true
+                    if let lx = self.lxStreamResolver {
+                        do {
+                            let info = try await lx(qt)
+                            let rank = AudioQuality.rank(ofLabel: info.quality)
+                            AppLog.info("下载", "尝试 平台=\(track.platform.displayName) 档位=\(tier.displayName) 来源=落雪 结果=成功 实际档=\(info.quality.isEmpty ? "未知" : info.quality)")
+                            let c = Candidate(url: info.url, label: info.quality, rank: rank,
+                                              fromLX: true, source: "落雪", tier: tier)
+                            if rank >= tier.rank {
+                                completion(await self.finishDownload(track: track, candidateURL: c.url,
+                                    label: c.label, fromLX: c.fromLX, source: c.source,
+                                    requested: startTier, existing: existing))
+                                return
+                            }
+                            consider(c)
+                        } catch {
+                            AppLog.warn("下载", "尝试 平台=\(track.platform.displayName) 档位=\(tier.displayName) 来源=落雪 结果=失败 \(error.localizedDescription)")
+                        }
+                    }
+                }
+                // 已有候选达到下一档水平：不用再逐档空试，
+                // 直接下候选并如实报实际档。
+                if let best, best.rank >= tier.rank - 1, tier != tiers.last {
+                    AppLog.info("下载", "已有候选实际档=\(best.label) 来源=\(best.source)，不再逐档空试")
+                    break
+                }
             }
-            completion(ok)
+            if let best {
+                completion(await self.finishDownload(track: track, candidateURL: best.url,
+                    label: best.label, fromLX: best.fromLX, source: best.source,
+                    requested: startTier, existing: existing))
+            } else {
+                AppLog.error("下载", "《\(track.title)》全音质下载失败：\(startTier.displayName) 起逐档官方/云盘/落雪都没拿到")
+                self.errorMessage = "下载失败：\(startTier.displayName) 及以下各档官方/云盘/落雪都没拿到，已记日志"
+                completion(false)
+            }
+        }
+    }
+
+    /// 下载候选直链落盘并登记；实际档标签与文件格式对账：
+    /// 格式是 FLAC 而标签更低时按无损标，标签未知不冒充。
+    private func finishDownload(track: Track, candidateURL src: URL, label: String,
+                                fromLX: Bool, source: String,
+                                requested: AudioQuality,
+                                existing: DownloadRecord?) async -> Bool {
+        let rank = AudioQuality.rank(ofLabel: label)
+        if let existing, AudioQuality.rank(ofLabel: existing.quality) > rank, rank > 0 {
+            AppLog.info("下载", "已有下载实际档=\(existing.quality) 高于本次能拿到的 \(label)，不降级覆盖")
+            errorMessage = "已下载 \(existing.quality)，本次最高只拿到 \(label)，未降级覆盖"
+            return true
+        }
+        guard src.scheme == "http" || src.scheme == "https" else {
+            AppLog.error("下载", "候选地址 scheme 不支持 来源=\(source)")
+            errorMessage = "下载失败：地址不支持"
+            return false
+        }
+        var req = URLRequest(url: src)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        let referers: [Platform: String] = [
+            .netease: "https://music.163.com/", .qq: "https://y.qq.com/",
+            .kugou: "https://www.kugou.com/", .qishui: "https://music.douyin.com/",
+            .bodian: "https://www.kuwo.cn/", .apple: "https://music.apple.com/",
+            .lx: "https://music.163.com/"]
+        if let r = referers[track.platform] {
+            req.setValue(r, forHTTPHeaderField: "Referer")
+        }
+        do {
+            let (tmp, resp) = try await URLSession.shared.download(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200, let format = ColderDiskCache.audioExtension(ofFileAt: tmp) else {
+                AppLog.error("下载", "《\(track.title)》下载文件失败 http=\(code) 来源=\(source)")
+                errorMessage = "下载失败（http \(code)），已记日志"
+                return false
+            }
+            var actualLabel = label
+            if format == "flac", rank < AudioQuality.lossless.rank {
+                actualLabel = "无损 FLAC"
+            } else if actualLabel.isEmpty {
+                actualLabel = "未知档（\(format.uppercased())）"
+            }
+            let key = ColderDiskCache.audioKey(platform: track.platform.rawValue,
+                                               id: track.sid,
+                                               quality: "dl-\(rank)")
+            ColderDiskCache.storeFile(at: tmp, kind: .audio, key: key)
+            guard let cached = ColderDiskCache.cachedAudioFile(key: key) else {
+                AppLog.error("下载", "《\(track.title)》落盘后找不到文件")
+                errorMessage = "下载失败：落盘失败，已记日志"
+                return false
+            }
+            let ok = DownloadStore.shared.register(track: track, sourceFile: cached,
+                                                   quality: actualLabel, fromLX: fromLX)
+            if ok {
+                if AudioQuality.rank(ofLabel: actualLabel) < requested.rank {
+                    errorMessage = "\(requested.displayName) 没拿到，已下载实际档 \(actualLabel)（\(format.uppercased())）"
+                    AppLog.warn("下载", "所选档 \(requested.displayName) 没拿到，实际下载 \(actualLabel) 格式=\(format) 来源=\(source)")
+                } else {
+                    errorMessage = nil
+                    AppLog.info("下载", "下载完成 《\(track.title)》 实际档=\(actualLabel) 格式=\(format) 来源=\(source)")
+                }
+            }
+            return ok
+        } catch {
+            AppLog.error("下载", "《\(track.title)》下载失败：\(error.localizedDescription)")
+            errorMessage = "下载失败：\(error.localizedDescription)"
+            return false
         }
     }
 
@@ -1076,9 +1188,8 @@ final class PlaybackStore: ObservableObject {
     /// 标准/高品质/无损/高解析 → 各平台取链认的 quality 串，
     /// 平台没有的档由各 API ladder 自动降到最高可用，不编。
     /// 官方/云盘/落雪三腿都用映射后的 track（落雪 128k/320k/flac/flac24bit）。
-    private func qualityTrack(_ track: Track) -> Track {
+    private func qualityTrack(_ track: Track, selected: AudioQuality = .current) -> Track {
         var t = track
-        let selected = AudioQuality.current
         switch (track.platform, selected) {
         case (.netease, .standard): t.quality = "standard"
         case (.netease, .high): t.quality = "higher"

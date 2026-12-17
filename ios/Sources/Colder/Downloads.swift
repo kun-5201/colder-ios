@@ -76,7 +76,7 @@ final class DownloadStore: ObservableObject {
     }
 
     /// 导出文件名「歌手 - 歌名.扩展名」，非法字符换下划线，空歌手只留歌名。
-    static func exportName(track: Track, format: String) -> String {
+    static func exportName(track: Track, format: String, quality: String = "") -> String {
         let bad = CharacterSet(charactersIn: "/\\:*?\"<>|")
         let clean = { (s: String) in
             s.components(separatedBy: bad).joined(separator: "_")
@@ -85,7 +85,8 @@ final class DownloadStore: ObservableObject {
         let artist = clean(track.artist)
         let title = clean(track.title.isEmpty ? "未命名" : track.title)
         let base = artist.isEmpty ? title : "\(artist) - \(title)"
-        return "\(base).\(format)"
+        let q = clean(quality)
+        return q.isEmpty ? "\(base).\(format)" : "\(base) [\(q)].\(format)"
     }
 
     /// 把已落盘的音频文件登记为显式下载（复制进 Downloads，
@@ -102,13 +103,13 @@ final class DownloadStore: ObservableObject {
         }
         do {
             try FileManager.default.createDirectory(at: Self.dir(), withIntermediateDirectories: true)
-            var name = Self.exportName(track: track, format: format)
+            var name = Self.exportName(track: track, format: format, quality: quality)
             var dst = Self.dir().appendingPathComponent(name)
             // 重名但不是同一首：加短后缀，不覆盖别人的文件。
             if FileManager.default.fileExists(atPath: dst.path),
                record(for: track)?.fileName != name {
                 let suffix = String(track.id.hashValue.magnitude % 100000)
-                name = Self.exportName(track: track, format: format)
+                name = Self.exportName(track: track, format: format, quality: quality)
                     .replacingOccurrences(of: ".\(format)", with: " (\(suffix)).\(format)")
                 dst = Self.dir().appendingPathComponent(name)
             }
