@@ -226,6 +226,11 @@ struct SplashView: View {
                 AppLog.warn("开幕", "预取下一条开幕视频失败，下次启动走加速直链")
                 return
             }
+            let tmpBytes = (try? FileManager.default.attributesOfItem(atPath: tmp.path)[.size] as? Int) ?? 0
+            guard tmpBytes > 100_000, tmpBytes < 30_000_000 else {
+                AppLog.warn("开幕", "预取开幕视频大小异常 \(tmpBytes / 1024)KB，丢弃不落缓存")
+                return
+            }
             try? FileManager.default.removeItem(at: dest)
             guard (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil else { return }
             let bytes = (try? FileManager.default.attributesOfItem(
@@ -290,7 +295,7 @@ struct SplashView: View {
     private func pickFromPool(excluding: URL? = nil) -> WallpaperVideo? {
         let entries = loadPool().filter { $0.preview != nil || $0.poster != nil }
         guard !entries.isEmpty else { return nil }
-        let byURL = Dictionary(uniqueKeysWithValues: entries.map { ($0.url, $0) })
+        let byURL = Dictionary(entries.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first }) // 池里重复 URL 不能崩（闪退加固）
         var bag = (UserDefaults.standard.stringArray(forKey: Self.bagKey) ?? [])
             .filter { byURL[$0] != nil }
         if bag.isEmpty {
@@ -335,10 +340,12 @@ struct SplashView: View {
                 poster: v.posterURL?.absoluteString,
                 width: v.width, height: v.height)
         }
-        if let data = try? JSONEncoder().encode(Array(entries.prefix(120))),
+        var seen = Set<String>()
+        let deduped = entries.filter { seen.insert($0.url).inserted }
+        if let data = try? JSONEncoder().encode(Array(deduped.prefix(120))),
            let raw = String(data: data, encoding: .utf8) {
             UserDefaults.standard.set(raw, forKey: Self.poolKey)
-            AppLog.info("开幕", "开幕视频池已缓存 \(entries.count) 条完整条目（预览片+海报），下次启动轮换")
+            AppLog.info("开幕", "开幕视频池已缓存 \(deduped.count) 条完整条目（预览片+海报），下次启动轮换")
         }
     }
 }
