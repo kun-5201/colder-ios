@@ -203,27 +203,20 @@ struct TrackRowView: View {
 
 /// 封面缓存图：内存 NSCache + 磁盘缓存（ColderDiskCache cover 池），
 /// 命中直接显示不联网；miss 联网取图成功后落盘。日志记命中。
-/// 壁纸完整显示（用户 2026-12-18 定：按机型尺寸适配、而不是
-/// 裁剪）：前景整张图 aspect-fit 完整可见、裁剪比例为 0；
-/// 剩余区域用同一张图放大模糊压暗铺底，不留黑边、不拉伸。
-/// 素材多为横屏 16:9、手机竖屏约 9:19.5，旧 aspectFill
-/// 铺满只剩中间约 26% 宽度，主体左右被切掉大半。
+/// 壁纸全屏填满（用户 2026-12-18 真机截图改定：卡片
+/// 显示不完整、背景也不是全屏，不要模糊边）：选源按
+/// 机型比例最接近优先，显示填满全屏、最小裁剪。
 struct WholeWallpaperImageView: View {
     let image: Image
     var body: some View {
+        // 全屏填满（用户 2026-12-18 真机截图改定：不要模糊
+        // 边/模糊条，填满/全屏显示）。选源已按机型比例
+        // 最接近优先（iPhone 优先 9:19.5 级竖屏壁纸），
+        // 比例仍对不上时填满为准、最小裁剪。
         GeometryReader { geo in
-            ZStack {
-                image.resizable().scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                    .blur(radius: 30)
-                    .scaleEffect(1.25)
-                Color.black.opacity(0.22)
-                image.resizable().scaledToFit()
-                    .frame(width: geo.size.width, height: geo.size.height)
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .clipped()
+            image.resizable().scaledToFill()
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
         }
     }
 }
@@ -234,7 +227,7 @@ struct CachedCoverImage: View {
     var maxPixel: Int = 640
     /// 海报垫底用：失败/成功记日志（横幅只剩渐变时能查到海报哪步失败）。
     var logResult: Bool = false
-    /// 壁纸表面（横幅/开幕海报）：完整显示不裁剪，模糊同图铺底。
+    /// 壁纸表面海报：true 走全屏填满显示。
     /// 歌曲封面卡仍 scaledToFill 方形裁切，不受影响。
     var fitWhole: Bool = false
     @State private var image: UIImage?
