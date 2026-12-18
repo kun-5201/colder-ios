@@ -1111,7 +1111,9 @@ extension WallpaperService {
         from manifest: PortraitManifest) -> [WallpaperVideo] {
         let platforms = Platform.allCases.filter { $0 != .lx }
         let catNames = ["anime", "people", "landscape"]
-        return manifest.items.enumerated().compactMap { i, it in
+        var seenFiles = Set<String>()
+        let uniqueItems = manifest.items.filter { seenFiles.insert($0.file).inserted }
+        return uniqueItems.enumerated().compactMap { i, it in
             guard let cnb = URL(string: portraitBaseURL + it.file) else { return nil }
             return WallpaperVideo(
                 url: cnb,
@@ -1194,9 +1196,15 @@ extension WallpaperService {
                 AppLog.warn("壁纸", "竖屏壁纸下载失败 通道=CNB加速直链")
                 continue
             }
+            let tmpBytes = (try? FileManager.default.attributesOfItem(atPath: tmp.path)[.size] as? Int) ?? 0
+            guard tmpBytes > 50_000, tmpBytes < 12_000_000 else {
+                AppLog.warn("壁纸", "竖屏壁纸大小异常 \(tmpBytes / 1024)KB，丢弃换下一条")
+                return nil
+            }
             try? FileManager.default.removeItem(at: dest)
             guard (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil,
-                  let (pw, ph) = imagePixelSize(dest), pw >= 1000, ph > pw else {
+                  let (pw, ph) = imagePixelSize(dest), pw >= 1000, ph > pw,
+                  pw * ph <= 16_000_000 else {
                 AppLog.warn("壁纸", "竖屏壁纸像素不足，换下一条")
                 try? FileManager.default.removeItem(at: dest)
                 return nil
@@ -1273,7 +1281,9 @@ extension WallpaperService {
     private nonisolated static func splashVideos(
         from manifest: SplashManifest) -> [WallpaperVideo] {
         let platforms = Platform.allCases.filter { $0 != .lx }
-        return manifest.items.enumerated().compactMap { i, it in
+        var seenFiles = Set<String>()
+        let uniqueItems = manifest.items.filter { seenFiles.insert($0.file).inserted }
+        return uniqueItems.enumerated().compactMap { i, it in
             guard let original = URL(string: it.original),
                   let preview = URL(string: splashBaseURL + it.file)
             else { return nil }
