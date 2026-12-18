@@ -31,6 +31,10 @@ struct SplashView: View {
     /// 缓存池 v2：完整条目 JSON（预览片+海报+原图尺寸）。
     private static let poolKey = "colder.splash.poolV2"
     private static let lastKey = "colder.splash.lastVideoURL"
+    /// 轮换袋（用户 2026-12-18 定每次启动换一个视频）：
+    /// 池子打乱成袋逐个播，播完一轮再重新打乱；记住上次
+    /// 播的，袋首与上次相同就换位，绝不连续重复。
+    private static let bagKey = "colder.splash.bag"
 
     private struct SplashEntry: Codable {
         var url: String
@@ -62,23 +66,23 @@ struct SplashView: View {
                 }
 
                 if let video, !videoFailed {
-                    LoopingVideoView(url: video.previewURL ?? video.url, onFailed: {
+                    LoopingVideoView(url: playURL(for: video), onFailed: {
                         let elapsed = Date().timeIntervalSince(startedAt)
-                        AppLog.warn("开幕", "开幕视频播放失败（启动后\(String(format: "%.1f", elapsed))秒），退海报完整显示 \(AppLog.safeURL(video.previewURL ?? video.url))")
+                        AppLog.warn("开幕", "开幕视频播放失败（启动后\(String(format: "%.1f", elapsed))秒），退海报完整显示 \(AppLog.safeURL(playURL(for: video)))")
                         videoFailed = true
                         tryAlternate()
                     }, onReady: {
                         if readyAt == nil {
                             readyAt = Date()
                             let elapsed = Date().timeIntervalSince(startedAt)
-                            AppLog.info("开幕", "开幕视频开始播放（启动后\(String(format: "%.1f", elapsed))秒）\(AppLog.safeURL(video.previewURL ?? video.url))")
+                            AppLog.info("开幕", "开幕视频开始播放（启动后\(String(format: "%.1f", elapsed))秒）\(AppLog.safeURL(playURL(for: video)))")
                         }
                         withAnimation(.easeInOut(duration: 0.35)) {
                             videoReady = true
                         }
                     })
                     .opacity(videoReady ? 1 : 0)
-                    .id(video.previewURL ?? video.url)
+                    .id(playURL(for: video))
                     .frame(width: geo.size.width, height: geo.size.height)
                     .ignoresSafeArea()
                 }
@@ -167,7 +171,81 @@ struct SplashView: View {
         videoFailed = false
         readyAt = nil
         UserDefaults.standard.set(picked.url.absoluteString, forKey: Self.lastKey)
-        AppLog.info("开幕", "开幕视频选用（\(source)）原图=\(picked.width)x\(picked.height) 预览片=\(picked.previewURL.map { AppLog.safeURL($0) } ?? "无（播原片）") 海报=\(picked.posterURL != nil ? "有" : "无")")
+        let local = localCacheFile(for: picked)
+        let localHit = local.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        AppLog.info("开幕", "开幕视频选用（\(source)）原图=\(picked.width)x\(picked.height) 预览片=\(picked.previewURL.map { AppLog.safeURL($0) } ?? "无（播原片）") 海报=\(picked.posterURL != nil ? "有" : "无") 本地缓存=\(localHit ? "命中秒开" : "未命中走加速直链")")
+        prefetchNext()
+    }
+
+    // MARK: - 本地视频缓存 + 预取下一条（加速秒开）
+
+    private func splashCacheDir() -> URL? {
+        guard let base = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return nil }
+        let dir = base.appendingPathComponent("colder/splash-cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func localCacheFile(for video: WallpaperVideo) -> URL? {
+        guard let preview = video.previewURL, let dir = splashCacheDir() else { return nil }
+        let name = preview.pathComponents.suffix(2).joined(separator: "-")
+            .replacingOccurrences(of: "/", with: "-")
+        return dir.appendingPathComponent(name)
+    }
+
+    /// 播放地址：本地已下载缓存优先（冷启动秒开），否则
+    /// CNB 加速直链流式播放。
+    private func playURL(for video: WallpaperVideo) -> URL {
+        if let local = localCacheFile(for: video),
+           FileManager.default.fileExists(atPath: local.path) {
+            return local
+        }
+        return video.previewURL ?? video.url
+    }
+
+    /// 预取轮换袋下一条到本地缓存，下次冷启动秒开；
+    /// 缓存最多留 8 条，超了删最旧。
+    private func prefetchNext() {
+        let entries = loadPool()
+        let bag = UserDefaults.standard.stringArray(forKey: Self.bagKey) ?? []
+        guard let nextURL = bag.first,
+              let entry = entries.first(where: { $0.url == nextURL }),
+              let preview = entry.preview.flatMap({ URL(string: $0) })
+        else { return }
+        let probe = WallpaperVideo(url: URL(string: entry.url) ?? preview,
+                                   previewURL: preview, title: "",
+                                   platform: .netease)
+        guard let dest = localCacheFile(for: probe),
+              !FileManager.default.fileExists(atPath: dest.path) else { return }
+        Task.detached(priority: .utility) {
+            var req = URLRequest(url: preview, timeoutInterval: 60)
+            guard let (tmp, resp) = try? await URLSession.shared.download(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                AppLog.warn("开幕", "预取下一条开幕视频失败，下次启动走加速直链")
+                return
+            }
+            try? FileManager.default.removeItem(at: dest)
+            guard (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil else { return }
+            let bytes = (try? FileManager.default.attributesOfItem(
+                atPath: dest.path)[.size] as? Int) ?? 0
+            AppLog.info("开幕", "预取下一条开幕视频完成 大小=\(bytes / 1024)KB，下次冷启动本地秒开")
+            //  prune: keep newest 8
+            if let dir = dest.deletingLastPathComponent() as URL?,
+               let files = try? FileManager.default.contentsOfDirectory(
+                   at: dir, includingPropertiesForKeys: [.contentModificationDateKey]),
+               files.count > 8 {
+                let sorted = files.sorted {
+                    let d0 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                    let d1 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                    return d0 < d1
+                }
+                for f in sorted.prefix(files.count - 8) {
+                    try? FileManager.default.removeItem(at: f)
+                }
+            }
+        }
     }
 
     /// 首选视频失败时从缓存池换一条再试一次（只换一次，
@@ -206,19 +284,39 @@ struct SplashView: View {
         }
     }
 
-    /// 从缓存池随机挑一条与上次不同、且带预览片或海报的；
-    /// 只有原片没预览没海报的条目不选（流原片必迟到）。
+    /// 轮换袋挑一条：袋子打乱逐个播，播完一轮重新打乱；
+    /// 袋首与上次相同换位防连续重复。只选带预览片或海报的
+    /// 条目（只有原片没预览没海报流原片必迟到，不选）。
     private func pickFromPool(excluding: URL? = nil) -> WallpaperVideo? {
         let entries = loadPool().filter { $0.preview != nil || $0.poster != nil }
         guard !entries.isEmpty else { return nil }
+        let byURL = Dictionary(uniqueKeysWithValues: entries.map { ($0.url, $0) })
+        var bag = (UserDefaults.standard.stringArray(forKey: Self.bagKey) ?? [])
+            .filter { byURL[$0] != nil }
+        if bag.isEmpty {
+            // 轮换优先 4K 加速池条目（CNB 直链），池不足才全池。
+            let accelerated = entries.filter {
+                $0.preview?.contains("wallpaper-splash-v1") == true
+            }
+            let source = accelerated.count >= 6 ? accelerated : entries
+            bag = source.map { $0.url }.shuffled()
+            AppLog.info("开幕", "轮换袋重新打乱 池=\(source.count)条\(accelerated.count >= 6 ? "（4K加速池）" : "")")
+        }
         let last = UserDefaults.standard.string(forKey: Self.lastKey)
-        var candidates = entries.filter {
-            $0.url != last && URL(string: $0.url) != excluding
+        // 袋首是上次播的且还有别的，换到袋尾防连续重复。
+        if bag.count > 1, bag.first == last {
+            bag.append(bag.removeFirst())
         }
-        if candidates.isEmpty {
-            candidates = entries.filter { URL(string: $0.url) != excluding }
+        var pickURL: String?
+        while !bag.isEmpty {
+            let candidate = bag.removeFirst()
+            if URL(string: candidate) == excluding { continue }
+            pickURL = candidate
+            break
         }
-        guard let pick = candidates.randomElement(),
+        UserDefaults.standard.set(bag, forKey: Self.bagKey)
+        AppLog.info("开幕", "轮换袋剩余 \(bag.count)条（播完重新打乱，不连续重复）")
+        guard let pickURL, let pick = byURL[pickURL],
               let url = URL(string: pick.url) else { return nil }
         return WallpaperVideo(
             url: url,

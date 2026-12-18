@@ -1076,3 +1076,296 @@ extension WallpaperService {
 }
 
 
+
+// MARK: - 竖屏壁纸池（Wallhaven，用户 2026-12-18 定接入+加速）
+// 精选 60 张（动漫42/人物9/通用9，9:19.5 与 9:16，
+// 原图 1440x2560 起 2K/4K 级 JPEG，平均约 1.6MB）镜像到
+// CNB wallpaper-portrait-v1，App 优先 CNB 直链（国内加速），
+// 清单本地缓存优先不等待联网；CNB 拿不到回原图直链，再
+// 回现有横屏池。只作竖屏表面（播放页竖屏/分屏窄窗）静态
+// 壁纸，横向表面（开幕/顶部横幅）不走竖屏池。整张完整
+// 显示不裁剪、模糊铺满全屏；预取下一张落盘，切歌不等待。
+// 界面与日志不显示来源标签。
+extension WallpaperService {
+
+    private struct PortraitManifest: Codable {
+        struct Item: Codable {
+            var slug: String; var width: Int; var height: Int
+            var cat: Int; var file: String
+            var original: String; var thumb: String; var size: Int
+        }
+        var version: Int; var items: [Item]
+    }
+
+    private nonisolated static let portraitManifestURL =
+        "https://cnb.cool/kun-appstore/kun-appstore/-/releases/download/wallpaper-portrait-v1/manifest.json"
+    private nonisolated static let portraitBaseURL =
+        "https://cnb.cool/kun-appstore/kun-appstore/-/releases/download/wallpaper-portrait-v1/"
+
+    private func portraitManifestFile() -> URL? {
+        catalogFile?.deletingLastPathComponent()
+            .appendingPathComponent("portrait-wallpaper-manifest.json")
+    }
+
+    private nonisolated static func portraitVideos(
+        from manifest: PortraitManifest) -> [WallpaperVideo] {
+        let platforms = Platform.allCases.filter { $0 != .lx }
+        let catNames = ["anime", "people", "landscape"]
+        return manifest.items.enumerated().compactMap { i, it in
+            guard let cnb = URL(string: portraitBaseURL + it.file) else { return nil }
+            return WallpaperVideo(
+                url: cnb,
+                posterURL: URL(string: it.thumb),
+                title: "\(catNames[min(max(it.cat, 0), 2)]) \(it.slug)",
+                platform: platforms[i % platforms.count],
+                width: it.width, height: it.height,
+                rlevel: max(it.width, it.height) >= 3840 ? 4 : 3,
+                wtId: it.original)
+        }
+    }
+
+    /// 竖屏池：本地清单立即返回+后台刷新；无本地才联网拉
+    /// 清单；清单全失败才直连 Wallhaven API 兜底（限流自律：
+    /// 池缓存 30 分钟，一轮最多 1 次 API 请求）。
+    func portraitPool() async -> [WallpaperVideo] {
+        if let cached = ExtWallpaperCache.shared.raceGet("portrait-pool-v1"),
+           !cached.isEmpty {
+            return cached
+        }
+        if let file = portraitManifestFile(),
+           let data = try? Data(contentsOf: file),
+           let manifest = try? JSONDecoder().decode(PortraitManifest.self, from: data),
+           manifest.items.count >= 12 {
+            let pool = Self.portraitVideos(from: manifest)
+            ExtWallpaperCache.shared.raceSet("portrait-pool-v1", pool)
+            AppLog.info("壁纸", "竖屏壁纸池本地清单就绪 \(pool.count)条（CNB加速直链，后台刷新清单）")
+            Task { _ = await self.fetchPortraitManifest() }
+            return pool
+        }
+        if let manifest = await fetchPortraitManifest(), manifest.items.count >= 12 {
+            let pool = Self.portraitVideos(from: manifest)
+            ExtWallpaperCache.shared.raceSet("portrait-pool-v1", pool)
+            AppLog.info("壁纸", "竖屏壁纸池清单联网就绪 \(pool.count)条（CNB加速直链）")
+            return pool
+        }
+        let direct = await fetchWallhavenDirect()
+        if !direct.isEmpty {
+            ExtWallpaperCache.shared.raceSet("portrait-pool-v1", direct)
+        }
+        return direct
+    }
+
+    private func fetchPortraitManifest() async -> PortraitManifest? {
+        guard let url = URL(string: Self.portraitManifestURL) else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let manifest = try? JSONDecoder().decode(PortraitManifest.self, from: data)
+        else { return nil }
+        if let file = portraitManifestFile() {
+            try? data.write(to: file, options: .atomic)
+        }
+        return manifest
+    }
+
+    /// 直连兜底：Wallhaven 公开 API（SFW、无 key、45次/分钟），
+    /// 只在 CNB 清单全失败时调一次，动漫类 9:19.5/9:16 2K 起。
+    private func fetchWallhavenDirect() async -> [WallpaperVideo] {
+        let api = "https://wallhaven.cc/api/v1/search?categories=010&purity=100"
+            + "&ratios=9x19.5,9x16&atleast=1440x2560&sorting=random"
+        guard let url = URL(string: api) else { return [] }
+        var req = URLRequest(url: url, timeoutInterval: 12)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = ColderHTTP.jsonObject(data) else {
+            AppLog.warn("壁纸", "竖屏壁纸直连兜底失败，回现有横屏池")
+            return []
+        }
+        let platforms = Platform.allCases.filter { $0 != .lx }
+        var pool: [WallpaperVideo] = []
+        for it in cdArr(obj, "data") {
+            let w = cdInt(it, "dimension_x"), h = cdInt(it, "dimension_y")
+            let path = cdStr(it, "path")
+            guard w >= 1440, h >= 2560, h > w,
+                  cdStr(it, "file_type") == "image/jpeg",
+                  cdInt(it, "file_size") <= 6_000_000,
+                  let u = URL(string: path) else { continue }
+            let thumbs = cdDict(it, "thumbs")
+            pool.append(WallpaperVideo(
+                url: u,
+                posterURL: URL(string: cdStr(thumbs, "original")),
+                title: "anime \(cdStr(it, "id"))",
+                platform: platforms[pool.count % platforms.count],
+                width: w, height: h,
+                rlevel: max(w, h) >= 3840 ? 4 : 3,
+                wtId: path))
+        }
+        AppLog.info("壁纸", "竖屏壁纸直连兜底池 \(pool.count)条")
+        return pool
+    }
+
+    private nonisolated static func portraitDest(_ item: WallpaperVideo) -> URL {
+        playerStaticDir().appendingPathComponent(
+            "portrait-\(stableHash(item.url.absoluteString)).jpg")
+    }
+
+    /// 下载一张竖屏壁纸落盘（CNB 直链优先，失败回原图直链），
+    /// 验像素后返回本地图；已落盘直接复用。
+    private nonisolated static func downloadPortrait(
+        _ item: WallpaperVideo) async -> WallpaperVideo? {
+        let dest = portraitDest(item)
+        if FileManager.default.fileExists(atPath: dest.path),
+           let (pw, ph) = imagePixelSize(dest), pw >= 1000, ph > pw {
+            var out = item
+            out.url = dest; out.posterURL = dest; out.width = pw; out.height = ph
+            AppLog.info("壁纸", "竖屏壁纸命中本地缓存 像素=\(pw)x\(ph)，不下载")
+            return out
+        }
+        var urls = [item.url]
+        if !item.wtId.isEmpty, let orig = URL(string: item.wtId), orig != item.url {
+            urls.append(orig)
+        }
+        for (index, url) in urls.enumerated() {
+            let started = Date()
+            var req = URLRequest(url: url, timeoutInterval: 25)
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                         forHTTPHeaderField: "User-Agent")
+            guard let (tmp, resp) = try? await URLSession.shared.download(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                AppLog.warn("壁纸", "竖屏壁纸下载失败 通道=\(index == 0 ? "加速直链" : "原图直链")")
+                continue
+            }
+            try? FileManager.default.removeItem(at: dest)
+            guard (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil,
+                  let (pw, ph) = imagePixelSize(dest), pw >= 1000, ph > pw else {
+                AppLog.warn("壁纸", "竖屏壁纸像素不足，换下一条")
+                try? FileManager.default.removeItem(at: dest)
+                return nil
+            }
+            let bytes = (try? FileManager.default.attributesOfItem(
+                atPath: dest.path)[.size] as? Int) ?? 0
+            let elapsed = Date().timeIntervalSince(started)
+            var out = item
+            out.url = dest; out.posterURL = dest; out.width = pw; out.height = ph
+            AppLog.info("壁纸", "竖屏壁纸取到 像素=\(pw)x\(ph) 大小=\(bytes / 1024)KB 通道=\(index == 0 ? "加速直链" : "原图直链") 耗时=\(String(format: "%.1f", elapsed))s 完整显示不裁剪全屏适配")
+            return out
+        }
+        return nil
+    }
+
+    /// 竖屏静态壁纸：按机型表面比例接近+分类动漫>人物>风景
+    /// 排序试最多 4 条；成功后后台预取下一张落盘，切歌不等待。
+    func fetchPortraitStatic(excluding: Set<URL>,
+                             surfaceAspect: Double) async -> WallpaperVideo? {
+        let pool = await portraitPool()
+        guard !pool.isEmpty else { return nil }
+        let fresh = pool.filter {
+            !excluding.contains($0.url)
+                && !ExtWallpaperCache.shared.isItemBroken($0.url.absoluteString)
+        }
+        let candidates = Self.playerStaticOrder(
+            fresh.isEmpty ? pool : fresh, surfaceAspect: surfaceAspect)
+        for (index, item) in candidates.prefix(4).enumerated() {
+            if Task.isCancelled { return nil }
+            if let got = await Self.downloadPortrait(item) {
+                // 预取下一张（不抢当前显示，后台落盘）。
+                if index + 1 < candidates.count {
+                    let next = candidates[index + 1]
+                    Task.detached(priority: .utility) {
+                        _ = await Self.downloadPortrait(next)
+                    }
+                }
+                return got
+            }
+            ExtWallpaperCache.shared.markItemBroken(item.url.absoluteString, seconds: 1800)
+        }
+        AppLog.warn("壁纸", "竖屏壁纸池本轮全失败，回落现有横屏池")
+        return nil
+    }
+}
+
+// MARK: - 开幕 4K 视频加速池（用户 2026-12-18 定）
+// 精选 12 条 4K 素材（动漫8/人物2/风景2）转码 3840x2160
+// H.264 faststart（每条约 5–8MB，流式首帧不等整包）镜像
+// CNB wallpaper-splash-v1，清单本地缓存优先；开幕优先走
+// 此池 CNB 直链，海报先显示、视频就绪淡入，本地已下载
+// 缓存秒开，预取下一条配合轮换。拿不到回现有池。
+extension WallpaperService {
+
+    private struct SplashManifest: Codable {
+        struct Item: Codable {
+            var slug: String; var width: Int; var height: Int
+            var cat: Int; var file: String; var poster: String
+            var original: String; var size: Int
+        }
+        var version: Int; var items: [Item]
+    }
+
+    private nonisolated static let splashManifestURL =
+        "https://cnb.cool/kun-appstore/kun-appstore/-/releases/download/wallpaper-splash-v1/manifest.json"
+    private nonisolated static let splashBaseURL =
+        "https://cnb.cool/kun-appstore/kun-appstore/-/releases/download/wallpaper-splash-v1/"
+
+    private func splashManifestFile() -> URL? {
+        catalogFile?.deletingLastPathComponent()
+            .appendingPathComponent("splash-wallpaper-manifest.json")
+    }
+
+    private nonisolated static func splashVideos(
+        from manifest: SplashManifest) -> [WallpaperVideo] {
+        let platforms = Platform.allCases.filter { $0 != .lx }
+        return manifest.items.enumerated().compactMap { i, it in
+            guard let original = URL(string: it.original),
+                  let preview = URL(string: splashBaseURL + it.file)
+            else { return nil }
+            return WallpaperVideo(
+                url: original,
+                posterURL: URL(string: splashBaseURL + it.poster),
+                previewURL: preview,
+                title: it.slug,
+                platform: platforms[i % platforms.count],
+                width: it.width, height: it.height, rlevel: 4)
+        }
+    }
+
+    /// 开幕加速池：本地清单立即返回+后台刷新；无本地才联网。
+    func splashCNBPool() async -> [WallpaperVideo] {
+        if let cached = ExtWallpaperCache.shared.raceGet("splash-cnb-v1"),
+           !cached.isEmpty {
+            return cached
+        }
+        if let file = splashManifestFile(),
+           let data = try? Data(contentsOf: file),
+           let manifest = try? JSONDecoder().decode(SplashManifest.self, from: data),
+           !manifest.items.isEmpty {
+            let pool = Self.splashVideos(from: manifest)
+            ExtWallpaperCache.shared.raceSet("splash-cnb-v1", pool)
+            AppLog.info("开幕", "开幕4K加速池本地清单就绪 \(pool.count)条（CNB直链，后台刷新）")
+            Task { _ = await self.fetchSplashManifest() }
+            return pool
+        }
+        if let manifest = await fetchSplashManifest(), !manifest.items.isEmpty {
+            let pool = Self.splashVideos(from: manifest)
+            ExtWallpaperCache.shared.raceSet("splash-cnb-v1", pool)
+            AppLog.info("开幕", "开幕4K加速池清单联网就绪 \(pool.count)条（CNB直链）")
+            return pool
+        }
+        AppLog.warn("开幕", "开幕4K加速池清单不可用，回现有池")
+        return []
+    }
+
+    private func fetchSplashManifest() async -> SplashManifest? {
+        guard let url = URL(string: Self.splashManifestURL) else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let manifest = try? JSONDecoder().decode(SplashManifest.self, from: data)
+        else { return nil }
+        if let file = splashManifestFile() {
+            try? data.write(to: file, options: .atomic)
+        }
+        return manifest
+    }
+}

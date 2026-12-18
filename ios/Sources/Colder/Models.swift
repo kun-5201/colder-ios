@@ -38,12 +38,6 @@ struct Track: Identifiable, Hashable, Codable {
     /// 平台附加 id（酷狗 mixsongid，评论接口要用）；其余平台 nil。
     var extraId: String? = nil
 
-    /// 主歌手名（合唱取第一位）：歌手写真按此取图/缓存。
-    var firstArtistName: String {
-        artist.components(separatedBy: " / ").first?
-            .trimmingCharacters(in: .whitespaces) ?? ""
-    }
-
     init(sid: String, platform: Platform, title: String, artist: String, album: String = "", coverURL: URL? = nil, duration: TimeInterval = 0, quality: String? = nil) {
         self.sid = sid
         self.platform = platform
@@ -186,8 +180,7 @@ protocol PlatformService {
     func reportListening(track: Track, seconds: Int) async throws
     /// 喜欢同步到平台「我喜欢」歌单（登录后）；失败抛错，不假装同步
     func setLiked(track: Track, liked: Bool) async throws
-    /// 歌手写真（播放页背景优先显示，用户 2026-12-18 定）；
-    /// 没有返回 nil，界面拿现有壁纸补，绝不编假图。
+    /// 歌手写真（只供歌手主页）；没有返回 nil，界面拿封面补。
     func artistPhoto(for track: Track) async -> URL?
 }
 

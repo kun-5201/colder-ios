@@ -252,17 +252,19 @@ actor WallpaperService {
         // 开幕按机型实际屏幕比例选源，完整显示不裁剪；
         // 竖屏无接近比例素材时同图模糊铺底补空。
         let aspect = surfaceAspect ?? (landscape ? 2.17 : 0.46)
+        // 开幕 4K 加速池（CNB 直链）排最前，现有池兜底。
+        let splash = await splashCNBPool()
         let cnb = await cnbPool()
         let raced0 = await raceDynamicPool(
             landscape: landscape, scene: "开幕",
             looksets: looksetsPool(landscape: landscape),
             surfaceAspect: aspect)
         var seenCNB = Set<URL>()
-        let raced = Self.orderedForSurface(
+        let raced = splash + Self.orderedForSurface(
             (cnb + raced0).filter { seenCNB.insert($0.url).inserted },
             surfaceAspect: aspect)
         if !raced.isEmpty {
-            AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")混排池 \(raced.count) 条 目录总条数=\(catalog.count)")
+            AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")混排池 \(raced.count) 条（4K加速池 \(splash.count) 条在前）目录总条数=\(catalog.count)")
             return raced
         }
         AppLog.warn("开幕", "多源全失败，走哲风最后兜底")
@@ -655,7 +657,14 @@ actor WallpaperService {
         // 整源连败 6 条才短暂停 5 分钟。
         var result: WallpaperVideo?
         if Task.isCancelled { return nil }
-        if let got = await attemptStaticPool(looksetsPool(landscape: landscape), source: "looksets",
+        // 竖屏表面优先竖屏壁纸池（Wallhaven 精选 CNB 加速）：
+        // 真竖屏比例整张完整显示正好铺满全屏；失败回落原
+        // 固定顺序。横屏表面不走竖屏池。
+        if surfaceAspect < 0.85,
+           let got = await fetchPortraitStatic(excluding: excluding,
+                                               surfaceAspect: surfaceAspect) {
+            result = got
+        } else if let got = await attemptStaticPool(looksetsPool(landscape: landscape), source: "looksets",
                                              limit: 6, budget: 40, landscape: landscape,
                                              excluding: excluding, surfaceAspect: surfaceAspect) {
             result = got
@@ -778,7 +787,7 @@ actor WallpaperService {
         // 哲风最后兜底：只读落盘池，不拉目录、不调原图接口
         // （账号冻结，避免加重；界面不显示来源）。
         guard let haoPool = Self.loadHaoStaticPool(landscape: landscape), !haoPool.isEmpty else {
-            AppLog.warn("壁纸", "播放器静态壁纸全源拿不到（Looksets/MoeWalls/MyLiveWallpapers/哲风缓存），背景退封面垫底（歌手写真优先层在上）")
+            AppLog.warn("壁纸", "播放器静态壁纸全源拿不到（Looksets/MoeWalls/MyLiveWallpapers/哲风缓存），背景退封面垫底")
             return nil
         }
         let fresh = haoPool.filter { !excluding.contains($0.url) && !playerStaticUsed.contains($0.url) }

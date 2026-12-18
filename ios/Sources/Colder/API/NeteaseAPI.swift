@@ -870,16 +870,8 @@ extension NeteaseAPIService {
               ["s": name, "type": 100, "limit": 5, "offset": 0, "total": true]) else { return nil }
         let result = cdDict(data, "result")
         let artists = cdArr(result, "artists")
-        // 只认同名/别名精确命中，防同名错人写真上背景。
-        let hit = artists.first {
-            cdStr($0, "name") == name
-                || (($0["alias"] as? [String])?.contains(name) ?? false)
-                || (($0["alia"] as? [String])?.contains(name) ?? false)
-        }
-        guard let hit else {
-            AppLog.info("网易", "歌手写真无精确同名命中 《\(name)》 候选=\(artists.count)，不拿近似歌手图冒充")
-            return nil
-        }
+        let hit = artists.first { cdStr($0, "name") == name } ?? artists.first
+        guard let hit else { return nil }
         var pic = cdFirstStr(hit, "picUrl", "img1v1Url")
         if pic.hasPrefix("http://") { pic = "https://" + pic.dropFirst(7) }
         guard !pic.isEmpty else { return nil }

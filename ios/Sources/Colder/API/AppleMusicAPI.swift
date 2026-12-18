@@ -710,23 +710,20 @@ final class AppleMusicAPIService: PlatformService {
                 return url
             }
         }
-        let name = track.firstArtistName
-        guard !name.isEmpty else { return nil }
+        let name = track.artist.components(separatedBy: " / ").first ?? track.artist
+        guard !name.isEmpty else { return track.coverURL }
         for sf in await storefrontsToTry() {
             let (obj, status) = await catalog(
                 "/v1/catalog/\(sf)/search?types=artists&term=\(enc(name))&limit=5")
             guard status == 200, let obj else { continue }
             let artists = cdArr(cdDict(cdDict(obj, "results"), "artists"), "data")
-            // 只认精确同名，防同名错人；拿不到回 nil 走跨平台/
-            // 壁纸兜底，不拿专辑封面冒充歌手写真。
-            let hit = artists.first { cdStr(cdDict($0, "attributes"), "name") == name }
+            let hit = artists.first { cdStr(cdDict($0, "attributes"), "name") == name } ?? artists.first
             if let hit, let url = artwork(cdDict(hit, "attributes"), size: 1000) {
                 AppLog.info("AppleMusic", "歌手写真取到 《\(name)》 店面=\(sf)")
                 return url
             }
         }
-        AppLog.info("AppleMusic", "歌手写真无精确命中 《\(name)》，回落兜底")
-        return nil
+        return track.coverURL
     }
 
     /// 喜欢同步：Apple Music ratings 接口（PUT 喜欢 / DELETE 取消），

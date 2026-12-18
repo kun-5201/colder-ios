@@ -436,37 +436,13 @@ final class PlatformRegistry {
         try await service(for: track.platform).setLiked(track: track, liked: liked)
     }
 
-    /// 歌手写真缓存（平台+主歌手名 → 图址）：同一歌手多首歌
-    /// 复用不重复取；只缓存成功，失败下首歌可重试。
-    private var artistPhotoCache: [String: URL] = [:]
-
-    /// 歌手写真（播放页背景优先，用户 2026-12-18 定「显示歌手
-    /// 写真」）：先本平台按歌手 ID/精确名取，拿不到按主歌手名
-    /// 去网易歌手库精确匹配兜底（防同名错人，只认同名/别名）；
-    /// 再没有返回 nil，播放页回落现有壁纸完整显示。
+    /// 歌手写真（只供歌手主页头图）：先本平台，拿不到按歌手
+    /// 名去网易歌手库查；播放页背景不用写真（用户定不接）。
     func artistPhoto(for track: Track) async -> URL? {
-        let name = track.firstArtistName
-        guard !name.isEmpty, name != "未知歌手" else {
-            AppLog.info("写真", "无主歌手名，播放页背景回落壁纸 《\(track.title)》")
-            return nil
+        if let u = await service(for: track.platform).artistPhoto(for: track) { return u }
+        if track.platform != .netease {
+            return await service(for: .netease).artistPhoto(for: track)
         }
-        let key = "\(track.platform.rawValue)|\(name)"
-        if let cached = artistPhotoCache[key] {
-            AppLog.info("写真", "歌手写真缓存命中 《\(name)》 平台=\(track.platform.displayName)，不重复取")
-            return cached
-        }
-        if let u = await service(for: track.platform).artistPhoto(for: track) {
-            artistPhotoCache[key] = u
-            AppLog.info("写真", "歌手写真取到（本平台）《\(name)》 平台=\(track.platform.displayName) 图=\(AppLog.safeURL(u))")
-            return u
-        }
-        if track.platform != .netease,
-           let u = await service(for: .netease).artistPhoto(for: track) {
-            artistPhotoCache[key] = u
-            AppLog.info("写真", "歌手写真取到（跨平台网易精确名兜底）《\(name)》 原平台=\(track.platform.displayName) 图=\(AppLog.safeURL(u))")
-            return u
-        }
-        AppLog.warn("写真", "歌手写真全平台拿不到 《\(name)》 平台=\(track.platform.displayName)，播放页背景回落壁纸")
         return nil
     }
 
