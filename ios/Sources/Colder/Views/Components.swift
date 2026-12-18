@@ -404,7 +404,7 @@ actor CoverCacheLoader {
     /// ImageIO 降采样解码：封面/海报不全尺寸解码，滑动不卡。
     nonisolated static func downsampled(_ data: Data, maxPixel: Int) -> UIImage? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return UIImage(data: data)
+            return nil // 不全尺寸解码兜底（闪退加固）
         }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -412,7 +412,7 @@ actor CoverCacheLoader {
             kCGImageSourceCreateThumbnailWithTransform: true,
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
-            return UIImage(data: data)
+            return nil
         }
         return UIImage(cgImage: cg)
     }
