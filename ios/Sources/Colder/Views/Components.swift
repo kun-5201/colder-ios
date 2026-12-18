@@ -362,6 +362,20 @@ actor CoverCacheLoader {
             AppLog.debug("缓存", "封面缓存命中 \(AppLog.safeURL(url))")
             return img
         }
+        // 本地文件（竖屏壁纸落盘图/抽帧）直接读盘降采样：
+        // 旧版把 file:// 当网络请求，URLSession 回包无 HTTP
+        // 状态码被判失败，缓存壁纸永远显示不出来（真机日志
+        // player-static/portrait-*.jpg 加载失败退垫底图）。
+        if url.isFileURL {
+            if let data = try? Data(contentsOf: url),
+               let img = Self.downsampled(data, maxPixel: maxPixel) {
+                memory.setObject(img, forKey: memKey, cost: Int(img.size.width * img.size.height * 4))
+                failedUntil.removeValue(forKey: url)
+                return img
+            }
+            AppLog.warn("壁纸", "本地壁纸文件读失败或解码失败 \(url.lastPathComponent)")
+            return nil
+        }
         if let until = failedUntil[url], until > Date() { return nil }
         for candidate in coverCandidateURLs(for: url) {
             let scheme = candidate.scheme ?? "https"
