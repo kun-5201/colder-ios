@@ -253,14 +253,17 @@ struct CachedCoverImage: View {
                     .foregroundStyle(.white.opacity(0.85))
             }
         }
+        .animation(.easeInOut(duration: 0.35), value: image != nil)
         .task(id: url) {
             let img = await CoverCacheLoader.shared.image(for: url, maxPixel: maxPixel)
             image = img
             if logResult {
-                if img != nil {
-                    AppLog.info("壁纸", "海报加载成功 \(AppLog.safeURL(url))")
+                if let img {
+                    let pw = Int(img.size.width * img.scale)
+                    let ph = Int(img.size.height * img.scale)
+                    AppLog.info("壁纸", "图片加载成功 像素=\(pw)x\(ph) \(AppLog.safeURL(url))")
                 } else {
-                    AppLog.warn("壁纸", "海报加载失败 \(AppLog.safeURL(url))，横幅只剩渐变兜底")
+                    AppLog.warn("壁纸", "图片加载失败 \(AppLog.safeURL(url))，退垫底图兜底")
                 }
             }
         }

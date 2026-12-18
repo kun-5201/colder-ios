@@ -661,3 +661,29 @@ extension BodianAPIService {
         throw lastError ?? colderError("波点喜欢同步失败")
     }
 }
+
+// MARK: - 歌手写真（/api/search/artist/list 精确名 -> pic 原图）
+// 2026-12-18 kun 机器实测：游客态搜索歌手回 artistId/name/pic，
+// pic 的 starheads/0/ 为原图（周杰伦实测 1561x1561），免登录。
+extension BodianAPIService {
+    func artistPhoto(for track: Track) async -> URL? {
+        let name = track.firstArtistName
+        guard !name.isEmpty, name != "未知歌手" else { return nil }
+        guard let data = try? await dataOf(
+            path: "/api/search/artist/list",
+            params: [("keyword", name), ("pn", "0"), ("rn", "10")]) else {
+            AppLog.warn("波点", "歌手写真搜索失败 《\(name)》")
+            return nil
+        }
+        let rows = cdArr(data, "resultList")
+        guard let hit = rows.first(where: { cdStr($0, "name") == name }) else {
+            AppLog.info("波点", "歌手写真无精确同名命中 《\(name)》 候选=\(rows.count)")
+            return nil
+        }
+        var pic = cdStr(hit, "pic")
+        guard !pic.isEmpty else { return nil }
+        if pic.hasPrefix("http://") { pic = "https://" + pic.dropFirst(7) }
+        AppLog.info("波点", "歌手写真取到 《\(name)》 artistId=\(cdInt(hit, "artistId"))")
+        return URL(string: pic)
+    }
+}

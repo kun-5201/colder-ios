@@ -136,32 +136,70 @@ actor WallpaperService {
     private static let cnbManifestURL = "https://cnb.cool/kun-appstore/kun-appstore/-/releases/download/wallpaper-pool-v1/manifest.json"
     private var cnbCache: (Date, [WallpaperVideo])?
 
+    private var cnbRefreshing = false
+
+    /// CNB 精选池：本地缓存清单优先立即返回（开幕只有几秒，
+    /// 旧逻辑先联网拉清单 8 秒超时才回本地，实测清单拉取
+    /// 4.5 秒，开幕 1.5 秒预算内恒拿不到池=视频显示不出来）；
+    /// 后台刷新清单落盘供下次。无本地清单才联网等一次。
     private func cnbPool() async -> [WallpaperVideo] {
         if let c = cnbCache, Date().timeIntervalSince(c.0) < 1800, !c.1.isEmpty { return c.1 }
-        let platforms = Platform.allCases.filter { $0 != .lx }
-        var manifest: CNBManifest?
-        if let url = URL(string: Self.cnbManifestURL) {
-            var req = URLRequest(url: url); req.timeoutInterval = 8
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               (resp as? HTTPURLResponse)?.statusCode == 200 {
-                manifest = try? JSONDecoder().decode(CNBManifest.self, from: data)
-                if manifest != nil, let file = catalogFile?.deletingLastPathComponent()
-                    .appendingPathComponent("cnb-wallpaper-manifest.json") {
-                    try? data.write(to: file, options: .atomic)
-                }
+        if let local = loadLocalCNBManifest(), local.items.count >= 24 {
+            let ordered = Self.cnbVideos(from: local)
+            cnbCache = (Date(), ordered)
+            AppLog.info("壁纸", "CNB精选池本地清单就绪 \(ordered.count)条（不等待联网，后台刷新）")
+            refreshCNBManifestInBackground()
+            return ordered
+        }
+        if let fresh = await fetchCNBManifest(), fresh.items.count >= 24 {
+            let ordered = Self.cnbVideos(from: fresh)
+            cnbCache = (Date(), ordered)
+            AppLog.info("壁纸", "CNB精选池联网清单就绪 \(ordered.count)条（预览片+海报走CNB直链，原片供抽帧）")
+            return ordered
+        }
+        AppLog.warn("壁纸", "CNB精选池清单不可用（无本地缓存且联网失败），回原固定顺序")
+        return []
+    }
+
+    private func cnbManifestFile() -> URL? {
+        catalogFile?.deletingLastPathComponent()
+            .appendingPathComponent("cnb-wallpaper-manifest.json")
+    }
+
+    private func loadLocalCNBManifest() -> CNBManifest? {
+        guard let file = cnbManifestFile(),
+              let data = try? Data(contentsOf: file) else { return nil }
+        return try? JSONDecoder().decode(CNBManifest.self, from: data)
+    }
+
+    private func fetchCNBManifest() async -> CNBManifest? {
+        guard let url = URL(string: Self.cnbManifestURL) else { return nil }
+        var req = URLRequest(url: url); req.timeoutInterval = 8
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let manifest = try? JSONDecoder().decode(CNBManifest.self, from: data)
+        else { return nil }
+        if let file = cnbManifestFile() {
+            try? data.write(to: file, options: .atomic)
+        }
+        return manifest
+    }
+
+    private func refreshCNBManifestInBackground() {
+        guard !cnbRefreshing else { return }
+        cnbRefreshing = true
+        Task {
+            let fresh = await self.fetchCNBManifest()
+            if let fresh, fresh.items.count >= 24 {
+                self.cnbCache = (Date(), Self.cnbVideos(from: fresh))
+                AppLog.info("壁纸", "CNB清单后台刷新完成 \(fresh.items.count)条，下次启动用新清单")
             }
+            self.cnbRefreshing = false
         }
-        if manifest == nil,
-           let file = catalogFile?.deletingLastPathComponent()
-               .appendingPathComponent("cnb-wallpaper-manifest.json"),
-           let data = try? Data(contentsOf: file) {
-            manifest = try? JSONDecoder().decode(CNBManifest.self, from: data)
-            if manifest != nil { AppLog.info("壁纸", "CNB清单联网拉取失败，用本地缓存清单") }
-        }
-        guard let manifest, manifest.items.count >= 24 else {
-            AppLog.warn("壁纸", "CNB精选池清单不可用（条数=\(manifest?.items.count ?? 0)），回原固定顺序")
-            return []
-        }
+    }
+
+    private nonisolated static func cnbVideos(from manifest: CNBManifest) -> [WallpaperVideo] {
+        let platforms = Platform.allCases.filter { $0 != .lx }
         let videos = manifest.items.enumerated().compactMap { i, it -> WallpaperVideo? in
             guard let original = Self.encodedURL(it.original) else { return nil }
             return WallpaperVideo(
@@ -173,10 +211,7 @@ actor WallpaperService {
                 width: it.width, height: it.height,
                 rlevel: max(it.width, it.height) >= 3840 ? 4 : 3)
         }
-        let ordered = Self.bannerOrder(videos)
-        cnbCache = (Date(), ordered)
-        AppLog.info("壁纸", "CNB精选池就绪 \(ordered.count)条（预览片+海报走CNB直链，原片供抽帧）")
-        return ordered
+        return Self.bannerOrder(videos)
     }
 
     /// 首页横幅池：CNB 精选池优先，其后 Looksets 主路线，，池不足才补
@@ -743,7 +778,7 @@ actor WallpaperService {
         // 哲风最后兜底：只读落盘池，不拉目录、不调原图接口
         // （账号冻结，避免加重；界面不显示来源）。
         guard let haoPool = Self.loadHaoStaticPool(landscape: landscape), !haoPool.isEmpty else {
-            AppLog.warn("壁纸", "播放器静态壁纸全源拿不到（Looksets/MoeWalls/MyLiveWallpapers/哲风缓存），背景退封面垫底，写真不作背景")
+            AppLog.warn("壁纸", "播放器静态壁纸全源拿不到（Looksets/MoeWalls/MyLiveWallpapers/哲风缓存），背景退封面垫底（歌手写真优先层在上）")
             return nil
         }
         let fresh = haoPool.filter { !excluding.contains($0.url) && !playerStaticUsed.contains($0.url) }

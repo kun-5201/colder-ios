@@ -1915,3 +1915,48 @@ extension KugouAPIService {
         throw colderError("酷狗喜欢同步失败（err \(lastErr)）")
     }
 }
+
+// MARK: - 歌手写真（搜索歌手精确名 -> singer/info imgurl 大图）
+// 2026-12-18 kun 机器实测：mobilecdn search/singer 回 singerid，
+// singer/info 回 imgurl（{size} 占位），size=1200 实测 1200x1200。
+extension KugouAPIService {
+    func artistPhoto(for track: Track) async -> URL? {
+        let name = track.firstArtistName
+        guard !name.isEmpty, name != "未知歌手" else { return nil }
+        var comps = URLComponents(string: "https://mobilecdn.kugou.com/api/v3/search/singer")!
+        comps.queryItems = [
+            URLQueryItem(name: "keyword", value: name),
+            URLQueryItem(name: "page", value: "1"),
+            URLQueryItem(name: "pagesize", value: "10"),
+            URLQueryItem(name: "showtype", value: "1"),
+        ]
+        guard let searchURL = comps.url,
+              let (data, _) = try? await ColderHTTP.fetch(
+                url: searchURL, headers: ["User-Agent": "Mozilla/5.0"], timeout: 15),
+              let obj = ColderHTTP.jsonObject(data) else {
+            AppLog.warn("酷狗", "歌手写真搜索失败 《\(name)》")
+            return nil
+        }
+        // 只认精确同名，防同名错人（搜索结果里大量近似名）。
+        let rows = cdArr(obj, "data")
+        guard let hit = rows.first(where: { cdStr($0, "singername") == name }) else {
+            AppLog.info("酷狗", "歌手写真无精确同名命中 《\(name)》 候选=\(rows.count)")
+            return nil
+        }
+        let singerId = cdInt(hit, "singerid")
+        guard singerId > 0,
+              let infoURL = URL(string: "https://mobilecdn.kugou.com/api/v3/singer/info?singerid=\(singerId)"),
+              let (idata, _) = try? await ColderHTTP.fetch(
+                url: infoURL, headers: ["User-Agent": "Mozilla/5.0"], timeout: 15),
+              let iobj = ColderHTTP.jsonObject(idata) else {
+            AppLog.warn("酷狗", "歌手写真详情失败 《\(name)》 singerid=\(singerId)")
+            return nil
+        }
+        var img = cdStr(cdDict(iobj, "data"), "imgurl")
+        guard !img.isEmpty else { return nil }
+        img = img.replacingOccurrences(of: "{size}", with: "1200")
+        if img.hasPrefix("http://") { img = "https://" + img.dropFirst(7) }
+        AppLog.info("酷狗", "歌手写真取到 《\(name)》 singerid=\(singerId) 尺寸档=1200")
+        return URL(string: img)
+    }
+}

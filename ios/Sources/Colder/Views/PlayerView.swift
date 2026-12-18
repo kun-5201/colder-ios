@@ -32,16 +32,21 @@ private struct PlayerContentView: View {
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
     @State private var albumColor = Color(red: 1, green: 0.92, blue: 0.45)
-    /// 歌手写真：只用于歌手主页头图，永远不作播放器背景
-    /// （2026-12-14 日志写真盖壁纸多次）；打开歌手主页才取，
-    /// 不与壁纸抢带宽。
+    /// 歌手写真：播放页背景优先显示（用户 2026-12-18 定
+    /// 「显示歌手写真」，推翻 12-14 只进歌手主页的旧定）；
+    /// 没有写真/取图失败回落壁纸。整张完整显示不裁剪、
+    /// 同图模糊铺底（v1.0.59 规则），歌词控制压暗保可读。
     @State private var artistPhotoURL: URL?
-    /// 播放器背景：静态壁纸（Looksets 主路线，全屏铺满无横缝）。
+    /// 当前写真属于哪个歌手（平台+主歌手名）：切歌同歌手复用，
+    /// 换歌手先清掉旧写真露壁纸垫底，新写真到了淡入。
+    @State private var artistPhotoArtistKey = ""
+    @State private var artistPhotoLoadingKey = ""
+    /// 播放器背景垫底：静态壁纸（写真加载中/没有写真时显示）。
     @State private var haoStatic: WallpaperVideo?
     @State private var haoStaticTrackKey = ""
     /// 正在取壁纸的歌曲 id：同歌并发调用直接复用，不重复取。
     @State private var haoStaticLoadingKey = ""
-    /// 壁纸全源已确认拿不到才退封面垫底；写真永不覆盖壁纸。
+    /// 壁纸全源已确认拿不到才退封面垫底。
     @State private var haoStaticFailed = false
     @State private var usedHaoStatic: Set<URL> = []
     @State private var playerLandscape = false
@@ -133,13 +138,14 @@ private struct PlayerContentView: View {
             bridge.onSpaceKey = { engine.toggle() }
             updateRoute()
             loadAlbumColor()
+            loadArtistPhoto()
             loadHaoStatic()
         }
         .onDisappear { bridge.detach() }
         .onChange(of: track?.id) { _ in
             downloadState = track.map { DownloadStore.shared.isDownloaded($0) ? 2 : 0 } ?? 0
-            artistPhotoURL = nil
             loadAlbumColor()
+            loadArtistPhoto()
             loadHaoStatic()
         }
         .onReceive(NotificationCenter.default.publisher(
@@ -233,26 +239,40 @@ private struct PlayerContentView: View {
 
     // MARK: - 背景：封面全屏
 
-    /// 背景图：永远壁纸优先。壁纸未到/全源失败只退封面垫底，
-    /// 歌手写真永不作背景（只进歌手主页），也不取首页池海报
-    /// （低清且会跳图）。
+    /// 背景垫底图：壁纸优先，壁纸未到/全源失败退封面。
+    /// 歌手写真是背景优先层盖在垫底之上（见 fillBackground），
+    /// 写真加载中先露壁纸/封面，不闪白。
     private var backgroundURL: URL? {
         if let haoStatic { return haoStatic.url }
         return track?.coverURL
     }
 
-    /// 歌手写真只供歌手主页，打开主页时才取（不抢壁纸带宽）。
+    /// 取当前歌手写真作背景：同歌手已取/正在取直接复用；
+    /// 换歌手清旧写真（露壁纸垫底），新写真到了淡入。
     private func loadArtistPhoto() {
-        guard let track, artistPhotoURL == nil else { return }
-        let id = track.id
+        guard let track else { return }
+        let key = "\(track.platform.rawValue)|\(track.firstArtistName)"
+        if artistPhotoArtistKey == key, artistPhotoURL != nil { return }
+        if artistPhotoLoadingKey == key { return }
+        if artistPhotoArtistKey != key {
+            artistPhotoURL = nil
+            artistPhotoArtistKey = key
+        }
+        artistPhotoLoadingKey = key
         Task { @MainActor in
             let url = await platforms.artistPhoto(for: track)
-            if self.track?.id == id {
-                artistPhotoURL = url
-                AppLog.info("播放页", url == nil
-                    ? "无歌手写真，歌手主页用封面 《\(track.artist)》"
-                    : "歌手写真已取（只用于歌手主页，不作播放器背景）《\(track.artist)》")
+            if artistPhotoLoadingKey == key { artistPhotoLoadingKey = "" }
+            // 切歌换歌手后旧结果丢弃，不盖新歌背景。
+            guard artistPhotoArtistKey == key else {
+                AppLog.info("播放页", "旧歌手写真结果已过期丢弃，不覆盖当前背景")
+                return
             }
+            withAnimation(.easeInOut(duration: 0.4)) {
+                artistPhotoURL = url
+            }
+            AppLog.info("播放页", url == nil
+                ? "无歌手写真，背景用壁纸 《\(track.firstArtistName)》"
+                : "歌手写真作播放页背景 《\(track.firstArtistName)》完整显示不裁剪")
         }
     }
 
@@ -288,11 +308,11 @@ private struct PlayerContentView: View {
                 AppLog.info("播放页", "背景用壁纸 来源=\(WallpaperService.staticSourceKey(host: picked.posterURL?.host ?? picked.url.host)) 像素=\(picked.width)x\(picked.height) 复用=新取")
             } else {
                 // 全源失败：有上一张壁纸就继续用它垫底，没有才
-                // 退封面；写真永不覆盖。
+                // 退封面垫底；写真在上层优先显示。
                 haoStaticFailed = haoStatic == nil
                 AppLog.warn("播放页", haoStatic == nil
-                    ? "壁纸全源拿不到，背景退封面垫底（写真不作背景）"
-                    : "新壁纸拿不到，继续用上一张壁纸垫底（写真不作背景）")
+                    ? "壁纸全源拿不到，背景退封面垫底（写真优先层不变）"
+                    : "新壁纸拿不到，继续用上一张壁纸垫底（写真优先层不变）")
             }
         }
     }
@@ -316,6 +336,17 @@ private struct PlayerContentView: View {
                 }
                 .frame(width: width, height: height)
                 .clipped()
+            }
+            // 歌手写真优先层（用户 2026-12-18 定）：整张完整
+            // 显示不裁剪、同图模糊铺满全屏；加载中透明露
+            // 壁纸垫底，到了淡入。没有写真此层不存在。
+            if let photoURL = artistPhotoURL {
+                CachedCoverImage(url: photoURL, maxPixel: 1600,
+                                 logResult: true, fitWhole: true)
+                    .frame(width: width, height: height)
+                    .clipped()
+                    .id(photoURL)
+                    .transition(.opacity)
             }
             LinearGradient(stops: [
                 .init(color: .black.opacity(0.28), location: 0),

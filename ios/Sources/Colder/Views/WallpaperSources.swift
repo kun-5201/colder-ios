@@ -299,24 +299,31 @@ extension WallpaperService {
             .map { $0.element }
     }
 
-    /// 播放器静态候选排序：先按播放页表面比例接近档选源，
-    /// 档内分类 动漫>人物>风景、4K 先于 2K、有落盘帧缓存
-    /// 先于要现抽的，其余打乱保轮换不重复。显示端完整
-    /// fit + 同图模糊铺底，裁剪比例为 0。
+    /// 播放器静态候选排序（壁纸全屏适配，用户 2026-12-18
+    /// 定）：先按与机型表面比例的接近程度选源——档位粗分后
+    /// 档内按比例差连续排序，越接近屏幕比例越先，尽量真正
+    /// 铺满全屏；其后分类 动漫>人物>风景、4K 先于 2K、
+    /// 有落盘帧缓存先于要现抽的，其余打乱保轮换不重复。
+    /// 显示端完整 fit + 同图模糊铺满全屏，裁剪比例为 0、
+    /// 不留黑边上下空条。
     nonisolated static func playerStaticOrder(_ pool: [WallpaperVideo],
                                               surfaceAspect: Double = 0.46) -> [WallpaperVideo] {
         let dir = playerStaticDir()
         return pool.shuffled()
-            .map { v -> (Int, Int, Int, Int, WallpaperVideo) in
+            .map { v -> (Int, Int, Int, Int, Int, WallpaperVideo) in
                 let long = max(v.width, v.height)
                 let tier = long >= 3840 ? 0 : (long >= 2560 ? 1 : 2)
                 let cached = ExtWallpaperCache.shared.hasCachedFrame(
                     stableHash(v.url.absoluteString), dir: dir) ? 0 : 1
+                // 比例差量化到 0.05 一档，避免同图恒胜不轮换。
+                let diff: Double = (v.width > 0 && v.height > 0 && surfaceAspect > 0)
+                    ? abs(log((Double(v.width) / Double(v.height)) / surfaceAspect))
+                    : 9
                 return (aspectBucket(v, surfaceAspect: surfaceAspect),
-                        categoryRank(v), tier, cached, v)
+                        Int(diff / 0.05), categoryRank(v), tier, cached, v)
             }
-            .sorted { ($0.0, $0.1, $0.2, $0.3) < ($1.0, $1.1, $1.2, $1.3) }
-            .map { $0.4 }
+            .sorted { ($0.0, $0.1, $0.2, $0.3, $0.4) < ($1.0, $1.1, $1.2, $1.3, $1.4) }
+            .map { $0.5 }
     }
     /// 稳定哈希（Swift hashValue 每启动随机，缓存文件名不能用它，
     /// 否则抽帧/海报缓存跨启动永远命中不了、反复重下重抽）。
@@ -1067,4 +1074,5 @@ extension WallpaperService {
         return nil
     }
 }
+
 

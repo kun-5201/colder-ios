@@ -1,16 +1,22 @@
 import SwiftUI
 
-/// 开幕动画（用户 2026-12-12 定：不要 colder 字母动画，只全屏播
-/// 每次启动换的动态壁纸视频，播完/淡出进首页；按屏幕比例选池，
-/// 只用 2K/4K/8K 全量池）。
+/// 开幕动画（用户 2026-12-12 定：不要 colder 字母，只全屏播
+/// 每次启动换的动态壁纸视频；2026-12-18 报「启动页视频一直
+/// 显示不出来」后重修）。
 ///
-/// - 启动全屏播一条动态壁纸视频（和首页壁纸同一批源，静音自动播放、
-///   按机型屏幕比例选源、完整显示不裁剪，同图模糊铺底），约 2.5 秒淡出进首页，点任意处跳过。
-/// - 视频没拉到/加载慢：1.5 秒还没画面就退封面图或渐变底 + colder 名字，
-///   照常进首页，绝不白屏黑屏卡死。
-/// - 状态栏保持隐藏；开幕播放器独立，淡出后释放，不和首页壁纸抢。
-/// - 上次选用的视频地址存 UserDefaults，下次启动立即有画面；
-///   同时后台刷新列表更新缓存。
+/// 旧版显示不出来的根源（代码+实测）：
+/// - 缓存池只存原片 URL（24–58MB 4K），预览片/海报的 CNB
+///   地址被 isWallpaperHost 过滤丢掉，开幕直接流原片，3 秒
+///   淡出前首帧还没到；海报恒 nil，只剩渐变。
+/// - 没缓存时等池子只有 1.5 秒，而 CNB 清单联网实测拉取
+///   4.5 秒，预算内恒拿不到视频。
+/// - videoReady 选池时就置 true，视频层透明盖住渐变，
+///   看起来就是一直没画面。
+///
+/// 新版：缓存池存完整条目（预览片+海报+尺寸），启动立即
+/// 海报先显示、预览片就绪淡入；时长从视频真正开始播算起
+/// 约 2.2 秒淡出，硬上限 6 秒绝不卡启动；视频失败海报
+/// 完整显示不黑屏；点按跳过保留；每一步记日志。
 struct SplashView: View {
     @EnvironmentObject private var state: ColderState
     @State private var video: WallpaperVideo?
@@ -18,13 +24,21 @@ struct SplashView: View {
     @State private var videoFailed = false
     @State private var dismissed = false
     @State private var opacity: Double = 1
+    @State private var startedAt = Date()
+    @State private var readyAt: Date?
+    @State private var triedAlternate = false
 
-    private static let cacheKey = "colder.splash.videoURL"
-    private static let posterKey = "colder.splash.posterURL"
-    /// 缓存视频池（多条 URL JSON）+ 上次选用：每次启动换一条不同的
-    /// （用户 2026-12-12 定），网络慢先用池里另一条，不卡启动。
-    private static let poolKey = "colder.splash.videoPool"
+    /// 缓存池 v2：完整条目 JSON（预览片+海报+原图尺寸）。
+    private static let poolKey = "colder.splash.poolV2"
     private static let lastKey = "colder.splash.lastVideoURL"
+
+    private struct SplashEntry: Codable {
+        var url: String
+        var preview: String?
+        var poster: String?
+        var width: Int
+        var height: Int
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -37,41 +51,48 @@ struct SplashView: View {
                 )
                 .ignoresSafeArea()
 
+                // 海报先显示（整张完整不裁剪+同图模糊铺满全屏），
+                // 视频就绪淡入盖住；视频失败海报就是开幕画面。
                 if let posterURL = video?.posterURL {
-                    CachedCoverImage(url: posterURL, maxPixel: 1280, logResult: true, fitWhole: true)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                    .ignoresSafeArea()
+                    CachedCoverImage(url: posterURL, maxPixel: 1280,
+                                     logResult: true, fitWhole: true)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .ignoresSafeArea()
                 }
 
                 if let video, !videoFailed {
                     LoopingVideoView(url: video.previewURL ?? video.url, onFailed: {
-                        AppLog.warn("开幕", "开幕视频播放失败，退封面/渐变")
+                        let elapsed = Date().timeIntervalSince(startedAt)
+                        AppLog.warn("开幕", "开幕视频播放失败（启动后\(String(format: "%.1f", elapsed))秒），退海报完整显示 \(AppLog.safeURL(video.previewURL ?? video.url))")
                         videoFailed = true
-                    }, onReady: { videoReady = true })
+                        tryAlternate()
+                    }, onReady: {
+                        if readyAt == nil {
+                            readyAt = Date()
+                            let elapsed = Date().timeIntervalSince(startedAt)
+                            AppLog.info("开幕", "开幕视频开始播放（启动后\(String(format: "%.1f", elapsed))秒）\(AppLog.safeURL(video.previewURL ?? video.url))")
+                        }
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            videoReady = true
+                        }
+                    })
                     .opacity(videoReady ? 1 : 0)
-                    .id(video.url)
+                    .id(video.previewURL ?? video.url)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .ignoresSafeArea()
-                    .onAppear {
-                        AppLog.info("开幕", "开幕视频加载 \(AppLog.safeURL(video.url)) 横屏=\(isLandscape)")
-                    }
                 }
-
             }
             .contentShape(Rectangle())
             .onTapGesture {
                 AppLog.info("开幕", "点按跳过开幕动画")
-                dismiss()
+                dismiss(reason: "点按跳过")
             }
             .task {
                 await run(isLandscape: isLandscape,
                           surfaceAspect: Double(geo.size.width / max(geo.size.height, 1)))
             }
         }
-        // GeometryReader 默认避开安全区，geo 高度少一截，视频层底部
-        // 露出渐变紫块（2026-12-12 真机截图）；整页忽略安全区，
-        // 视频/poster/渐变都按全屏尺寸铺满。
         .ignoresSafeArea()
         .opacity(opacity)
         .statusBar(hidden: true)
@@ -82,97 +103,91 @@ struct SplashView: View {
             || host?.hasSuffix("haowallpaper.com") == true
             || host?.hasSuffix("moewalls.com") == true
             || host?.hasSuffix("mylivewallpapers.com") == true
-    }
-
-    /// 旧源缓存清理：只认 looksets.com 的视频，旧缓存里残留的
-    /// 其他源 URL（播放无权限失败）一律清掉不用。
-    private func purgeStaleCache() {
-        let defaults = UserDefaults.standard
-        for key in [Self.cacheKey, Self.lastKey] {
-            if let v = defaults.string(forKey: key),
-               !Self.isWallpaperHost(URL(string: v)?.host) {
-                defaults.removeObject(forKey: key)
-                AppLog.info("开幕", "清掉旧源缓存 \(key)")
-            }
-        }
-        if let raw = defaults.string(forKey: Self.poolKey),
-           let data = raw.data(using: .utf8),
-           let urls = try? JSONDecoder().decode([String].self, from: data) {
-            let kept = urls.filter { Self.isWallpaperHost(URL(string: $0)?.host) }
-            if kept.count != urls.count {
-                AppLog.info("开幕", "缓存池清掉旧源 \(urls.count - kept.count) 条，剩 \(kept.count) 条")
-                if kept.isEmpty {
-                    defaults.removeObject(forKey: Self.poolKey)
-                } else if let d = try? JSONEncoder().encode(kept),
-                          let r = String(data: d, encoding: .utf8) {
-                    defaults.set(r, forKey: Self.poolKey)
-                }
-            }
-        }
-        if let poster = defaults.string(forKey: Self.posterKey),
-           !Self.isWallpaperHost(URL(string: poster)?.host) {
-            defaults.removeObject(forKey: Self.posterKey)
-        }
+            || host?.hasSuffix("cnb.cool") == true
     }
 
     private func run(isLandscape: Bool, surfaceAspect: Double) async {
-        purgeStaleCache()
-        // 每次启动从缓存池里换一条与上次不同的立即出画面；
-        // 池为空才退单条缓存。后台拉新池只更新缓存，不中途换画面。
+        startedAt = Date()
+        AppLog.info("开幕", "启动页开始 横屏=\(isLandscape) 表面比例=\(String(format: "%.3f", surfaceAspect))")
+        // 1) 缓存池立即出画面：换一条与上次不同的，海报先显。
         if let picked = pickFromPool() {
-            video = picked
-            videoReady = true
-            UserDefaults.standard.set(picked.url.absoluteString, forKey: Self.lastKey)
-            AppLog.info("开幕", "开幕换视频（缓存池轮换）\(AppLog.safeURL(picked.url))")
-        } else if let cached = cachedVideo() {
-            video = cached
-            videoReady = true
-            UserDefaults.standard.set(cached.url.absoluteString, forKey: Self.lastKey)
-            AppLog.info("开幕", "开幕用缓存视频 \(AppLog.safeURL(cached.url))")
+            setVideo(picked, source: "缓存池轮换")
+        } else {
+            AppLog.info("开幕", "缓存池为空，等待拉池（上限4秒）")
         }
-        // 后台拉最新列表（按比例+清晰度选，见 WallpaperService），
-        // 1.5 秒内回来且还没画面就换上；超时不卡启动。
-        let fetchTask = Task { await WallpaperService.shared.fetchSplashVideos(landscape: isLandscape, surfaceAspect: surfaceAspect) }
-        let timeoutTask = Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            return [WallpaperVideo]()
+        // 2) 后台拉新池更新缓存；本次还没视频时拉到就换上。
+        let fetchTask = Task {
+            await WallpaperService.shared.fetchSplashVideos(
+                landscape: isLandscape, surfaceAspect: surfaceAspect)
         }
-        let videos = await withTaskGroup(of: [WallpaperVideo].self) { group in
-            group.addTask { await fetchTask.value }
-            group.addTask { await timeoutTask.value }
-            let first = await group.next() ?? []
-            group.cancelAll()
-            return first
-        }
-        if !videos.isEmpty {
-            // 新池整池缓存供下次启动轮换；本次没画面时从池里挑一条
-            // 与上次不同的（比例优先），有画面不中途换。
+        Task { @MainActor in
+            let videos = await fetchTask.value
+            guard !videos.isEmpty else {
+                AppLog.warn("开幕", "拉池为空（全源失败），本次靠缓存/海报/渐变")
+                return
+            }
             savePool(videos)
-            let last = UserDefaults.standard.string(forKey: Self.lastKey)
-            let fresh = videos.filter { $0.url.absoluteString != last }
-            let picked = WallpaperService.pickSplashVideo(
-                from: fresh.isEmpty ? videos : fresh, landscape: isLandscape,
-                surfaceAspect: surfaceAspect)
-            if let picked {
-                saveCache(picked)
-                if !videoReady {
-                    video = picked
-                    videoReady = true
-                    UserDefaults.standard.set(picked.url.absoluteString, forKey: Self.lastKey)
-                    AppLog.info("开幕", "开幕视频选用 \(AppLog.safeURL(picked.url)) 原图=\(picked.width)x\(picked.height)（匿名播放文件以日志实际分辨率为准）")
+            if video == nil, !dismissed {
+                let last = UserDefaults.standard.string(forKey: Self.lastKey)
+                let fresh = videos.filter { $0.url.absoluteString != last }
+                if let picked = WallpaperService.pickSplashVideo(
+                    from: fresh.isEmpty ? videos : fresh,
+                    landscape: isLandscape, surfaceAspect: surfaceAspect) {
+                    setVideo(picked, source: "新拉池选用")
                 }
             }
-        } else if !videoReady {
-            AppLog.warn("开幕", "开幕视频 1.5 秒内没拉到，退封面/渐变+名字")
         }
-        // 总时长约 3 秒淡出进首页。
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
-        dismiss()
+        // 3) 淡出时机：视频真正开始播后约 2.2 秒；没视频/
+        // 失败时至少展示海报约 2.5 秒；硬上限 6 秒不卡启动。
+        while !dismissed {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            let elapsed = Date().timeIntervalSince(startedAt)
+            if let readyAt, Date().timeIntervalSince(readyAt) >= 2.2 {
+                dismiss(reason: "视频播满2.2秒")
+                break
+            }
+            if videoFailed, elapsed >= 2.5 {
+                dismiss(reason: "视频失败海报展示满2.5秒")
+                break
+            }
+            if video == nil, elapsed >= 4.0 {
+                dismiss(reason: "4秒没拉到视频")
+                break
+            }
+            if elapsed >= 6.0 {
+                dismiss(reason: "硬上限6秒")
+                break
+            }
+        }
     }
 
-    private func dismiss() {
+    private func setVideo(_ picked: WallpaperVideo, source: String) {
+        video = picked
+        videoReady = false
+        videoFailed = false
+        readyAt = nil
+        UserDefaults.standard.set(picked.url.absoluteString, forKey: Self.lastKey)
+        AppLog.info("开幕", "开幕视频选用（\(source)）原图=\(picked.width)x\(picked.height) 预览片=\(picked.previewURL.map { AppLog.safeURL($0) } ?? "无（播原片）") 海报=\(picked.posterURL != nil ? "有" : "无")")
+    }
+
+    /// 首选视频失败时从缓存池换一条再试一次（只换一次，
+    /// 不无限重试卡启动）；换不到就海报展示到淡出。
+    private func tryAlternate() {
+        guard !triedAlternate, !dismissed else { return }
+        triedAlternate = true
+        if let alt = pickFromPool(excluding: video?.url) {
+            AppLog.info("开幕", "开幕视频换一条重试")
+            setVideo(alt, source: "失败换条")
+        } else {
+            AppLog.warn("开幕", "无可换条目，海报完整显示到淡出")
+        }
+    }
+
+    private func dismiss(reason: String) {
         guard !dismissed else { return }
         dismissed = true
+        let elapsed = Date().timeIntervalSince(startedAt)
+        AppLog.info("开幕", "开幕淡出进首页 原因=\(reason) 总时长=\(String(format: "%.1f", elapsed))秒 视频就绪=\(readyAt != nil)")
         withAnimation(.easeOut(duration: 0.45)) {
             opacity = 0
         }
@@ -181,42 +196,51 @@ struct SplashView: View {
         }
     }
 
-    private func cachedVideo() -> WallpaperVideo? {
-        guard let s = UserDefaults.standard.string(forKey: Self.cacheKey),
-              let url = URL(string: s) else { return nil }
-        let poster = UserDefaults.standard.string(forKey: Self.posterKey)
-            .flatMap { URL(string: $0) }
-        return WallpaperVideo(url: url, posterURL: poster, title: "",
-                              platform: .netease)
-    }
-
-    /// 从缓存池随机挑一条与上次不同的；池里只剩上次那条时回 nil
-    /// 走单条缓存/新拉池。
-    private func pickFromPool() -> WallpaperVideo? {
+    private func loadPool() -> [SplashEntry] {
         guard let raw = UserDefaults.standard.string(forKey: Self.poolKey),
               let data = raw.data(using: .utf8),
-              let urls = try? JSONDecoder().decode([String].self, from: data),
-              urls.count > 1 else { return nil }
-        let last = UserDefaults.standard.string(forKey: Self.lastKey)
-        let candidates = urls.filter { $0 != last }
-        guard let pick = candidates.randomElement(),
-              let url = URL(string: pick) else { return nil }
-        return WallpaperVideo(url: url, posterURL: nil, title: "",
-                              platform: .netease)
-    }
-
-    private func savePool(_ videos: [WallpaperVideo]) {
-        let urls = videos.map { $0.url.absoluteString }
-            .filter { Self.isWallpaperHost(URL(string: $0)?.host) }
-        if let data = try? JSONEncoder().encode(urls),
-           let raw = String(data: data, encoding: .utf8) {
-            UserDefaults.standard.set(raw, forKey: Self.poolKey)
-            AppLog.info("开幕", "开幕视频池已缓存 \(urls.count) 条，下次启动轮换")
+              let entries = try? JSONDecoder().decode([SplashEntry].self, from: data)
+        else { return [] }
+        return entries.filter {
+            Self.isWallpaperHost(URL(string: $0.preview ?? $0.url)?.host)
         }
     }
 
-    private func saveCache(_ video: WallpaperVideo) {
-        UserDefaults.standard.set(video.url.absoluteString, forKey: Self.cacheKey)
-        UserDefaults.standard.set(video.posterURL?.absoluteString, forKey: Self.posterKey)
+    /// 从缓存池随机挑一条与上次不同、且带预览片或海报的；
+    /// 只有原片没预览没海报的条目不选（流原片必迟到）。
+    private func pickFromPool(excluding: URL? = nil) -> WallpaperVideo? {
+        let entries = loadPool().filter { $0.preview != nil || $0.poster != nil }
+        guard !entries.isEmpty else { return nil }
+        let last = UserDefaults.standard.string(forKey: Self.lastKey)
+        var candidates = entries.filter {
+            $0.url != last && URL(string: $0.url) != excluding
+        }
+        if candidates.isEmpty {
+            candidates = entries.filter { URL(string: $0.url) != excluding }
+        }
+        guard let pick = candidates.randomElement(),
+              let url = URL(string: pick.url) else { return nil }
+        return WallpaperVideo(
+            url: url,
+            posterURL: pick.poster.flatMap { URL(string: $0) },
+            previewURL: pick.preview.flatMap { URL(string: $0) },
+            title: "", platform: .netease,
+            width: pick.width, height: pick.height)
+    }
+
+    private func savePool(_ videos: [WallpaperVideo]) {
+        let entries = videos.compactMap { v -> SplashEntry? in
+            guard Self.isWallpaperHost((v.previewURL ?? v.url).host) else { return nil }
+            return SplashEntry(
+                url: v.url.absoluteString,
+                preview: v.previewURL?.absoluteString,
+                poster: v.posterURL?.absoluteString,
+                width: v.width, height: v.height)
+        }
+        if let data = try? JSONEncoder().encode(Array(entries.prefix(120))),
+           let raw = String(data: data, encoding: .utf8) {
+            UserDefaults.standard.set(raw, forKey: Self.poolKey)
+            AppLog.info("开幕", "开幕视频池已缓存 \(entries.count) 条完整条目（预览片+海报），下次启动轮换")
+        }
     }
 }
