@@ -16,12 +16,12 @@ struct HomeView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var showSearch = false
 
-    /// 概念图：竖屏卡片 3 个一排、横屏 6 个一排（固定列数，不用
-    /// adaptive——横屏实测只排了 5 个）。
-    private var columnCount: Int { verticalSizeClass == .compact ? 6 : 3 }
-    private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
-    }
+    /// 卡片列数按可用宽度自适应（SongCardGrid 共用逻辑，
+    /// 2026-12-18 用户定适配全部机型包括平板）：iPhone 竖屏
+    /// 仍 3 列、横屏约 6 列，iPad 加列数不撑大卡片。
+    /// 网格量到宽度后回调这里，分页按整行推进。
+    @State private var columnCount = 3
+    @State private var didMeasureGrid = false
     /// 已亮出的推荐歌曲数：首屏 9 张（3 个一排，4 个太挤），下滑一批批加。
     @State private var visibleCount = 9
     @State private var isLoading = true
@@ -91,10 +91,7 @@ struct HomeView: View {
                         }
                         .buttonStyle(.plain)
                     } else {
-                        LazyVGrid(
-                            columns: columns,
-                            spacing: 20
-                        ) {
+                        SongCardGrid(onColumnCountChange: gridColumnCountChanged) {
                             ForEach(visibleTracks) { track in
                                 Button { state.play(track) } label: {
                                     TrackCardView(track: track)
@@ -165,10 +162,7 @@ struct HomeView: View {
             Text("正在加载推荐…")
                 .font(.custom("Kun2017-Regular", size: 14))
                 .foregroundStyle(.secondary)
-            LazyVGrid(
-                columns: columns,
-                spacing: 20
-            ) {
+            SongCardGrid(onColumnCountChange: gridColumnCountChanged) {
                 ForEach(0..<9, id: \.self) { _ in
                     RoundedRectangle(cornerRadius: 14)
                         .fill(Color(.secondarySystemBackground))
@@ -180,6 +174,19 @@ struct HomeView: View {
         .padding(.top, 12)
     }
 
+
+    /// 网格列数回调：首次量到真实宽度时把首屏补满整行
+    /// （iPad 列数多，首屏不止 9 张）；之后只记列数供分页用，
+    /// 旋转/分屏不重置已亮出的歌曲。
+    private func gridColumnCountChanged(_ count: Int) {
+        columnCount = count
+        if !didMeasureGrid {
+            didMeasureGrid = true
+            if visibleCount < count * 3 {
+                visibleCount = count * 3
+            }
+        }
+    }
 
     /// 下滑加载更多：先亮出已加载的下一批；已亮完就再拉一批推荐去重追加。
     private func loadMore() async {

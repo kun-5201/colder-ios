@@ -96,6 +96,82 @@ struct TrackCardView: View {
     }
 }
 
+// MARK: - 歌曲卡片网格（全部卡片表面共用同一套自适应列数）
+//
+// 用户 2026-12-18 定：按现在的卡片歌曲比例适配全部机型包括平板；
+// iPad 上只显示 3 个卡片、封面太大了。旧逻辑首页/排行榜写死
+// 竖屏 3 列、横屏 6 列（靠 verticalSizeClass），iPad 横竖屏都是
+// regular，永远 3 列把卡片撑大；发现/歌单详情用 adaptive
+// minimum 110，小屏 iPhone 上反而只排 2 列。现统一按可用宽度
+// 算列数：目标卡宽贴近现在 iPhone 竖屏 3 列的实际卡宽
+// （390pt 屏约 107pt、402pt 屏约 111pt），宽度变大就加列数、
+// 不把卡片拉大；封面方形比例、歌名歌手文字层级、间距 14、
+// 左右边距 20 全部保持原样，只改列数。最小 3 列保住小屏
+// iPhone 与 iPad 分屏窄窗口现在的观感。
+enum SongCardGridLayout {
+    /// 列间距（与原来各网格一致，不改）。
+    static let columnSpacing: CGFloat = 14
+    /// 目标卡宽：现在 iPhone 竖屏 3 列卡宽附近。
+    static let targetCardWidth: CGFloat = 112
+
+    /// availableWidth 是网格内容区宽度（已扣左右边距 20+20）。
+    static func columnCount(availableWidth: CGFloat) -> Int {
+        guard availableWidth > 0 else { return 3 }
+        let fitted = ((availableWidth + columnSpacing)
+                      / (targetCardWidth + columnSpacing)).rounded()
+        return max(3, Int(fitted))
+    }
+
+    static func columns(availableWidth: CGFloat) -> [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: columnSpacing),
+              count: columnCount(availableWidth: availableWidth))
+    }
+
+    /// 某可用宽度下的实际卡宽（日志/核对用）。
+    static func cardWidth(availableWidth: CGFloat) -> CGFloat {
+        let count = CGFloat(columnCount(availableWidth: availableWidth))
+        return (availableWidth - columnSpacing * (count - 1)) / count
+    }
+}
+
+/// 自适应歌曲卡片网格：量自己的可用宽度算列数，旋转、分屏
+/// 拉伸窗口都会重算。首页/发现/歌单详情/排行榜/榜单详情共用。
+struct SongCardGrid<Content: View>: View {
+    var rowSpacing: CGFloat = 20
+    /// 列数变化时回调（首页分页按整行推进用）。
+    var onColumnCountChange: ((Int) -> Void)? = nil
+    @ViewBuilder var content: () -> Content
+    /// 初值按整屏宽估（扣左右边距），iPad 首帧就多列不闪 3 列大卡；
+    /// 分屏窄窗口 onAppear 量到真实宽度后立即纠正。
+    @State private var availableWidth: CGFloat = UIScreen.main.bounds.width - 40
+
+    private var columnCount: Int {
+        SongCardGridLayout.columnCount(availableWidth: availableWidth)
+    }
+
+    var body: some View {
+        LazyVGrid(columns: SongCardGridLayout.columns(availableWidth: availableWidth),
+                  spacing: rowSpacing) {
+            content()
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { availableWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { availableWidth = $0 }
+            }
+        )
+        .onChange(of: columnCount) { count in
+            if availableWidth > 0 {
+                AppLog.info("卡片布局",
+                            "可用宽\(Int(availableWidth.rounded())) 列数\(count) 卡宽\(Int(SongCardGridLayout.cardWidth(availableWidth: availableWidth).rounded()))")
+            }
+            onColumnCountChange?(count)
+        }
+        .onAppear { onColumnCountChange?(columnCount) }
+    }
+}
+
 // MARK: - 列表行（搜索结果 / 历史 / 最近播放用：封面 + 歌名 + 歌手 · 平台）
 struct TrackRowView: View {
     let track: Track

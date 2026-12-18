@@ -18,10 +18,8 @@ struct ChartsView: View {
     @State private var roamError: String?
 
     private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
-    private var columnCount: Int { verticalSizeClass == .compact ? 6 : 3 }
-    private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
-    }
+    // 列数按可用宽度自适应（SongCardGrid 共用逻辑）：私人漫游卡
+    // 与榜单卡同尺寸、恒排第一个，iPad 加列数不撑大。
 
     var body: some View {
         NavigationStack {
@@ -56,7 +54,7 @@ struct ChartsView: View {
                         .padding(.horizontal, 20)
                         .padding(.top, 60)
                     } else {
-                        LazyVGrid(columns: columns, spacing: 20) {
+                        SongCardGrid {
                             ForEach(boards) { board in
                                 if board.sid == "roam" {
                                     // 私人漫游点击就播放（2026-12-15 用户定，
@@ -220,11 +218,7 @@ struct ChartDetailView: View {
     @State private var isLoading = true
     @State private var loadError: String?
 
-    private var columnCount: Int { verticalSizeClass == .compact ? 6 : 3 }
-    private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
-    }
-
+    // 列数按可用宽度自适应（SongCardGrid 共用逻辑），与首页同比例。
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -244,7 +238,7 @@ struct ChartDetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 60)
                 } else {
-                    LazyVGrid(columns: columns, spacing: 20) {
+                    SongCardGrid {
                         ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                             Button { play(track) } label: {
                                 VStack(alignment: .center, spacing: 0) {

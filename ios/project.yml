@@ -11,8 +11,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    MARKETING_VERSION: "1.0.56"
-    CURRENT_PROJECT_VERSION: "65"
+    MARKETING_VERSION: "1.0.57"
+    CURRENT_PROJECT_VERSION: "66"
 
 targets:
   Colder:
@@ -31,6 +31,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.colder
+        # 全部机型包括平板（2026-12-18 用户定）：iPhone+iPad 通用包，
+        # 写死不靠生成器默认；卡片列数按可用宽度自适应（SongCardGrid）。
+        TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # CarPlay 音频权限（com.apple.developer.carplay-audio）。
         CODE_SIGN_ENTITLEMENTS: Colder.entitlements
@@ -47,6 +50,13 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # iPad 四个方向全声明，分屏/多任务窗口才能自由缩放，
+        # 卡片网格按窗口实际可用宽度重算列数。
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UILaunchScreen: {}

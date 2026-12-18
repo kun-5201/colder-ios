@@ -569,10 +569,7 @@ struct PlaylistDetailView: View {
                         header
                             .padding(.horizontal, 20)
                             .padding(.top, 12)
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 110), spacing: 14)],
-                            spacing: 20
-                        ) {
+                        SongCardGrid {
                             ForEach(tracks) { track in
                                 Button { state.play(track, queue: tracks) } label: {
                                     TrackCardView(track: track)
