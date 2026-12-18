@@ -308,14 +308,12 @@ private struct PlayerContentView: View {
         ZStack {
             Color(red: 0.02, green: 0.04, blue: 0.10)
             if let url = backgroundURL {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        WholeWallpaperImageView(image: image)
-                            .frame(width: width, height: height)
-                    } else { Color.clear }
-                }
-                .frame(width: width, height: height)
-                .clipped()
+                // 降采样解码（闪退加固）：AsyncImage 全尺寸解码
+                // 2592x4608 约 48MB 位图，多层叠加易被系统杀；
+                // 背景上限 1600px 足够全屏显示。
+                CachedCoverImage(url: url, maxPixel: 1600, logResult: true, fitWhole: true)
+                    .frame(width: width, height: height)
+                    .clipped()
             }
             LinearGradient(stops: [
                 .init(color: .black.opacity(0.28), location: 0),
