@@ -298,13 +298,12 @@ private struct PlayerContentView: View {
         }
     }
 
-    /// 背景完整显示不裁剪（用户 2026-12-18 真机截图：横屏
-    /// 壁纸 aspect-fill 铺满竖屏只剩中间约 26% 宽度，人物
-    /// 手臂与车身边缘被切掉；定按机型尺寸适配、而不是
-    /// 裁剪）。前景整张图 aspect-fit 完整可见，剩余区域
-    /// 同图放大模糊压暗铺底——无硬横缝、无黑边、不拉伸，
-    /// 渐变压暗保歌词与控制可读。选源已按表面比例接近
-    /// 优先（fetchPlayerStaticWallpaper surfaceAspect）。
+    /// 背景全屏填满（用户 2026-12-18 真机截图改定：背景
+    /// 也要全屏显示，不要模糊条）。背景实际是壁纸
+    /// （fetchPlayerStaticWallpaper，竖屏池优先），不是
+    /// 歌手写真；选源按表面比例最接近优先（iPhone 优先
+    /// 9:19.5 级），比例对不上时填满为准、最小裁剪。
+    /// 渐变压暗保歌词与控制可读。
     private func fillBackground(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
             Color(red: 0.02, green: 0.04, blue: 0.10)
