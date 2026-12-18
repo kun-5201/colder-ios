@@ -123,7 +123,7 @@ struct HomeView: View {
                     // 底部留出迷你播放器+tab 栏高度，滑到底卡片/歌名
                     // 不被压住（横屏同排浮动栏更高留白）。
                     Spacer()
-                        .frame(height: verticalSizeClass == .compact ? 110 : 90)
+                        .frame(height: verticalSizeClass == .compact ? 130 : 170)
                 }
             }
             .navigationBarHidden(true)
