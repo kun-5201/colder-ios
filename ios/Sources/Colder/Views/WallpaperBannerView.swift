@@ -10,7 +10,7 @@ import UIKit
 //   横屏 kind=live&device=desktop&page=N（30 条/页，约 159 页、
 //   四千多条，more=false 为止）；竖屏 kind=live&device=phone 全站
 //   只有 3 条且都低于 2K（1080x1920/1130x2000），按 2K 下限不收，
-//   竖屏开幕用横屏池 aspectFill 裁切 + 内置竖屏种子。
+//   竖屏开幕按屏幕比例选源、完整显示不裁剪（同图模糊铺底）+ 内置竖屏种子。
 // 全量目录（slug/宽高/封面）分页拉完持久化到 Application Support；
 // 直链要逐条进详情页解析，后台分批增量解析入池并落盘，
 // 滑平台/切歌/启动从已解析池轮换，池子随后台解析长到全量。
@@ -107,7 +107,7 @@ actor WallpaperService {
     /// + 双方向种子，去重。竖屏目录全站只有 3 条且低于 2K
     /// 被过滤、已解析恒为 0（2026-12-14 日志播放器静态池
     /// looksets 仅 3 条种子、无海报，海报池全落到 MoeWalls
-    /// 728px）——竖屏必须并入横屏全量目录 aspectFill 裁切，
+    /// 728px）——竖屏必须并入横屏全量目录完整 fit 显示（不裁剪、模糊铺底），
     /// 池子才真正扩开；后台同步持续解析扩目录。
     private func looksetsPool(landscape: Bool) -> [WallpaperVideo] {
         var seen = Set<URL>()
@@ -182,15 +182,21 @@ actor WallpaperService {
     /// 首页横幅池：CNB 精选池优先，其后 Looksets 主路线，，池不足才补
     /// MoeWalls/MyLiveWallpapers；全失败才走哲风最后兜底
     /// （账号已冻结、界面不显示，只用匿名列表/缓存）。
-    func fetchVideos(forceRefresh: Bool = false) async -> [WallpaperVideo] {
+    func fetchVideos(forceRefresh: Bool = false,
+                     surfaceAspect: Double = 362.0 / 190.0) async -> [WallpaperVideo] {
         loadIfNeeded()
         startSyncIfNeeded(force: forceRefresh)
         let cnb = await cnbPool()
         let raced0 = await raceDynamicPool(
             landscape: true, scene: "首页横幅",
-            looksets: looksetsPool(landscape: true))
+            looksets: looksetsPool(landscape: true),
+            surfaceAspect: surfaceAspect)
         var seenCNB = Set<URL>()
-        let raced = (cnb + raced0).filter { seenCNB.insert($0.url).inserted }
+        // 按横幅当时实际比例选源：接近比例的排前面，完整
+        // 显示不裁剪，比例差大的靠同图模糊铺底补空。
+        let raced = Self.orderedForSurface(
+            (cnb + raced0).filter { seenCNB.insert($0.url).inserted },
+            surfaceAspect: surfaceAspect)
         if !raced.isEmpty {
             AppLog.info("壁纸", "横幅池混排共\(raced.count)条 目录总条数=\(catalog.count)")
             return raced
@@ -203,17 +209,23 @@ actor WallpaperService {
     }
 
     /// 开幕池：按方向取已解析池 + 种子；竖屏池无 2K 条目时
-    /// 用横屏池 aspectFill 裁切铺满。后台全量同步不卡启动。
-    func fetchSplashVideos(landscape: Bool) async -> [WallpaperVideo] {
+    /// 用横屏池完整显示不裁剪。后台全量同步不卡启动。
+    func fetchSplashVideos(landscape: Bool,
+                           surfaceAspect: Double? = nil) async -> [WallpaperVideo] {
         loadIfNeeded()
         startSyncIfNeeded(force: false)
-        // 开幕同首页 Looksets 优先；竖屏并入横屏池裁切铺满。
+        // 开幕按机型实际屏幕比例选源，完整显示不裁剪；
+        // 竖屏无接近比例素材时同图模糊铺底补空。
+        let aspect = surfaceAspect ?? (landscape ? 2.17 : 0.46)
         let cnb = await cnbPool()
         let raced0 = await raceDynamicPool(
             landscape: landscape, scene: "开幕",
-            looksets: looksetsPool(landscape: landscape))
+            looksets: looksetsPool(landscape: landscape),
+            surfaceAspect: aspect)
         var seenCNB = Set<URL>()
-        let raced = (cnb + raced0).filter { seenCNB.insert($0.url).inserted }
+        let raced = Self.orderedForSurface(
+            (cnb + raced0).filter { seenCNB.insert($0.url).inserted },
+            surfaceAspect: aspect)
         if !raced.isEmpty {
             AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")混排池 \(raced.count) 条 目录总条数=\(catalog.count)")
             return raced
@@ -562,7 +574,11 @@ actor WallpaperService {
     /// 换新一张且不重复已用/已失败过的。
     func fetchPlayerStaticWallpaper(landscape: Bool,
                                     excluding: Set<URL> = [],
-                                    trackKey: String = "") async -> WallpaperVideo? {
+                                    trackKey: String = "",
+                                    surfaceAspect: Double? = nil) async -> WallpaperVideo? {
+        // 按播放页当时可用宽高比选源（分屏/旋转以窗口为准，
+        // 不用整屏像素）；显示端完整 fit 不裁剪。
+        let aspect = surfaceAspect ?? (landscape ? 2.17 : 0.46)
         if !trackKey.isEmpty {
             if let cached = playerStaticByTrack[trackKey] {
                 AppLog.info("壁纸", "播放器壁纸复用当前歌曲已取那张 来源=\(Self.staticSourceKey(host: cached.posterURL?.host ?? cached.url.host)) 像素=\(cached.width)x\(cached.height) 复用=同歌缓存，不重新调取")
@@ -578,7 +594,7 @@ actor WallpaperService {
                 old.cancel()
                 playerStaticInFlight[key] = nil
             }
-            let task = Task { await self.fetchPlayerStaticOnce(landscape: landscape, excluding: excluding) }
+            let task = Task { await self.fetchPlayerStaticOnce(landscape: landscape, excluding: excluding, surfaceAspect: aspect) }
             playerStaticInFlight[trackKey] = task
             let result = await task.value
             if playerStaticInFlight[trackKey] != nil {
@@ -587,11 +603,12 @@ actor WallpaperService {
             if let result, !task.isCancelled { playerStaticByTrack = [trackKey: result] }
             return result
         }
-        return await fetchPlayerStaticOnce(landscape: landscape, excluding: excluding)
+        return await fetchPlayerStaticOnce(landscape: landscape, excluding: excluding, surfaceAspect: aspect)
     }
 
     private func fetchPlayerStaticOnce(landscape: Bool,
-                                       excluding: Set<URL>) async -> WallpaperVideo? {
+                                       excluding: Set<URL>,
+                                       surfaceAspect: Double) async -> WallpaperVideo? {
         loadIfNeeded()
         // 不在这里踢目录同步：旧逻辑进播放器就 startSync，
         // 分页+8 并发解析与抽帧争带宽（2026-12-14 日志抽帧
@@ -604,21 +621,21 @@ actor WallpaperService {
         var result: WallpaperVideo?
         if Task.isCancelled { return nil }
         if let got = await attemptStaticPool(looksetsPool(landscape: landscape), source: "looksets",
-                                             limit: 4, budget: 40, landscape: landscape,
-                                             excluding: excluding) {
+                                             limit: 6, budget: 40, landscape: landscape,
+                                             excluding: excluding, surfaceAspect: surfaceAspect) {
             result = got
         } else if !Self.staticSourceBroken(host: "go.moewalls.com"),
                   let got = await attemptStaticPool(await moePool(), source: "moewalls",
                                                     limit: 3, budget: 20, landscape: landscape,
-                                                    excluding: excluding) {
+                                                    excluding: excluding, surfaceAspect: surfaceAspect) {
             result = got
         } else if !Self.staticSourceBroken(host: "mylivewallpapers.com"),
                   let got = await attemptStaticPool(await mlwPool(), source: "mylivewallpapers",
                                                     limit: 2, budget: 15, landscape: landscape,
-                                                    excluding: excluding) {
+                                                    excluding: excluding, surfaceAspect: surfaceAspect) {
             result = got
         } else {
-            result = await haoStaticFallback(landscape: landscape, excluding: excluding)
+            result = await haoStaticFallback(landscape: landscape, excluding: excluding, surfaceAspect: surfaceAspect)
         }
         if Task.isCancelled { return nil }
         // 预抽下一张 Looksets 帧落盘，切歌直接命中缓存不
@@ -632,7 +649,8 @@ actor WallpaperService {
     /// 已用/已排除/条目冷却中的不选（切歌换新不重复）。
     private func attemptStaticPool(_ pool: [WallpaperVideo], source: String, limit: Int,
                                    budget: TimeInterval,
-                                   landscape: Bool, excluding: Set<URL>) async -> WallpaperVideo? {
+                                   landscape: Bool, excluding: Set<URL>,
+                                   surfaceAspect: Double) async -> WallpaperVideo? {
         let (dw, dh) = Self.deviceScreenPixels(landscape: landscape)
         let fresh = pool.filter {
             !excluding.contains($0.url) && !playerStaticUsed.contains($0.url)
@@ -641,7 +659,7 @@ actor WallpaperService {
         }
         if Self.staticSourceBroken(host: pool.first?.url.host) {
             // 整源短暂停只停网络抽帧，落盘帧缓存仍可直接复用。
-            for picked in Self.playerStaticOrder(fresh).prefix(limit) {
+            for picked in Self.playerStaticOrder(fresh, surfaceAspect: surfaceAspect).prefix(limit) {
                 if let cached = Self.cachedFrame(picked) {
                     playerStaticUsed.insert(picked.url)
                     AppLog.info("壁纸", "播放器静态源短暂停但命中落盘帧 来源=\(source) 像素=\(cached.width)x\(cached.height) 复用=抽帧缓存")
@@ -652,7 +670,7 @@ actor WallpaperService {
             return nil
         }
         let started = Date()
-        for picked in Self.playerStaticOrder(fresh).prefix(limit) {
+        for picked in Self.playerStaticOrder(fresh, surfaceAspect: surfaceAspect).prefix(limit) {
             if Task.isCancelled { return nil }
             let remaining = budget - Date().timeIntervalSince(started)
             guard remaining > 3 else {
@@ -709,7 +727,8 @@ actor WallpaperService {
         }
         // 排序把有落盘帧的放前面，跳过它们取第一条未缓存的
         // 预抽（只逐条验缓存到第一条未缓存为止，不扫全池）。
-        guard let picked = Self.playerStaticOrder(fresh)
+        guard let picked = Self.playerStaticOrder(
+                fresh, surfaceAspect: landscape ? 2.17 : 0.46)
             .first(where: { Self.cachedFrame($0) == nil }) else {
             AppLog.info("壁纸", "预抽跳过：无未缓存候选（已有落盘帧或都在冷却/已用）")
             return
@@ -719,7 +738,8 @@ actor WallpaperService {
     }
 
     /// 哲风缓存最后兜底（界面不显示来源）。
-    private func haoStaticFallback(landscape: Bool, excluding: Set<URL>) async -> WallpaperVideo? {
+    private func haoStaticFallback(landscape: Bool, excluding: Set<URL>,
+                                   surfaceAspect: Double = 0.46) async -> WallpaperVideo? {
         // 哲风最后兜底：只读落盘池，不拉目录、不调原图接口
         // （账号冻结，避免加重；界面不显示来源）。
         guard let haoPool = Self.loadHaoStaticPool(landscape: landscape), !haoPool.isEmpty else {
@@ -728,7 +748,7 @@ actor WallpaperService {
         }
         let fresh = haoPool.filter { !excluding.contains($0.url) && !playerStaticUsed.contains($0.url) }
         let candidates = fresh.isEmpty ? haoPool : fresh
-        let ranked = Self.sortedForDevice(candidates, landscape: landscape)
+        let ranked = Self.sortedForDevice(candidates, landscape: landscape, surfaceAspect: surfaceAspect)
         let picked = Array(ranked.prefix(max(ranked.count / 2, 1))).randomElement() ?? ranked[0]
         AppLog.info("壁纸", "播放器静态壁纸 来源=哲风缓存最后兜底 池=\(haoPool.count)条 像素=\(picked.width)x\(picked.height) 复用=落盘缓存（未调原图接口）")
         playerStaticUsed.insert(picked.url)
@@ -1151,7 +1171,7 @@ actor WallpaperService {
         ]
         let tall: [(String, Int, Int)] = [
             ("/media/dh/files/1689936883-1689936883-star-guardian-live-wallpaper-for-phone.mp4", 2160, 3840),
-            ("/media/dh/files/1674102511-1674102511-silence-short-1130x2000.mp4", 2160, 3840),
+            ("/media/dh/files/1674102511-1674102511-silence-short-1130x2000.mp4", 1130, 2000),
             ("/media/dh/files/tn2JIcPRys-wallpaper.mp4", 2160, 3840),
         ]
         let platforms = Platform.allCases.filter { $0 != .lx }
@@ -1167,7 +1187,7 @@ actor WallpaperService {
     // 不同 iPhone 屏幕像素与比例不同（刘海/灵动岛/各档分辨率）：
     // 按 nativeBounds 实际像素选——方向对、比例接近设备比例、
     // 分辨率优先刚好覆盖设备像素的 2K/4K 档，不拿低清硬拉、
-    // 也不无脑上 8K 烧流量；aspectFill 铺满不拉伸不留黑边。
+    // 也不无脑上 8K 烧流量；完整 fit 显示不裁剪、模糊铺底不留黑边。
 
     nonisolated static func deviceScreenPixels(landscape: Bool) -> (Int, Int) {
         let b = UIScreen.main.nativeBounds
@@ -1176,13 +1196,16 @@ actor WallpaperService {
         return landscape ? (max(w, h), min(w, h)) : (min(w, h), max(w, h))
     }
 
-    nonisolated static func deviceScore(_ v: WallpaperVideo, landscape: Bool) -> Double {
+    nonisolated static func deviceScore(_ v: WallpaperVideo, landscape: Bool,
+                                        surfaceAspect: Double? = nil) -> Double {
         let (dw, dh) = deviceScreenPixels(landscape: landscape)
         guard v.width > 0, v.height > 0 else { return 50 }
         var score = 0.0
-        let videoLandscape = v.width >= v.height
-        if videoLandscape != landscape { score += 10 }
-        let aspectDiff = abs(log((Double(v.width) / Double(v.height)) / (Double(dw) / Double(dh))))
+        // 按表面当时可用比例打分（分屏窗口不等于整屏）；
+        // 方向不合不再一票否决——完整显示不裁剪，比例
+        // 接近程度本身就是判据。
+        let target = surfaceAspect ?? (Double(dw) / Double(dh))
+        let aspectDiff = abs(log((Double(v.width) / Double(v.height)) / target))
         score += aspectDiff * 4
         let deviceLong = Double(max(dw, dh))
         let videoLong = Double(max(v.width, v.height))
@@ -1197,22 +1220,29 @@ actor WallpaperService {
     }
 
     nonisolated static func sortedForDevice(_ videos: [WallpaperVideo],
-                                            landscape: Bool) -> [WallpaperVideo] {
-        videos.sorted { deviceScore($0, landscape: landscape) < deviceScore($1, landscape: landscape) }
+                                            landscape: Bool,
+                                            surfaceAspect: Double? = nil) -> [WallpaperVideo] {
+        videos.sorted {
+            deviceScore($0, landscape: landscape, surfaceAspect: surfaceAspect)
+                < deviceScore($1, landscape: landscape, surfaceAspect: surfaceAspect)
+        }
     }
 
     /// 从池里按设备适配挑一条（评分前列里随机，排除已用过的，
     /// 保证换新不重复）；日志记设备像素/选中分辨率/来源。
     nonisolated static func pickForDevice(from videos: [WallpaperVideo], landscape: Bool,
                                           excluding: Set<URL> = [],
-                                          scene: String) -> WallpaperVideo? {
+                                          scene: String,
+                                          surfaceAspect: Double? = nil) -> WallpaperVideo? {
         let fresh = videos.filter { !excluding.contains($0.url) }
         let pool = fresh.isEmpty ? videos : fresh
         guard !pool.isEmpty else { return nil }
-        let ranked = sortedForDevice(pool, landscape: landscape)
+        let ranked = sortedForDevice(pool, landscape: landscape,
+                                     surfaceAspect: surfaceAspect)
         let picked = Array(ranked.prefix(8)).randomElement() ?? ranked[0]
         let (dw, dh) = deviceScreenPixels(landscape: landscape)
-        AppLog.info("壁纸", "\(scene)按设备适配选视频 设备像素=\(dw)x\(dh) 横屏=\(landscape) 选中=\(picked.width)x\(picked.height) 来源=\(picked.url.host ?? "-")")
+        let aspectText = surfaceAspect.map { String(format: "%.3f", $0) } ?? "-"
+        AppLog.info("壁纸", "\(scene)按机型尺寸适配选视频 设备像素=\(dw)x\(dh) 表面比例=\(aspectText) 横屏=\(landscape) 选中=\(picked.width)x\(picked.height) 显示=完整显示不裁剪")
         return picked
     }
 
@@ -1221,26 +1251,33 @@ actor WallpaperService {
     /// 全失败才哲风最后兜底（界面不显示、只用匿名列表，
     /// 不调原图接口，账号已冻结）。
     func fetchControllerWallpaper(landscape: Bool,
-                                  excluding: Set<URL> = []) async -> WallpaperVideo? {
+                                  excluding: Set<URL> = [],
+                                  surfaceAspect: Double? = nil) async -> WallpaperVideo? {
         loadIfNeeded()
         startSyncIfNeeded(force: false)
+        let aspect = surfaceAspect ?? (landscape ? 2.17 : 0.46)
         let raced = await raceDynamicPool(
             landscape: landscape, scene: "控制器",
-            looksets: looksetsPool(landscape: landscape))
+            looksets: looksetsPool(landscape: landscape),
+            surfaceAspect: aspect)
         if let picked = Self.pickForDevice(from: raced, landscape: landscape,
-                                           excluding: excluding, scene: "控制器混排") {
+                                           excluding: excluding, scene: "控制器混排",
+                                           surfaceAspect: aspect) {
             return picked
         }
         AppLog.warn("壁纸", "控制器多源全失败，走哲风最后兜底 横屏=\(landscape)")
         let hao = await fetchHaoVideos(landscape: landscape)
         return Self.pickForDevice(from: hao, landscape: landscape,
-                                  excluding: excluding, scene: "控制器哲风兜底")
+                                  excluding: excluding, scene: "控制器哲风兜底",
+                                  surfaceAspect: aspect)
     }
 
-    nonisolated static func pickSplashVideo(from videos: [WallpaperVideo], landscape: Bool) -> WallpaperVideo? {
-        // 按设备型号/屏幕像素适配挑（每次启动换一条由
-        // SplashView 的上次地址排除保证）。
-        pickForDevice(from: videos, landscape: landscape, scene: "开幕")
+    nonisolated static func pickSplashVideo(from videos: [WallpaperVideo], landscape: Bool,
+                                            surfaceAspect: Double? = nil) -> WallpaperVideo? {
+        // 按机型实际屏幕比例适配挑（每次启动换一条由
+        // SplashView 的上次地址排除保证），完整显示不裁剪。
+        pickForDevice(from: videos, landscape: landscape, scene: "开幕",
+                      surfaceAspect: surfaceAspect)
     }
 
     private static func fetchText(_ urlString: String) async -> String? {
@@ -1295,7 +1332,10 @@ final class PlayerLayerView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        playerLayer.videoGravity = .resizeAspectFill
+        // 完整显示不裁剪（用户 2026-12-18 定：按机型尺寸
+        // 适配、而不是裁剪）：视频 aspect-fit 整幅可见，
+        // 剩余区域由下层同图海报模糊铺底补空。
+        playerLayer.videoGravity = .resizeAspect
         layer.addSublayer(playerLayer)
     }
 
@@ -1516,7 +1556,7 @@ struct WallpaperBannerView: View {
     /// 1.905），高度随可用宽度算，不再写死 190——旧逻辑 iPad
     /// 宽度 700-1300pt 仍只有 190 高，视频被压成细条、上下裁
     /// 掉大半。高度封顶 360，iPad 大屏不撑成巨大一块；视频
-    /// resizeAspectFill 只裁不拉伸。iPhone 横屏（vertical
+    /// 完整显示不裁剪、同图模糊铺底。iPhone 横屏（vertical
     /// compact）保持原来的 150 高观感，分屏/竖屏走比例公式。
     private var bannerHeight: CGFloat {
         if verticalSizeClass == .compact { return 150 }
@@ -1552,7 +1592,7 @@ struct WallpaperBannerView: View {
             }
         )
         .onChange(of: bannerHeight) { height in
-            AppLog.info("壁纸", "横幅尺寸 宽\(Int(bannerWidth.rounded())) 高\(Int(height.rounded()))")
+            AppLog.info("壁纸", "横幅尺寸 宽\(Int(bannerWidth.rounded())) 高\(Int(height.rounded())) 显示=完整显示不裁剪")
         }
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .onAppear {
@@ -1595,7 +1635,7 @@ struct WallpaperBannerView: View {
         }
         .onReceive(state.player.$isPlaying) { musicPlaying = $0 }
         .task {
-            let videos = await WallpaperService.shared.fetchVideos()
+            let videos = await WallpaperService.shared.fetchVideos(surfaceAspect: Double(bannerWidth / bannerHeight))
             if !videos.isEmpty {
                 var seen = Set<URL>()
                 let dedup = videos.filter { seen.insert($0.url).inserted }
@@ -1613,7 +1653,7 @@ struct WallpaperBannerView: View {
             // 旧逻辑每 20 秒追加数千条（一次 +2892）卡主线程重渲染。
             // 只在有预览片条数明显增加时替换，当前画面不跳。
             try? await Task.sleep(nanoseconds: 30_000_000_000)
-            let grown = await WallpaperService.shared.fetchVideos()
+            let grown = await WallpaperService.shared.fetchVideos(surfaceAspect: Double(bannerWidth / bannerHeight))
             var seen2 = Set<URL>()
             let dedup2 = Array(grown.filter { seen2.insert($0.url).inserted }.prefix(240))
             let oldPreview = state.wallpapers.filter { $0.previewURL != nil }.count
@@ -1639,7 +1679,7 @@ struct WallpaperBannerView: View {
                 endPoint: .bottom
             )
             if let posterURL = pageVideo?.posterURL {
-                CachedCoverImage(url: posterURL, maxPixel: 1280, logResult: index == pageIndex)
+                CachedCoverImage(url: posterURL, maxPixel: 1280, logResult: index == pageIndex, fitWhole: true)
                     .clipped()
             } else if index == pageIndex {
                 Color.clear.onAppear {

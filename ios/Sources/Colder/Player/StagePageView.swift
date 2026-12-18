@@ -78,10 +78,20 @@ struct StagePageView: View {
 
                 if showPicker || showSettings {
                     if let controllerWallpaper {
+                        // 完整显示不裁剪：同图海报模糊铺底，
+                        // 视频 aspect-fit 整幅可见。
+                        if let posterURL = controllerWallpaper.posterURL {
+                            CachedCoverImage(url: posterURL, maxPixel: 1280,
+                                             fitWhole: true)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                                .ignoresSafeArea()
+                                .allowsHitTesting(false)
+                        }
                         LoopingVideoView(url: controllerWallpaper.url) {
                             AppLog.warn("壁纸", "控制器哲风壁纸播放失败，换下一条")
                             usedControllerWallpapers.insert(controllerWallpaper.url)
-                            loadControllerWallpaper(landscape: isLandscape)
+                            loadControllerWallpaper(landscape: isLandscape, surfaceAspect: Double(geo.size.width / max(geo.size.height, 1)))
                         }
                         .id(controllerWallpaper.url)
                         .frame(width: geo.size.width, height: geo.size.height)
@@ -119,19 +129,19 @@ struct StagePageView: View {
             .animation(.easeOut(duration: 0.18), value: showSettings)
             .animation(.easeOut(duration: 0.25), value: hudVisible)
             .onChange(of: showSettings) { open in
-                if open { loadControllerWallpaper(landscape: isLandscape) }
+                if open { loadControllerWallpaper(landscape: isLandscape, surfaceAspect: Double(geo.size.width / max(geo.size.height, 1))) }
             }
             .onChange(of: showPicker) { open in
-                if open { loadControllerWallpaper(landscape: isLandscape) }
+                if open { loadControllerWallpaper(landscape: isLandscape, surfaceAspect: Double(geo.size.width / max(geo.size.height, 1))) }
             }
             .onChange(of: engine.currentTrack?.id) { _ in
                 if showSettings || showPicker {
-                    loadControllerWallpaper(landscape: isLandscape)
+                    loadControllerWallpaper(landscape: isLandscape, surfaceAspect: Double(geo.size.width / max(geo.size.height, 1)))
                 }
             }
             .onChange(of: isLandscape) { landscape in
                 if showSettings || showPicker {
-                    loadControllerWallpaper(landscape: landscape)
+                    loadControllerWallpaper(landscape: landscape, surfaceAspect: Double(geo.size.width / max(geo.size.height, 1)))
                 }
             }
         }
@@ -152,10 +162,11 @@ struct StagePageView: View {
 
     /// 打开控制器/切歌/旋转时换一条新的哲风壁纸（按设备型号
     /// 屏幕像素与横竖屏适配选规格，静音不引入第二个音频）。
-    private func loadControllerWallpaper(landscape: Bool) {
+    private func loadControllerWallpaper(landscape: Bool, surfaceAspect: Double) {
         Task { @MainActor in
             let picked = await WallpaperService.shared.fetchControllerWallpaper(
-                landscape: landscape, excluding: usedControllerWallpapers)
+                landscape: landscape, excluding: usedControllerWallpapers,
+                surfaceAspect: surfaceAspect)
             if let picked {
                 usedControllerWallpapers.insert(picked.url)
                 if usedControllerWallpapers.count > 24 { usedControllerWallpapers = [picked.url] }

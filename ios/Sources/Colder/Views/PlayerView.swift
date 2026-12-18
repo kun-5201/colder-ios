@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import CoreImage
+import UIKit
 
 /// 播放页（酷狗截图规格）：封面全屏铺满；左上酷狗式下箭头返回，
 /// 右上只留舞台入口图标、无文字；中间两行歌词（当前行专辑色逐字、
@@ -44,6 +45,8 @@ private struct PlayerContentView: View {
     @State private var haoStaticFailed = false
     @State private var usedHaoStatic: Set<URL> = []
     @State private var playerLandscape = false
+    /// 播放页当时可用尺寸（分屏/旋转以窗口为准选壁纸比例）。
+    @State private var playerSize: CGSize = UIScreen.main.bounds.size
     @State private var lyricsOn = LyricsSettings.enabled
     /// 歌词展开多行版（点歌词切换，平时两行）。
     @State private var lyricsExpanded = false
@@ -110,11 +113,13 @@ private struct PlayerContentView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
             .onChange(of: landscape) { newLandscape in
-                // 同一首歌横竖屏复用同一张壁纸，不重新调取。
+                // 同一首歌横竖屏复用同一张壁纸，不重新调取；
+                // 显示端按新尺寸完整 fit 重算，不裁剪。
                 playerLandscape = newLandscape
+                playerSize = geo.size
                 AppLog.info("歌词", "歌词位置锚定 屏=\(Int(geo.size.width))x\(Int(geo.size.height)) 横屏=\(newLandscape) 展开=\(lyricsExpanded)")
             }
-            .onAppear { playerLandscape = landscape }
+            .onAppear { playerLandscape = landscape; playerSize = geo.size }
         }
         .ignoresSafeArea()
         .background(Color.black.ignoresSafeArea())
@@ -266,7 +271,8 @@ private struct PlayerContentView: View {
         let landscape = playerLandscape
         Task { @MainActor in
             let picked = await WallpaperService.shared.fetchPlayerStaticWallpaper(
-                landscape: landscape, excluding: usedHaoStatic, trackKey: key)
+                landscape: landscape, excluding: usedHaoStatic, trackKey: key,
+                surfaceAspect: Double(playerSize.width / max(playerSize.height, 1)))
             if haoStaticLoadingKey == key { haoStaticLoadingKey = "" }
             // 切歌后旧任务的结果丢弃，不盖新歌的壁纸。
             guard self.track?.id == key else {
@@ -291,19 +297,21 @@ private struct PlayerContentView: View {
         }
     }
 
-    /// 背景全屏铺满（用户截图教训：aspect-fit 贴上半截在约
-    /// 37% 处留硬横缝、下半大片空区）。静态壁纸/封面
-    /// 一律 aspect-fill 全屏裁切铺满，无横缝无空区，渐变压暗
-    /// 保歌词与控制可读。
+    /// 背景完整显示不裁剪（用户 2026-12-18 真机截图：横屏
+    /// 壁纸 aspect-fill 铺满竖屏只剩中间约 26% 宽度，人物
+    /// 手臂与车身边缘被切掉；定按机型尺寸适配、而不是
+    /// 裁剪）。前景整张图 aspect-fit 完整可见，剩余区域
+    /// 同图放大模糊压暗铺底——无硬横缝、无黑边、不拉伸，
+    /// 渐变压暗保歌词与控制可读。选源已按表面比例接近
+    /// 优先（fetchPlayerStaticWallpaper surfaceAspect）。
     private func fillBackground(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
             Color(red: 0.02, green: 0.04, blue: 0.10)
             if let url = backgroundURL {
                 AsyncImage(url: url) { phase in
                     if case .success(let image) = phase {
-                        image.resizable().aspectRatio(contentMode: .fill)
+                        WholeWallpaperImageView(image: image)
                             .frame(width: width, height: height)
-                            .clipped()
                     } else { Color.clear }
                 }
                 .frame(width: width, height: height)

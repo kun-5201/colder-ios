@@ -5,7 +5,7 @@ import SwiftUI
 /// 只用 2K/4K/8K 全量池）。
 ///
 /// - 启动全屏播一条动态壁纸视频（和首页壁纸同一批源，静音自动播放、
-///   resizeAspectFill 铺满不拉伸），约 2.5 秒淡出进首页，点任意处跳过。
+///   按机型屏幕比例选源、完整显示不裁剪，同图模糊铺底），约 2.5 秒淡出进首页，点任意处跳过。
 /// - 视频没拉到/加载慢：1.5 秒还没画面就退封面图或渐变底 + colder 名字，
 ///   照常进首页，绝不白屏黑屏卡死。
 /// - 状态栏保持隐藏；开幕播放器独立，淡出后释放，不和首页壁纸抢。
@@ -38,7 +38,7 @@ struct SplashView: View {
                 .ignoresSafeArea()
 
                 if let posterURL = video?.posterURL {
-                    CachedCoverImage(url: posterURL, maxPixel: 1280, logResult: true)
+                    CachedCoverImage(url: posterURL, maxPixel: 1280, logResult: true, fitWhole: true)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
                     .ignoresSafeArea()
@@ -65,7 +65,8 @@ struct SplashView: View {
                 dismiss()
             }
             .task {
-                await run(isLandscape: isLandscape)
+                await run(isLandscape: isLandscape,
+                          surfaceAspect: Double(geo.size.width / max(geo.size.height, 1)))
             }
         }
         // GeometryReader 默认避开安全区，geo 高度少一截，视频层底部
@@ -114,7 +115,7 @@ struct SplashView: View {
         }
     }
 
-    private func run(isLandscape: Bool) async {
+    private func run(isLandscape: Bool, surfaceAspect: Double) async {
         purgeStaleCache()
         // 每次启动从缓存池里换一条与上次不同的立即出画面；
         // 池为空才退单条缓存。后台拉新池只更新缓存，不中途换画面。
@@ -131,7 +132,7 @@ struct SplashView: View {
         }
         // 后台拉最新列表（按比例+清晰度选，见 WallpaperService），
         // 1.5 秒内回来且还没画面就换上；超时不卡启动。
-        let fetchTask = Task { await WallpaperService.shared.fetchSplashVideos(landscape: isLandscape) }
+        let fetchTask = Task { await WallpaperService.shared.fetchSplashVideos(landscape: isLandscape, surfaceAspect: surfaceAspect) }
         let timeoutTask = Task {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             return [WallpaperVideo]()
@@ -150,7 +151,8 @@ struct SplashView: View {
             let last = UserDefaults.standard.string(forKey: Self.lastKey)
             let fresh = videos.filter { $0.url.absoluteString != last }
             let picked = WallpaperService.pickSplashVideo(
-                from: fresh.isEmpty ? videos : fresh, landscape: isLandscape)
+                from: fresh.isEmpty ? videos : fresh, landscape: isLandscape,
+                surfaceAspect: surfaceAspect)
             if let picked {
                 saveCache(picked)
                 if !videoReady {

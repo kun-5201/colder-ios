@@ -273,21 +273,50 @@ extension WallpaperService {
         out.url = dest; out.posterURL = dest; out.width = pw; out.height = ph
         return out
     }
-    /// 播放器静态候选排序：分类 动漫>人物>风景 为先，档内
-    /// 4K 先于 2K（竖屏裁切 2K 更糊）、有落盘帧缓存先于
-    /// 要现抽的，其余打乱保轮换不重复。
-    nonisolated static func playerStaticOrder(_ pool: [WallpaperVideo]) -> [WallpaperVideo] {
+    /// 素材与表面比例的接近档（用户 2026-12-18 定：按机型
+    /// 尺寸适配、而不是裁剪）：先按表面实际宽高比选接近的
+    /// 素材，完整显示时模糊铺底面积最小；实在没有接近比例
+    /// 的素材也完整 fit 显示，绝不 aspectFill 硬裁主体。
+    /// 档 0：比例差在约 ±28% 内；档 1：±2 倍内；档 2：其余。
+    nonisolated static func aspectBucket(_ v: WallpaperVideo,
+                                         surfaceAspect: Double) -> Int {
+        guard v.width > 0, v.height > 0, surfaceAspect > 0 else { return 2 }
+        let diff = abs(log((Double(v.width) / Double(v.height)) / surfaceAspect))
+        if diff < 0.25 { return 0 }
+        if diff < 0.7 { return 1 }
+        return 2
+    }
+
+    /// 按表面比例重排（稳定排序，档内保持原有分类/预览优先序）。
+    nonisolated static func orderedForSurface(_ pool: [WallpaperVideo],
+                                              surfaceAspect: Double) -> [WallpaperVideo] {
+        pool.enumerated()
+            .sorted {
+                let a = aspectBucket($0.element, surfaceAspect: surfaceAspect)
+                let b = aspectBucket($1.element, surfaceAspect: surfaceAspect)
+                return a != b ? a < b : $0.offset < $1.offset
+            }
+            .map { $0.element }
+    }
+
+    /// 播放器静态候选排序：先按播放页表面比例接近档选源，
+    /// 档内分类 动漫>人物>风景、4K 先于 2K、有落盘帧缓存
+    /// 先于要现抽的，其余打乱保轮换不重复。显示端完整
+    /// fit + 同图模糊铺底，裁剪比例为 0。
+    nonisolated static func playerStaticOrder(_ pool: [WallpaperVideo],
+                                              surfaceAspect: Double = 0.46) -> [WallpaperVideo] {
         let dir = playerStaticDir()
         return pool.shuffled()
-            .map { v -> (Int, Int, Int, WallpaperVideo) in
+            .map { v -> (Int, Int, Int, Int, WallpaperVideo) in
                 let long = max(v.width, v.height)
                 let tier = long >= 3840 ? 0 : (long >= 2560 ? 1 : 2)
                 let cached = ExtWallpaperCache.shared.hasCachedFrame(
                     stableHash(v.url.absoluteString), dir: dir) ? 0 : 1
-                return (categoryRank(v), tier, cached, v)
+                return (aspectBucket(v, surfaceAspect: surfaceAspect),
+                        categoryRank(v), tier, cached, v)
             }
-            .sorted { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }
-            .map { $0.3 }
+            .sorted { ($0.0, $0.1, $0.2, $0.3) < ($1.0, $1.1, $1.2, $1.3) }
+            .map { $0.4 }
     }
     /// 稳定哈希（Swift hashValue 每启动随机，缓存文件名不能用它，
     /// 否则抽帧/海报缓存跨启动永远命中不了、反复重下重抽）。
@@ -665,25 +694,32 @@ extension WallpaperService {
             .map { $0.video }
     }
 
-    /// 横幅排序：分类 动漫>人物>风景 为先，档内有预览片
-    /// （秒起）> 只有原片、有海报 > 无海报，其余打乱。
-    nonisolated static func bannerOrder(_ pool: [WallpaperVideo]) -> [WallpaperVideo] {
+    /// 横幅排序：先按横幅表面比例接近档，档内分类
+    /// 动漫>人物>风景、有预览片（秒起）> 只有原片、
+    /// 有海报 > 无海报，其余打乱。完整显示不裁剪。
+    nonisolated static func bannerOrder(_ pool: [WallpaperVideo],
+                                        surfaceAspect: Double = 362.0 / 190.0) -> [WallpaperVideo] {
         pool.shuffled()
-            .map { v in (categoryRank(v), v.previewURL == nil ? 1 : 0,
+            .map { v in (aspectBucket(v, surfaceAspect: surfaceAspect),
+                         categoryRank(v), v.previewURL == nil ? 1 : 0,
                          v.posterURL == nil ? 1 : 0, v) }
-            .sorted { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }
-            .map { $0.3 }
+            .sorted { ($0.0, $0.1, $0.2, $0.3) < ($1.0, $1.1, $1.2, $1.3) }
+            .map { $0.4 }
     }
 
     func raceDynamicPool(landscape: Bool, scene: String,
-                         looksets: [WallpaperVideo]) async -> [WallpaperVideo] {
-        // v4：排序改有预览片/海报优先，旧缓存立即失效不复用。
-        let raceKey = "v4-\(scene)-\(landscape)"
+                         looksets: [WallpaperVideo],
+                         surfaceAspect: Double = 362.0 / 190.0) async -> [WallpaperVideo] {
+        // v5：排序改按表面比例接近档优先（完整显示不裁剪），
+        // 旧缓存立即失效不复用；缓存键带比例档，旋转/分屏
+        // 换档不复用旧比例排序。
+        let aspectKey = Int((surfaceAspect * 10).rounded())
+        let raceKey = "v5-\(scene)-\(landscape)-a\(aspectKey)"
         if let cached = ExtWallpaperCache.shared.raceGet(raceKey), !cached.isEmpty {
             return cached
         }
         var segments: [(String, [WallpaperVideo])] = []
-        if !looksets.isEmpty { segments.append(("looksets", Self.bannerOrder(looksets))) }
+        if !looksets.isEmpty { segments.append(("looksets", Self.bannerOrder(looksets, surfaceAspect: surfaceAspect))) }
         var total = looksets.count
         if total < 24 {
             let moe = await moePool()
