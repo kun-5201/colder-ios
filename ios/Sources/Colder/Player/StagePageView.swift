@@ -78,21 +78,20 @@ struct StagePageView: View {
 
                 if showPicker || showSettings {
                     if let controllerWallpaper {
-                        // 完整显示不裁剪：同图海报模糊铺底，
-                        // 视频 aspect-fit 整幅可见。
+                        // 全屏填满无模糊边：海报与视频都填满。
                         if let posterURL = controllerWallpaper.posterURL {
                             CachedCoverImage(url: posterURL, maxPixel: 1280,
-                                             fitWhole: true)
+                                             fitWhole: false)
                                 .frame(width: geo.size.width, height: geo.size.height)
                                 .clipped()
                                 .ignoresSafeArea()
                                 .allowsHitTesting(false)
                         }
-                        LoopingVideoView(url: controllerWallpaper.url) {
+                        LoopingVideoView(url: controllerWallpaper.url, onFailed: {
                             AppLog.warn("壁纸", "控制器哲风壁纸播放失败，换下一条")
                             usedControllerWallpapers.insert(controllerWallpaper.url)
                             loadControllerWallpaper(landscape: isLandscape, surfaceAspect: Double(geo.size.width / max(geo.size.height, 1)))
-                        }
+                        }, fillCard: true)
                         .id(controllerWallpaper.url)
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
