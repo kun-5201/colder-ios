@@ -532,7 +532,6 @@ private struct PlayerContentView: View {
                             .frame(maxWidth: .infinity)
                             .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
                     }
-                    }
                 }
                 // 两行态（用户参考图）：歌词块底边锚定歌名上方，
                 // 内容贴块底，与歌名留 28pt 间距；当前行约屏高
