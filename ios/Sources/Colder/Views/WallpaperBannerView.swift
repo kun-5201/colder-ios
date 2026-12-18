@@ -34,7 +34,7 @@ actor WallpaperService {
     private var lastSyncAttempt: Date?
     private static let lastSyncKey = "colder.wallpaper.lastFullSync"
 
-    private var catalogFile: URL? {
+    var catalogFile: URL? {
         guard let base = FileManager.default.urls(for: .applicationSupportDirectory,
                                                   in: .userDomainMask).first else { return nil }
         let dir = base.appendingPathComponent("colder", isDirectory: true)
