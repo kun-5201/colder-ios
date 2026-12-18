@@ -76,9 +76,22 @@ private struct PlayerContentView: View {
                     coverBackground
                     VStack(spacing: 0) {
                         topRow
-                        Spacer(minLength: 24)
-                        lyricBlock(compact: false)
-                        Spacer(minLength: 28)
+                        if lyricsExpandedOn {
+                            // 展开态（用户参考图）：歌名歌手置顶居中，
+                            // 多行歌词占中部，下方小箭头收回；底部
+                            // 控制区原位不动（歌名区让位给歌词区）。
+                            expandedLyricHeader
+                            lyricBlock(compact: false,
+                                       screenHeight: geo.size.height,
+                                       areaTop: 14 + inset.top + 44 + 62)
+                            collapseChevron
+                        } else {
+                            Spacer(minLength: 24)
+                            lyricBlock(compact: false,
+                                       screenHeight: geo.size.height,
+                                       areaTop: 0)
+                        }
+                        Color.clear.frame(height: 28)
                         bottomBlock(compact: false)
                     }
                     .padding(.leading, 24 + inset.leading)
@@ -99,6 +112,7 @@ private struct PlayerContentView: View {
             .onChange(of: landscape) { newLandscape in
                 // 同一首歌横竖屏复用同一张壁纸，不重新调取。
                 playerLandscape = newLandscape
+                AppLog.info("歌词", "歌词位置锚定 屏=\(Int(geo.size.width))x\(Int(geo.size.height)) 横屏=\(newLandscape) 展开=\(lyricsExpanded)")
             }
             .onAppear { playerLandscape = landscape }
         }
@@ -397,25 +411,104 @@ private struct PlayerContentView: View {
         return out
     }
 
+    /// 歌词展开态生效中（展开且歌词开着）。
+    private var lyricsExpandedOn: Bool { lyricsExpanded && lyricsOn }
+
+    /// 展开态置顶歌名歌手（用户参考图）：居中，样式字号与
+    /// 底部歌名歌手一致，只换位置；歌手仍可点进主页。
+    private var expandedLyricHeader: some View {
+        VStack(spacing: 2) {
+            Text(track?.title ?? "未在播放")
+                .font(.custom("Kun2017-Regular", size: 22))
+                .foregroundStyle(.white)
+                .lineLimit(1).minimumScaleFactor(0.5)
+                .multilineTextAlignment(.center)
+            Button { if track != nil { showArtist = true } } label: {
+                Text(track?.artist.isEmpty == false ? track!.artist : "—")
+                    .font(.custom("Kun2017-Regular", size: 20))
+                    .foregroundStyle(Color.white.opacity(0.85))
+                    .lineLimit(1).minimumScaleFactor(0.5)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("歌手主页")
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 10)
+    }
+
+    /// 展开态下方收回小箭头（用户参考图）。
+    private var collapseChevron: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.3)) { lyricsExpanded = false }
+            AppLog.info("歌词", "歌词位置 收回两行态（箭头）")
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 18, weight: .light))
+                .foregroundStyle(Color.white.opacity(0.8))
+                .frame(width: 64, height: 32)
+                .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+        }
+        .accessibilityLabel("收回歌词")
+    }
+
     /// 歌词显示（用户截图规格）：平时居中两行——当前行逐字
     /// 高亮大字、下一行灰白小字；点歌词展开多行版——居中
     /// 多行，当前行逐字高亮（专辑色），上下行灰白按距离渐隐，
     /// 编曲/制作人等 credits 行就在歌词流里随行滚动；再点收回。
-    private func lyricBlock(compact: Bool) -> some View {
+    private func lyricBlock(compact: Bool, screenHeight: CGFloat,
+                            areaTop: CGFloat) -> some View {
         let current = engine.lyrics.isEmpty ? -1
             : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
         return Group {
             if !lyricsOn {
                 Color.clear.frame(height: compact ? 44 : 64)
             } else if current >= 0 {
-                VStack(spacing: lyricsExpanded ? 14 : 10) {
-                    if lyricsExpanded {
-                        ForEach(expandedIndices(current: current), id: \.self) { idx in
-                            lyricFlowRow(idx: idx, current: current,
-                                         currentSize: compact ? 24 : 27,
-                                         otherSize: compact ? 20 : 23)
+                if lyricsExpanded {
+                    // 展开态（用户参考图）：多行居中渐隐，行数/行距
+                    // 随歌词区高度自适应，当前行锚在屏高约 38% 处
+                    // 不跳；iPad 字号不撑大，宽度封顶居中。
+                    GeometryReader { area in
+                        let rows = expandedRowCount(areaHeight: area.size.height)
+                        let pitch = min(64, area.size.height / CGFloat(rows))
+                        let small = area.size.height < 260
+                        let rowH: CGFloat = small ? 28 : 34
+                        let totalH = CGFloat(rows) * rowH
+                            + CGFloat(rows - 1) * max(4, pitch - rowH)
+                        let anchorPad = min(160, max(0,
+                            screenHeight * 0.38 - areaTop - pitch * 2 - rowH / 2))
+                        let topPad = min(anchorPad,
+                                         max(0, area.size.height - totalH))
+                        VStack(spacing: max(4, pitch - rowH)) {
+                            ForEach(-2..<(rows - 2), id: \.self) { slot in
+                                let idx = current + slot
+                                if idx >= 0 && idx < engine.lyrics.count {
+                                    lyricFlowRow(idx: idx, current: current,
+                                                 currentSize: small ? 23 : 27,
+                                                 otherSize: small ? 19 : 23)
+                                        .frame(minHeight: rowH)
+                                } else {
+                                    Color.clear.frame(height: rowH)
+                                }
+                            }
                         }
-                    } else {
+                        .padding(.top, topPad)
+                        .frame(width: area.size.width,
+                               height: area.size.height, alignment: .top)
+                    }
+                    .frame(maxWidth: 680, minHeight: 160, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.3)) {
+                            lyricsExpanded.toggle()
+                        }
+                        AppLog.info("歌词", "歌词位置 展开=\(lyricsExpanded) 屏高=\(Int(screenHeight))")
+                    }
+                    .accessibilityLabel("歌词多行，点按收回两行")
+                    .accessibilityAddTraits(.isButton)
+                } else {
+                VStack(spacing: 10) {
+                    Group {
                         highlightedLine(engine.lyrics[current],
                                         size: compact ? 25 : 30)
                             .multilineTextAlignment(.center)
@@ -439,33 +532,37 @@ private struct PlayerContentView: View {
                             .frame(maxWidth: .infinity)
                             .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
                     }
+                    }
                 }
+                // 两行态（用户参考图）：歌词块底边锚定歌名上方，
+                // 内容贴块底，与歌名留 28pt 间距；当前行约屏高
+                // 53–55%、下一行紧随其下，全部机型相对位置一致。
+                .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: lyricsExpanded ? (compact ? 300 : 380) : 110,
-                       alignment: .center)
+                .frame(minHeight: 110, alignment: .bottom)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     withAnimation(.easeInOut(duration: 0.3)) {
                         lyricsExpanded.toggle()
                     }
+                    AppLog.info("歌词", "歌词位置 展开=\(lyricsExpanded) 屏高=\(Int(screenHeight))")
                 }
-                .accessibilityLabel(lyricsExpanded ? "歌词多行，点按收回两行" : "歌词两行，点按展开多行")
+                .accessibilityLabel("歌词两行，点按展开多行")
                 .accessibilityAddTraits(.isButton)
+                }
             } else {
                 Text("暂无歌词")
                     .font(.custom("Kun2017-Regular", size: compact ? 19 : 22))
                     .foregroundStyle(Color.white.opacity(0.6))
-                    .frame(minHeight: 110, alignment: .center)
+                    .frame(minHeight: 110, alignment: .bottom)
             }
         }
     }
 
-    /// 展开版可见行：当前行上下各留行，credits 行同在流里。
-    private func expandedIndices(current: Int) -> [Int] {
-        let lo = max(0, current - 2)
-        let hi = min(engine.lyrics.count - 1, current + 4)
-        guard lo <= hi else { return [] }
-        return Array(lo...hi)
+    /// 展开版可见行数：按歌词区高度自适应（目标行距约 58pt，
+    /// 5–9 行），当前行恒在第 3 槽，credits 行同在流里。
+    private func expandedRowCount(areaHeight: CGFloat) -> Int {
+        min(9, max(5, Int((areaHeight / 58).rounded())))
     }
 
     @ViewBuilder
@@ -505,6 +602,9 @@ private struct PlayerContentView: View {
 
     private func bottomBlock(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 16) {
+            // 展开态歌名歌手已置顶居中，底部不再重复（只出现
+            // 一次），歌词区因此变高；按钮/进度/控制原位不动。
+            if !lyricsExpandedOn {
             VStack(alignment: .leading, spacing: 2) {
                 Text(track?.title ?? "未在播放")
                     .font(.custom("Kun2017-Regular", size: compact ? 24 : 22))
@@ -520,6 +620,7 @@ private struct PlayerContentView: View {
                 .accessibilityLabel("歌手主页")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let error = engine.errorMessage {
                 Button { engine.retry() } label: {
                     Text(error)
@@ -863,19 +964,19 @@ private struct PlayerContentView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("歌手主页")
-                        if let lyricist = credit(prefixes: ["作词", "词"]) {
+                        if !lyricsExpandedOn, let lyricist = credit(prefixes: ["作词", "词"]) {
                             Text("作词：\(lyricist)")
                                 .font(.custom("Kun2017-Regular", size: 19))
                                 .foregroundStyle(Color.white.opacity(0.6))
                                 .lineLimit(1)
                         }
-                        if let composer = credit(prefixes: ["作曲", "曲"]) {
+                        if !lyricsExpandedOn, let composer = credit(prefixes: ["作曲", "曲"]) {
                             Text("作曲：\(composer)")
                                 .font(.custom("Kun2017-Regular", size: 19))
                                 .foregroundStyle(Color.white.opacity(0.45))
                                 .lineLimit(1)
                         }
-                        landscapeLyrics
+                        landscapeLyrics(height: height)
                         if let error = engine.errorMessage {
                             Button { engine.retry() } label: {
                                 Text(error).font(.custom("Kun2017-Regular", size: 13))
@@ -909,20 +1010,29 @@ private struct PlayerContentView: View {
         }
     }
 
-    /// 横屏歌词同规格：平时居中两行，点开多行渐隐。
-    private var landscapeLyrics: some View {
+    /// 横屏歌词同规格：平时居中两行，点开多行渐隐；展开行数
+    /// 随屏高自适应（矮屏 5 行、iPad 高屏 7–9 行），下方箭头收回。
+    private func landscapeLyrics(height: CGFloat) -> some View {
         let current = engine.lyrics.isEmpty ? -1
             : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
         return Group {
             if !lyricsOn {
                 Color.clear.frame(height: 52)
             } else if current >= 0 {
-                VStack(spacing: lyricsExpanded ? 8 : 6) {
+                VStack(spacing: lyricsExpanded ? (height >= 700 ? 14 : 6) : 6) {
                     if lyricsExpanded {
-                        ForEach(expandedIndices(current: current), id: \.self) { idx in
-                            lyricFlowRow(idx: idx, current: current,
-                                         currentSize: 23, otherSize: 19)
+                        let rows = height >= 1000 ? 9 : height >= 700 ? 7 : 5
+                        ForEach(-2..<(rows - 2), id: \.self) { slot in
+                            let idx = current + slot
+                            if idx >= 0 && idx < engine.lyrics.count {
+                                lyricFlowRow(idx: idx, current: current,
+                                             currentSize: height >= 700 ? 27 : 23,
+                                             otherSize: height >= 700 ? 23 : 19)
+                            } else {
+                                Color.clear.frame(height: height >= 700 ? 34 : 28)
+                            }
                         }
+                        collapseChevron
                     } else {
                         highlightedLine(engine.lyrics[current], size: 26)
                             .multilineTextAlignment(.center)
@@ -937,12 +1047,14 @@ private struct PlayerContentView: View {
                             .frame(maxWidth: .infinity)
                     }
                 }
+                .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     withAnimation(.easeInOut(duration: 0.3)) {
                         lyricsExpanded.toggle()
                     }
+                    AppLog.info("歌词", "歌词位置 横屏展开=\(lyricsExpanded) 屏高=\(Int(height))")
                 }
             } else {
                 Text("暂无歌词")
