@@ -671,7 +671,7 @@ extension WallpaperService {
     // 代理超时/挑战页拖慢起播）；池不足才依次补 MoeWalls、
     // MyLiveWallpapers，哲风最后兜底（调用方）。结果缓存
     // 30 分钟保池序稳定，切歌序号推进才真换一张。
-    // 分类固定 动漫 > 人物 > 风景，档内打乱。
+    // 分类固定 人物 > 动漫 > 风景（用户 2026-12-18 改定人物优先），档内打乱。
 
     nonisolated static func categoryRank(_ v: WallpaperVideo) -> Int {
         let text = (v.url.absoluteString + " " + v.title).lowercased()
@@ -686,8 +686,8 @@ extension WallpaperService {
                       "cosplay", "singer", "actor"]
         let landscape = ["landscape", "风景", "nature", "mountain", "forest",
                          "ocean", "sea", "sky", "sunset", "waterfall", "lake"]
-        if anime.contains(where: { text.contains($0) }) { return 0 }
-        if people.contains(where: { text.contains($0) }) { return 1 }
+        if people.contains(where: { text.contains($0) }) { return 0 }
+        if anime.contains(where: { text.contains($0) }) { return 1 }
         if landscape.contains(where: { text.contains($0) }) { return 2 }
         return 1
     }
@@ -1081,8 +1081,8 @@ extension WallpaperService {
 // 精选 60 张（动漫42/人物9/通用9，9:19.5 与 9:16，
 // 原图 1440x2560 起 2K/4K 级 JPEG，平均约 1.6MB）镜像到
 // CNB wallpaper-portrait-v1，App 优先 CNB 直链（国内加速），
-// 清单本地缓存优先不等待联网；CNB 拿不到回原图直链，再
-// 回现有横屏池。只作竖屏表面（播放页竖屏/分屏窄窗）静态
+// 清单本地缓存优先不等待联网；全部走 CNB 镜像，
+// 清单拿不到回现有横屏池，不直连原站。只作竖屏表面（播放页竖屏/分屏窄窗）静态
 // 壁纸，横向表面（开幕/顶部横幅）不走竖屏池。整张完整
 // 显示不裁剪、模糊铺满全屏；预取下一张落盘，切歌不等待。
 // 界面与日志不显示来源标签。
@@ -1115,18 +1115,17 @@ extension WallpaperService {
             guard let cnb = URL(string: portraitBaseURL + it.file) else { return nil }
             return WallpaperVideo(
                 url: cnb,
-                posterURL: URL(string: it.thumb),
+                posterURL: cnb,
                 title: "\(catNames[min(max(it.cat, 0), 2)]) \(it.slug)",
                 platform: platforms[i % platforms.count],
                 width: it.width, height: it.height,
                 rlevel: max(it.width, it.height) >= 3840 ? 4 : 3,
-                wtId: it.original)
+                wtId: "")
         }
     }
 
     /// 竖屏池：本地清单立即返回+后台刷新；无本地才联网拉
-    /// 清单；清单全失败才直连 Wallhaven API 兜底（限流自律：
-    /// 池缓存 30 分钟，一轮最多 1 次 API 请求）。
+    /// CNB 清单；全部走 CNB 镜像，不直连原站。
     func portraitPool() async -> [WallpaperVideo] {
         if let cached = ExtWallpaperCache.shared.raceGet("portrait-pool-v1"),
            !cached.isEmpty {
@@ -1148,11 +1147,10 @@ extension WallpaperService {
             AppLog.info("壁纸", "竖屏壁纸池清单联网就绪 \(pool.count)条（CNB加速直链）")
             return pool
         }
-        let direct = await fetchWallhavenDirect()
-        if !direct.isEmpty {
-            ExtWallpaperCache.shared.raceSet("portrait-pool-v1", direct)
-        }
-        return direct
+        // 全部走 CNB 镜像（用户 2026-12-18 定）：清单拿不到
+        // 就回现有横屏池，不直连原站、不留原站直链兜底。
+        AppLog.warn("壁纸", "竖屏壁纸 CNB 清单拿不到，回现有横屏池")
+        return []
     }
 
     private func fetchPortraitManifest() async -> PortraitManifest? {
@@ -1168,50 +1166,12 @@ extension WallpaperService {
         return manifest
     }
 
-    /// 直连兜底：Wallhaven 公开 API（SFW、无 key、45次/分钟），
-    /// 只在 CNB 清单全失败时调一次，动漫类 9:19.5/9:16 2K 起。
-    private func fetchWallhavenDirect() async -> [WallpaperVideo] {
-        let api = "https://wallhaven.cc/api/v1/search?categories=010&purity=100"
-            + "&ratios=9x19.5,9x16&atleast=1440x2560&sorting=random"
-        guard let url = URL(string: api) else { return [] }
-        var req = URLRequest(url: url, timeoutInterval: 12)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-                     forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let obj = ColderHTTP.jsonObject(data) else {
-            AppLog.warn("壁纸", "竖屏壁纸直连兜底失败，回现有横屏池")
-            return []
-        }
-        let platforms = Platform.allCases.filter { $0 != .lx }
-        var pool: [WallpaperVideo] = []
-        for it in cdArr(obj, "data") {
-            let w = cdInt(it, "dimension_x"), h = cdInt(it, "dimension_y")
-            let path = cdStr(it, "path")
-            guard w >= 1440, h >= 2560, h > w,
-                  cdStr(it, "file_type") == "image/jpeg",
-                  cdInt(it, "file_size") <= 6_000_000,
-                  let u = URL(string: path) else { continue }
-            let thumbs = cdDict(it, "thumbs")
-            pool.append(WallpaperVideo(
-                url: u,
-                posterURL: URL(string: cdStr(thumbs, "original")),
-                title: "anime \(cdStr(it, "id"))",
-                platform: platforms[pool.count % platforms.count],
-                width: w, height: h,
-                rlevel: max(w, h) >= 3840 ? 4 : 3,
-                wtId: path))
-        }
-        AppLog.info("壁纸", "竖屏壁纸直连兜底池 \(pool.count)条")
-        return pool
-    }
-
     private nonisolated static func portraitDest(_ item: WallpaperVideo) -> URL {
         playerStaticDir().appendingPathComponent(
             "portrait-\(stableHash(item.url.absoluteString)).jpg")
     }
 
-    /// 下载一张竖屏壁纸落盘（CNB 直链优先，失败回原图直链），
+    /// 下载一张竖屏壁纸落盘（只拉 CNB 直链），
     /// 验像素后返回本地图；已落盘直接复用。
     private nonisolated static func downloadPortrait(
         _ item: WallpaperVideo) async -> WallpaperVideo? {
@@ -1223,10 +1183,7 @@ extension WallpaperService {
             AppLog.info("壁纸", "竖屏壁纸命中本地缓存 像素=\(pw)x\(ph)，不下载")
             return out
         }
-        var urls = [item.url]
-        if !item.wtId.isEmpty, let orig = URL(string: item.wtId), orig != item.url {
-            urls.append(orig)
-        }
+        let urls = [item.url]  // 只拉 CNB 直链
         for (index, url) in urls.enumerated() {
             let started = Date()
             var req = URLRequest(url: url, timeoutInterval: 25)
@@ -1234,7 +1191,7 @@ extension WallpaperService {
                          forHTTPHeaderField: "User-Agent")
             guard let (tmp, resp) = try? await URLSession.shared.download(for: req),
                   (resp as? HTTPURLResponse)?.statusCode == 200 else {
-                AppLog.warn("壁纸", "竖屏壁纸下载失败 通道=\(index == 0 ? "加速直链" : "原图直链")")
+                AppLog.warn("壁纸", "竖屏壁纸下载失败 通道=CNB加速直链")
                 continue
             }
             try? FileManager.default.removeItem(at: dest)
@@ -1249,13 +1206,13 @@ extension WallpaperService {
             let elapsed = Date().timeIntervalSince(started)
             var out = item
             out.url = dest; out.posterURL = dest; out.width = pw; out.height = ph
-            AppLog.info("壁纸", "竖屏壁纸取到 像素=\(pw)x\(ph) 大小=\(bytes / 1024)KB 通道=\(index == 0 ? "加速直链" : "原图直链") 耗时=\(String(format: "%.1f", elapsed))s 完整显示不裁剪全屏适配")
+            AppLog.info("壁纸", "竖屏壁纸取到 像素=\(pw)x\(ph) 大小=\(bytes / 1024)KB 通道=CNB加速直链 耗时=\(String(format: "%.1f", elapsed))s 完整显示不裁剪全屏适配")
             return out
         }
         return nil
     }
 
-    /// 竖屏静态壁纸：按机型表面比例接近+分类动漫>人物>风景
+    /// 竖屏静态壁纸：按机型表面比例接近+分类人物>动漫>风景
     /// 排序试最多 4 条；成功后后台预取下一张落盘，切歌不等待。
     func fetchPortraitStatic(excluding: Set<URL>,
                              surfaceAspect: Double) async -> WallpaperVideo? {
