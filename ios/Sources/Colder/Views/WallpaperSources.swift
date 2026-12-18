@@ -674,6 +674,12 @@ extension WallpaperService {
     // 分类固定 人物 > 动漫 > 风景（用户 2026-12-18 改定人物优先），档内打乱。
 
     nonisolated static func categoryRank(_ v: WallpaperVideo) -> Int {
+        // 竖屏池标题以分类名开头，直接认标题（URL 里含
+        // portrait 字样，不能拿它判人物，否则全池都成人物）。
+        let title = v.title.lowercased()
+        if title.hasPrefix("people") { return 0 }
+        if title.hasPrefix("anime") { return 1 }
+        if title.hasPrefix("landscape") { return 2 }
         let text = (v.url.absoluteString + " " + v.title).lowercased()
         let anime = ["anime", "动漫", "one-piece", "naruto", "demon-slayer",
                      "genshin", "wuthering", "zenless", "frieren", "jujutsu",
@@ -682,7 +688,7 @@ extension WallpaperService {
                      "shingeki", "evangelion", "ghibli", "pokemon", "digimon",
                      "sailor", "inuyasha", "haikyuu", "jjk", "gojo", "sukuna",
                      "luffy", "zoro", "itachi", "sasuke", "goku", "vegeta"]
-        let people = ["girl", "woman", "人物", "美女", "portrait", "model",
+        let people = ["girl", "woman", "人物", "美女", "model",
                       "cosplay", "singer", "actor"]
         let landscape = ["landscape", "风景", "nature", "mountain", "forest",
                          "ocean", "sea", "sky", "sunset", "waterfall", "lake"]
@@ -1090,9 +1096,11 @@ extension WallpaperService {
 
     private struct PortraitManifest: Codable {
         struct Item: Codable {
-            var slug: String; var width: Int; var height: Int
+            var slug: String?; var width: Int; var height: Int
             var cat: Int; var file: String
-            var original: String; var thumb: String; var size: Int
+            // 新清单只含 CNB 文件名/尺寸/分类，不放原站地址；
+            // 旧字段可选，兼容手机上已缓存的旧清单。
+            var original: String?; var thumb: String?; var size: Int?
         }
         var version: Int; var items: [Item]
     }
@@ -1118,7 +1126,7 @@ extension WallpaperService {
             return WallpaperVideo(
                 url: cnb,
                 posterURL: cnb,
-                title: "\(catNames[min(max(it.cat, 0), 2)]) \(it.slug)",
+                title: "\(catNames[min(max(it.cat, 0), 2)]) \(it.slug ?? it.file)",
                 platform: platforms[i % platforms.count],
                 width: it.width, height: it.height,
                 rlevel: max(it.width, it.height) >= 3840 ? 4 : 3,
@@ -1164,6 +1172,11 @@ extension WallpaperService {
         else { return nil }
         if let file = portraitManifestFile() {
             try? data.write(to: file, options: .atomic)
+        }
+        let pool = Self.portraitVideos(from: manifest)
+        if !pool.isEmpty {
+            ExtWallpaperCache.shared.raceSet("portrait-pool-v1", pool)
+            AppLog.info("壁纸", "竖屏壁纸池清单已刷新 \(pool.count)条（CNB加速直链）")
         }
         return manifest
     }
