@@ -55,11 +55,11 @@ struct SplashView: View {
                 )
                 .ignoresSafeArea()
 
-                // 海报先显示（整张完整不裁剪+同图模糊铺满全屏），
+                // 海报先显示（全屏填满无模糊边），
                 // 视频就绪淡入盖住；视频失败海报就是开幕画面。
                 if let posterURL = video?.posterURL {
                     CachedCoverImage(url: posterURL, maxPixel: 1280,
-                                     logResult: true, fitWhole: true)
+                                     logResult: true, fitWhole: false)
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
                         .ignoresSafeArea()
@@ -80,7 +80,7 @@ struct SplashView: View {
                         withAnimation(.easeInOut(duration: 0.35)) {
                             videoReady = true
                         }
-                    })
+                    }, fillCard: true)
                     .opacity(videoReady ? 1 : 0)
                     .id(playURL(for: video))
                     .frame(width: geo.size.width, height: geo.size.height)
