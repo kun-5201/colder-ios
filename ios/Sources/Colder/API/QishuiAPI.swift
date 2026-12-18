@@ -639,7 +639,7 @@ final class QishuiAPIService: PlatformService {
             if variant == "preview" {
                 // 仅试听可用时抛错，不把试听当正片交出去。
                 AppLog.warn("取链-汽水", "仅 preview 试听可用（候选数=\(candidates.count)），抛错不交试听")
-                throw colderError("汽水仅提供试听")
+                throw colderError("汽水仅提供试听（登录失效或需会员，请确认登录）")
             }
             AppLog.info("取链-汽水", "取链成功 variant=\(variant) 档位=\(chosen.quality) bitrate=\(chosen.bitrate) 地址=\(AppLog.safeURLString(chosen.url)) 长度=\(chosen.url.count)")
             return StreamInfo(url: URL(string: chosen.url)!, quality: chosen.quality, fromLX: false)

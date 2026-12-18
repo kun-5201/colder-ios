@@ -246,7 +246,7 @@ final class BodianAPIService: PlatformService {
             // 无 status 但有 audition：该歌仅提供试听（不是登录失效）。
             AppLog.warn("取链-波点", "checkRight 无 status 有audition=\(checkData["audition"] != nil) 档位=\(q)")
             if checkData["audition"] != nil {
-                throw colderError("波点仅提供试听")
+                throw colderError("波点仅提供试听（登录失效或需会员，请确认登录）")
             }
             throw colderError(isLoggedIn ? "波点歌曲不可播" : "波点登录已失效，请重新登录")
         }
@@ -255,7 +255,7 @@ final class BodianAPIService: PlatformService {
         if st == 3 {
             // 试听：协议无 preview 概念，拿不到整首就抛错走 LX 兜底。
             AppLog.warn("取链-波点", "checkRight status=3 仅试听，抛错不交试听")
-            throw colderError("波点仅提供试听")
+            throw colderError("波点仅提供试听（登录失效或需会员，请确认登录）")
         }
         if st == 7 {
             AppLog.warn("取链-波点", "checkRight status=7 需额外权益 已登录=\(isLoggedIn)")

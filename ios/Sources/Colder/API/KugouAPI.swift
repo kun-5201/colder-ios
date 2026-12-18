@@ -834,6 +834,14 @@ final class KugouAPIService: PlatformService {
         if let arr = rawData as? [[String: Any]], let first = arr.first { payload = first }
         else if let d = rawData as? [String: Any] { payload = d }
         else if let d = res.json { payload = d }
+        // 试听标记：payload 带 trial/is_trial/free_part 等字段时
+        // 不接受该链（降档/转 LX），并把键名记日志便于定位。
+        let trialFlag = cdInt(payload, "trial") > 0 || cdInt(payload, "is_trial") > 0
+            || cdInt(payload, "free_part") > 0 || cdInt(payload, "is_free_part") > 0
+        if trialFlag {
+            AppLog.warn("酷狗取链", "/v5/url quality=\(quality) 是试听链 键=\(payload.keys.sorted().joined(separator: ","))，不接受")
+            return (nil, false, nil)
+        }
         let served = cdFirstStr(payload, "quality", "audio_quality", "quality_level")
         let servedQuality: String? = served.isEmpty ? nil : served
         if let url = Self.audioUrlOf(payload["play_url"] ?? payload["playUrl"] ?? payload["url"]) {

@@ -114,6 +114,9 @@ struct StreamInfo {
     var quality: String
     /// 来自 LX 自定义源时为 true
     var fromLX: Bool
+    /// 试听链标记（30/60 秒片段）：播放层见此标记不直接播，
+    /// 先走云盘/LX 兜底拿整首，兜底也失败才如实报错。
+    var isTrial: Bool = false
 }
 
 // MARK: - 歌单

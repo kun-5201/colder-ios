@@ -429,13 +429,27 @@ final class QQMusicAPIService: PlatformService {
 
     private func urlFromVkey(_ data: [String: Any], mid: String) -> (url: String?, purl: String?) {
         guard let midurlinfo = data["midurlinfo"] as? [[String: Any]] else { return (nil, nil) }
+        // RS02 前缀是试听片段文件名：无权益时上游可能只回
+        // RS02 的 purl。旧版注释写了不顶试听、代码却没过滤，
+        // 试听链被当整首接受且兜底不触发。见 RS02 直接跳过，
+        // 全档无整首就抛错走云盘/LX。
+        func isTrialPurl(_ p: String) -> Bool {
+            let name = (p as NSString).lastPathComponent
+            return name.hasPrefix("RS02")
+        }
         var purl: String?
         for info in midurlinfo where cdStr(info, "songmid") == mid {
             let candidate = cdStr(info, "purl")
-            if !candidate.isEmpty { purl = candidate; break }
+            if candidate.isEmpty { continue }
+            if isTrialPurl(candidate) {
+                AppLog.warn("取链-QQ", "上游只回 RS02 试听片段，不接受，转降档/兜底")
+                continue
+            }
+            purl = candidate; break
         }
         if purl == nil || purl!.isEmpty {
-            purl = midurlinfo.compactMap { cdStr($0, "purl") }.first(where: { !$0.isEmpty })
+            purl = midurlinfo.compactMap { cdStr($0, "purl") }
+                .first(where: { !$0.isEmpty && !isTrialPurl($0) })
         }
         guard let p = purl, !p.isEmpty else { return (nil, nil) }
         if let sip = data["sip"] as? [String] {

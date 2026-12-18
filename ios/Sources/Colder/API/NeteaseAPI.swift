@@ -451,6 +451,7 @@ final class NeteaseAPIService: PlatformService {
         // 2026-12-13 日志：VIP 已识别、四档探活全 403）。官方已给链
         // 就交播放器+音频代理实测，实测失败再由播放层转云盘/LX。
         var probeFailedCandidate: StreamInfo?
+        var sawTrial = false
         for i in startIdx..<ladder.count {
             let level = ladder[i]
             AppLog.debug("取链-网易", "尝试档位 \(level)（ladder \(i)/\(ladder.count - 1)）")
@@ -471,6 +472,18 @@ final class NeteaseAPIService: PlatformService {
                 // 只要给了直链就探活实测，能播就播；无直链才降档。
                 if cdInt(item, "fee") == 8 && cdInt(item, "payed") == 0 {
                     AppLog.info("取链-网易", "fee=8 payed=0 档位=\(level) 有直链=\(!((item["url"] as? String) ?? "").isEmpty)，不误判未购，继续探活/降档")
+                }
+                // 试听链识别：VIP/付费歌无权益时上游照样给 url，
+                // 但带 freeTrialInfo（start/end 秒），播出来只有
+                // 30 秒。旧版没查这个字段，试听链被当整首接受，
+                // 云盘/LX 兜底永不触发（只能试听根因之一）。
+                let trialInfo = cdDict(item, "freeTrialInfo")
+                let isTrial = !trialInfo.isEmpty
+                    || cdInt(cdDict(item, "freeTimeTrialPrivilege"), "resConsumable") > 0
+                if isTrial {
+                    sawTrial = true
+                    AppLog.warn("取链-网易", "档位=\(level) 是试听链 freeTrialInfo=\(trialInfo.isEmpty ? "无" : "有") start=\(cdInt(trialInfo, "start")) end=\(cdInt(trialInfo, "end")) fee=\(cdInt(item, "fee")) 已登录=\(!(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty)，不接受，降档继续找整首")
+                    continue
                 }
                 if let rawURL = item["url"] as? String, !rawURL.isEmpty {
                     // 不再把 http 直链升 https：ATS 已放行任意加载，
@@ -502,6 +515,10 @@ final class NeteaseAPIService: PlatformService {
             }
         }
         _ = abortLadder
+        if sawTrial {
+            AppLog.warn("取链-网易", "全档只有试听链，抛错转云盘/LX 兜底整首")
+            throw colderError("网易仅提供试听（会员/付费或登录失效，请确认登录与会员）")
+        }
         if let candidate = probeFailedCandidate {
             AppLog.warn("取链-网易", "探活全档失败但官方已给直链（音质=\(candidate.quality)），不误杀转 LX，交播放器/音频代理实测")
             return candidate

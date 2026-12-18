@@ -1369,6 +1369,12 @@ final class PlaybackStore: ObservableObject {
                 lastError = NSError(domain: "colder", code: 404,
                                     userInfo: [NSLocalizedDescriptionKey: "播放服务未接线，总协调待接线"])
             }
+            if let got = info, got.isTrial {
+                AppLog.warn("取链", "官方回的是试听链，不接受，转云盘/LX 兜底整首")
+                officialError = colderError("官方仅提供试听（登录失效或需会员）")
+                lastError = officialError
+                info = nil
+            }
             if Task.isCancelled || gen != self.generation { return }
             // QQ 云盘原文件（qqcloud:）无曲库链：不进云盘匹配/LX 循环，
             // 直接报官方那句写清的原因，不误报登录失败。
@@ -1562,6 +1568,25 @@ final class PlaybackStore: ObservableObject {
                 case .readyToPlay:
                     AppLog.info("播放", "AVPlayerItem readyToPlay，时长=\(item.duration.seconds.isFinite ? String(format: "%.1f", item.duration.seconds) : "?")s")
                     let d = item.duration.seconds
+                    // 试听兜底判定（六平台统一）：曲目本应 ≥120 秒，
+                    // 实际链只有 ≤65 秒且不到一半，就是试听片段
+                    // （网易/QQ 30 秒、酷狗 60 秒等），哪条路漏的
+                    // 试听标记都在这里拦下，转云盘/LX 拿整首。
+                    // 已是云盘/LX 链仍试听则如实标注不循环。
+                    if let track = self.currentTrack, track.platform != .apple,
+                       track.duration >= 120, d.isFinite, d > 0, d <= 65,
+                       d < track.duration * 0.45 {
+                        AppLog.warn("播放", "试听判定 \(track.platform.displayName)《\(track.title)》曲目时长=\(Int(track.duration))s 实际链时长=\(Int(d))s 来源=\(self.isFromLX ? "落雪" : (self.isFromCloud ? "云盘" : "官方/缓存"))")
+                        if self.isFromLX || self.isFromCloud {
+                            self.streamQuality = "试听\(Int(d))秒"
+                            self.errorMessage = "这条链只有 \(Int(d)) 秒试听，整首取不到（确认登录/会员后重试）"
+                            if d > 0 { self.duration = d }
+                            self.nowPlaying.writeNowPlaying()
+                            return
+                        }
+                        self.handleTrialStream(item: item, gen: gen, servedSeconds: d)
+                        return
+                    }
                     if d.isFinite, d > 0 { self.duration = d }
                     self.nowPlaying.writeNowPlaying()
                 case .failed:
@@ -1655,6 +1680,56 @@ final class PlaybackStore: ObservableObject {
                 AppLog.info("播放", "卡顿未愈，补 play()")
                 self.player.play()
             }
+        }
+    }
+
+    /// 试听链处理：停当前试听、删可能缓存的试听文件，
+    /// 转云盘/LX 拿整首；兜底失败如实报错并提示登录/会员。
+    private func handleTrialStream(item: AVPlayerItem, gen: Int, servedSeconds: Double) {
+        guard gen == generation, player.currentItem === item, let track = currentTrack else { return }
+        guard !officialFailureFallbackTried else {
+            streamQuality = "试听\(Int(servedSeconds))秒"
+            errorMessage = "只有 \(Int(servedSeconds)) 秒试听，整首取不到（确认登录/会员后重试）"
+            return
+        }
+        officialFailureFallbackTried = true
+        // 缓存里若存的是试听文件，删掉免得下次又命中试听。
+        let key = ColderDiskCache.audioKey(
+            platform: track.platform.rawValue, id: track.sid,
+            quality: AudioQuality.current.rawValue)
+        ColderDiskCache.removeAudio(key: key)
+        let reason = "官方只给 \(Int(servedSeconds)) 秒试听"
+        AppLog.warn("播放", "\(reason)，转云盘/自定义源兜底整首 《\(track.title)》")
+        errorMessage = "\(reason)，正在转自定义源找整首…"
+        pendingGeneration = gen
+        Task { @MainActor in
+            var fallback: StreamInfo?
+            var viaCloud = false
+            if let cloud = self.cloudStreamResolver,
+               let hit = try? await cloud(track) {
+                fallback = StreamInfo(url: hit.url, quality: hit.quality, fromLX: false)
+                viaCloud = true
+            } else if let lx = self.lxStreamResolver {
+                fallback = try? await lx(track)
+            }
+            guard gen == self.generation, self.currentTrack?.id == track.id else {
+                AppLog.info("播放", "旧代际试听兜底取链丢弃 gen=\(gen) 当前=\(self.generation)")
+                return
+            }
+            guard let fallback, !fallback.isTrial else {
+                self.pendingGeneration = nil
+                self.isPlaying = false
+                self.streamQuality = "试听\(Int(servedSeconds))秒"
+                self.errorMessage = "\(reason)，自定义源也取不到整首（确认登录/会员后重试）"
+                self.nowPlaying.writeNowPlaying()
+                return
+            }
+            self.streamQuality = fallback.quality
+            self.isFromLX = fallback.fromLX
+            self.isFromCloud = viaCloud
+            self.proxyTried = false
+            self.startPlayback(url: fallback.url, track: track, gen: gen, resumeAt: 0)
+            self.errorMessage = "\(reason)，已转\(fallback.fromLX ? "自定义源" : "云盘")整首"
         }
     }
 
