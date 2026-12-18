@@ -1286,7 +1286,7 @@ actor WallpaperService {
         let picked = Array(ranked.prefix(8)).randomElement() ?? ranked[0]
         let (dw, dh) = deviceScreenPixels(landscape: landscape)
         let aspectText = surfaceAspect.map { String(format: "%.3f", $0) } ?? "-"
-        AppLog.info("壁纸", "\(scene)按机型尺寸适配选视频 设备像素=\(dw)x\(dh) 表面比例=\(aspectText) 横屏=\(landscape) 选中=\(picked.width)x\(picked.height) 显示=完整显示不裁剪")
+        AppLog.info("壁纸", "\(scene)按机型尺寸适配选视频 设备像素=\(dw)x\(dh) 表面比例=\(aspectText) 横屏=\(landscape) 选中=\(picked.width)x\(picked.height) 显示=填满卡片")
         return picked
     }
 
@@ -1372,13 +1372,19 @@ actor WallpaperService {
 /// 横幅只剩黑底（真机截图实证）。改成 layout 时同步，尺寸一到就铺满。
 final class PlayerLayerView: UIView {
     let playerLayer = AVPlayerLayer()
+    /// 顶部视频卡片专用：填满卡片不留模糊边（用户
+    /// 2026-12-18 报卡片显示不满）。开幕仍完整 fit 不裁剪。
+    var fillCard: Bool = false {
+        didSet { playerLayer.videoGravity = fillCard ? .resizeAspectFill : .resizeAspect }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        // 完整显示不裁剪（用户 2026-12-18 定：按机型尺寸
-        // 适配、而不是裁剪）：视频 aspect-fit 整幅可见，
-        // 剩余区域由下层同图海报模糊铺底补空。
+        // 默认完整显示不裁剪（开幕）：视频 aspect-fit 整幅
+        // 可见，剩余区域由下层同图海报模糊铺底补空。
+        // 顶部卡片传 fillCard=true 改填满，卡片高度已按
+        // 16:9 算，iPhone 上正好填满基本不裁。
         playerLayer.videoGravity = .resizeAspect
         layer.addSublayer(playerLayer)
     }
@@ -1405,6 +1411,8 @@ struct LoopingVideoView: UIViewRepresentable {
     var onFailed: (() -> Void)? = nil
     /// 首帧就绪回调（横幅视频淡入盖住海报）。
     var onReady: (() -> Void)? = nil
+    /// 顶部卡片填满显示（开幕不传，仍完整 fit）。
+    var fillCard: Bool = false
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -1414,6 +1422,7 @@ struct LoopingVideoView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
+        view.fillCard = fillCard
         load(url: url, into: view, coordinator: context.coordinator)
         return view
     }
@@ -1514,6 +1523,7 @@ struct LoopingVideoView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: PlayerLayerView, context: Context) {
+        uiView.fillCard = fillCard
         context.coordinator.onFailed = onFailed
         context.coordinator.onReady = onReady
         context.coordinator.isPaused = isPaused
@@ -1595,16 +1605,17 @@ struct WallpaperBannerView: View {
     /// 初值按整屏宽估，分屏窄窗口 onAppear 纠正。
     @State private var bannerWidth: CGFloat = UIScreen.main.bounds.width - 40
 
-    /// 横幅高度（2026-12-18 用户定：上面的视频也要适配全部机型
-    /// 包括平板）：保持现在 iPhone 上的比例 362x190（宽高比约
-    /// 1.905），高度随可用宽度算，不再写死 190——旧逻辑 iPad
-    /// 宽度 700-1300pt 仍只有 190 高，视频被压成细条、上下裁
-    /// 掉大半。高度封顶 360，iPad 大屏不撑成巨大一块；视频
-    /// 完整显示不裁剪、同图模糊铺底。iPhone 横屏（vertical
-    /// compact）保持原来的 150 高观感，分屏/竖屏走比例公式。
+    /// 横幅高度（2026-12-18 用户报：上面的卡片显示不满）：
+    /// 卡片按视频 16:9 比例算高度，画面正好填满卡片、
+    /// 不留模糊边、基本不裁剪（旧 362x190 比例 1.905 比
+    /// 视频宽，fit 后左右留模糊区看起来没填满）。iPad/
+    /// 大宽度高度封顶 420 不撑成巨大一块，封顶后视频
+    /// 填满卡片、上下少量裁剪。iPhone 横屏高度 200，
+    /// 填满显示。播放页照片整张不裁剪规则不变，只修
+    /// 顶部视频卡片。
     private var bannerHeight: CGFloat {
-        if verticalSizeClass == .compact { return 150 }
-        return min(max(bannerWidth * 190 / 362, 140), 360)
+        if verticalSizeClass == .compact { return 200 }
+        return min(max(bannerWidth * 9 / 16, 140), 420)
     }
 
     private var platforms: [Platform] { Platform.allCases.filter { $0 != .lx } }
@@ -1636,7 +1647,7 @@ struct WallpaperBannerView: View {
             }
         )
         .onChange(of: bannerHeight) { height in
-            AppLog.info("壁纸", "横幅尺寸 宽\(Int(bannerWidth.rounded())) 高\(Int(height.rounded())) 显示=完整显示不裁剪")
+            AppLog.info("壁纸", "横幅尺寸 宽\(Int(bannerWidth.rounded())) 高\(Int(height.rounded())) 显示=填满卡片")
         }
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .onAppear {
@@ -1723,7 +1734,7 @@ struct WallpaperBannerView: View {
                 endPoint: .bottom
             )
             if let posterURL = pageVideo?.posterURL {
-                CachedCoverImage(url: posterURL, maxPixel: 1280, logResult: index == pageIndex, fitWhole: true)
+                CachedCoverImage(url: posterURL, maxPixel: 1280, logResult: index == pageIndex, fitWhole: false)
                     .clipped()
             } else if index == pageIndex {
                 Color.clear.onAppear {
@@ -1765,7 +1776,7 @@ struct WallpaperBannerView: View {
                         }
                     }, onReady: {
                         withAnimation(.easeIn(duration: 0.35)) { readyVideoURL = playURL }
-                    })
+                    }, fillCard: true)
                     .opacity(readyVideoURL == playURL ? 1 : 0)
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
