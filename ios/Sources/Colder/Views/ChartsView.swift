@@ -86,7 +86,7 @@ struct ChartsView: View {
                         .padding(.top, 16)
                     }
 
-                    Spacer().frame(height: verticalSizeClass == .compact ? 110 : 90)
+                    Spacer().frame(height: verticalSizeClass == .compact ? 130 : 170)
                 }
             }
             .task(id: platform) { await reload() }
@@ -261,7 +261,7 @@ struct ChartDetailView: View {
                     .padding(.top, 12)
                 }
 
-                Spacer().frame(height: verticalSizeClass == .compact ? 110 : 90)
+                Spacer().frame(height: verticalSizeClass == .compact ? 130 : 170)
             }
         }
         .navigationTitle(board.name)
