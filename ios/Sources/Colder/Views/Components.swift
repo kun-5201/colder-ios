@@ -249,6 +249,7 @@ struct CachedCoverImage: View {
         .animation(.easeInOut(duration: 0.35), value: image != nil)
         .task(id: url) {
             let img = await CoverCacheLoader.shared.image(for: url, maxPixel: maxPixel)
+            if Task.isCancelled { return }
             image = img
             if logResult {
                 if let img {
@@ -373,7 +374,9 @@ actor CoverCacheLoader {
                 failedUntil.removeValue(forKey: url)
                 return img
             }
-            AppLog.warn("壁纸", "本地壁纸文件读失败或解码失败 \(url.lastPathComponent)")
+            // 坏文件删掉，下次调取重新下载/抽帧，不反复撞坏图。
+            try? FileManager.default.removeItem(at: url)
+            AppLog.warn("壁纸", "本地壁纸文件读失败或解码失败已删除 \(url.lastPathComponent)")
             return nil
         }
         if let until = failedUntil[url], until > Date() { return nil }

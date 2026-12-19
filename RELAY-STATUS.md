@@ -1,10 +1,21 @@
-# colder v1.0.61 接力状态（2026-12-19 03:00 CST 核查）
+# colder v1.0.63 接力状态（2026-12-19，用户 08:41 日志 upload-fdd244ed）
 
-结论：v1.0.61 已交付上源，前一接力实际已完成大部，本次逐项实测确认，未重做。
+阶段：代码已改完，待推 GitHub CI 编译 → CNB → 软件源 → 源 live 后微信通知。
 
-- CNB wallpaper-portrait-v1：3604 个资产；manifest.json v2 共 3340 条（人物456/动漫1915/风景969，人物排前），总大小约2.86GB，只含 file/width/height/cat/size，无原站地址；清单文件全部在 CNB 资产中，另有263个旧资产不在清单（App 不拉）。匿名抽查4张 Range 206、JPEG 头正常。
-- IPA：CNB colder-v1.0.61/colder-1.0.61-b70.ipa 匿名整包下载 5,813,262 B，SHA256 335faaae…5142d，与本地 dist/colder-1.0.61-b70.ipa 一致；Info.plist 包名 app.sunrise9562.malachite5762、版本1.0.61 build70；二进制含竖屏壁纸池/wallpaper-portrait-v1/填满标记。
-- 软件源：Pages 与 raw 双路 colder 均为1.0.61，downloadURL 指向 CNB 直链，size 5813262，只显示最新版。
-- 微信通知：daemon.log 2026-12-19 02:03 CST reply-colder-1061.json sent（93 chars）。注：通知时间早于源 versionDate 02:46，未重复补发以免双发。
-- 代码：人物优先排序、顶部卡16:9高度+resizeAspectFill、播放页 scaledToFill、开幕/舞台 fillCard、背景降采样、预取大小校验、清单去重均在源码中。
-- 待真机验：闪退是否解决、填满效果、3340张池加载速度、人物优先实际轮换。静态/CI不是真机验证。
+## 日志核查结论
+- 网易试听识别生效（freeTrialInfo 转云盘/LX 整首），未动该逻辑。
+- LX CancellationError 84 次全是旧歌：切歌取消后旧任务仍逐个加载 16 个源刷 WARN/ERROR，与当前歌抢 JS 队列；当前歌停下后能成功（gen38/42）。试听/直链兜底是裸 Task 不取消，旧代际继续跑。
+- 歌词「超时 >8s」120 次多为切歌取消误报（耗时 0.3-5.8s）。
+- 本地壁纸 file:// 加载失败 31 次、竖屏下载失败、静态全源拿不到、视频6秒未就绪全在 v1.0.61 时段（08:02 前）；v1.0.62 后同文件加载成功，该项已修，只做坏图校验加固。
+- 抽帧失败 v1.0.62 后仍有：1080x1920 像素不足/Cannot Decode 同条重试 3 次拖时，多为预抽。
+- QQ 上报每轮 6 路全回 500003 通道被拒刷屏。
+
+## v1.0.63 (build72) 改动
+1. LX 兜底：取消立刻停试其余源，DEBUG 不刷 WARN/ERROR，不计源失败；探活后查取消。取链编排官方/云盘/LX 三段取消静默收尾。试听/直链兜底任务存 fallbackTask，切歌一并取消。
+2. 歌词：取消与真超时分开（取消 DEBUG）；QQ/Kugou 歌词、QQ 档位降档、详情、vkey 取消不再刷 WARN/降档。
+3. 壁纸：抽帧确定性失败（像素不足/Cannot Decode/落盘失败）一次停；元数据不足 2K 不抽；单条时限 24→12s、源预算 40→20s、预抽 35→15s；竖屏池试 8 条、下载超时 15s；本地图/落盘帧/海报验可解码，坏图删掉重取；横幅优先有海报条目，视频未就绪 ERROR 降 WARN。
+4. QQ 听歌上报只试文档构造×双 comm，失败降 DEBUG（待同步队列仍保留退避）。
+5. 日志 URL 打码：只记域名+路径首段+扩展名，参数不记，本地文件只记文件名；消息内完整 URL（含 LX 脚本 console.log）统一收缩；Apple catalog 路径去 query。
+
+待真机验：快速连切歌不再刷 CancellationError 且停下那首整首起播、歌词不再误报超时、播放页壁纸速度、抽帧不再拖十几秒、QQ 上报刷屏减少、日志无完整直链。
+静态/CI 不是真机验证。

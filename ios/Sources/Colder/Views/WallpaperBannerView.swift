@@ -665,7 +665,7 @@ actor WallpaperService {
                                                surfaceAspect: surfaceAspect) {
             result = got
         } else if let got = await attemptStaticPool(looksetsPool(landscape: landscape), source: "looksets",
-                                             limit: 6, budget: 40, landscape: landscape,
+                                             limit: 6, budget: 20, landscape: landscape,
                                              excluding: excluding, surfaceAspect: surfaceAspect) {
             result = got
         } else if !Self.staticSourceBroken(host: "go.moewalls.com"),
@@ -699,6 +699,8 @@ actor WallpaperService {
         let fresh = pool.filter {
             !excluding.contains($0.url) && !playerStaticUsed.contains($0.url)
                 && !Self.staticItemBroken($0)
+                // 元数据已知不足 2K 的不抽帧（抽了也过不了像素门）。
+                && (max($0.width, $0.height) == 0 || max($0.width, $0.height) >= 2000)
                 && !($0.posterURL.map { excluding.contains($0) || playerStaticUsed.contains($0) } ?? false)
         }
         if Self.staticSourceBroken(host: pool.first?.url.host) {
@@ -726,7 +728,7 @@ actor WallpaperService {
             if let poster = picked.posterURL { playerStaticUsed.insert(poster) }
             if playerStaticUsed.count > 1000 { playerStaticUsed = [picked.url] }
             AppLog.info("壁纸", "播放器静态壁纸 来源=\(source) 池=\(pool.count)条 可选=\(fresh.count)条 设备像素=\(dw)x\(dh) 横屏=\(landscape) 元数据=\(picked.width)x\(picked.height) 分类档=\(Self.categoryRank(picked))")
-            let itemDeadline = min(24, remaining)
+            let itemDeadline = min(12, remaining)
             let got: WallpaperVideo?
             if let poster = picked.posterURL {
                 got = await Self.downloadStaticImage(picked, poster: poster, deadline: itemDeadline)
@@ -768,6 +770,7 @@ actor WallpaperService {
         let fresh = looksetsPool(landscape: landscape).filter {
             !excluding.contains($0.url) && !playerStaticUsed.contains($0.url)
                 && !Self.staticItemBroken($0)
+                && (max($0.width, $0.height) == 0 || max($0.width, $0.height) >= 2000)
         }
         // 排序把有落盘帧的放前面，跳过它们取第一条未缓存的
         // 预抽（只逐条验缓存到第一条未缓存为止，不扫全池）。
@@ -778,7 +781,7 @@ actor WallpaperService {
             return
         }
         AppLog.info("壁纸", "预抽下一张播放器壁纸帧 元数据=\(picked.width)x\(picked.height) 分类档=\(Self.categoryRank(picked))")
-        _ = await Self.extractVideoFrame(picked, deadline: 35, prefetch: true)
+        _ = await Self.extractVideoFrame(picked, deadline: 15, prefetch: true)
     }
 
     /// 哲风缓存最后兜底（界面不显示来源）。
@@ -1513,7 +1516,7 @@ struct LoopingVideoView: UIViewRepresentable {
                     return
                 }
                 ExtWallpaperCache.shared.noteBannerLoading(false)
-                AppLog.error("壁纸", "视频\(final ? 14 : 6)秒未就绪且无进度 缓冲区间=\(ranges) 错误=\(coordinator.player?.currentItem?.error.map { AppLog.scrub("\($0)") } ?? "无") url=\(AppLog.safeURL(videoURL))，换下一条")
+                AppLog.warn("壁纸", "视频\(final ? 14 : 6)秒未就绪且无进度 缓冲区间=\(ranges) 错误=\(coordinator.player?.currentItem?.error.map { AppLog.scrub("\($0)") } ?? "无") url=\(AppLog.safeURL(videoURL))，换下一条")
                 coordinator.onFailed?()
             }
             coordinator.watchdog = item
@@ -1623,9 +1626,14 @@ struct WallpaperBannerView: View {
     /// 当前页显示的视频：切歌时 wallpaperIndex 变化，切到下一个视频。
     private func video(for page: Int) -> WallpaperVideo? {
         guard !state.wallpapers.isEmpty else { return nil }
-        for step in 0..<state.wallpapers.count {
-            let v = state.wallpapers[(page + state.wallpaperIndex + retryOffset + step) % state.wallpapers.count]
-            if !failedVideoURLs.contains(v.url) { return v }
+        // 有海报的优先（无海报时视频就绪前只剩渐变）。
+        for requirePoster in [true, false] {
+            for step in 0..<state.wallpapers.count {
+                let v = state.wallpapers[(page + state.wallpaperIndex + retryOffset + step) % state.wallpapers.count]
+                if failedVideoURLs.contains(v.url) { continue }
+                if requirePoster && v.posterURL == nil { continue }
+                return v
+            }
         }
         return nil
     }
@@ -1738,7 +1746,7 @@ struct WallpaperBannerView: View {
                     .clipped()
             } else if index == pageIndex {
                 Color.clear.onAppear {
-                    AppLog.warn("壁纸", "当前横幅无海报地址，只剩渐变兜底")
+                    AppLog.debug("壁纸", "当前横幅无海报地址，只剩渐变兜底")
                 }
             }
             // 播放器打开时首页视频停建（只留海报垫底）：旧逻辑

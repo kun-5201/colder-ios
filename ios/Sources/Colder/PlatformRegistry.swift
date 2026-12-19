@@ -258,7 +258,11 @@ final class PlatformRegistry {
                 do {
                     return try await self.service(for: source).lyrics(for: track)
                 } catch {
-                    AppLog.warn("歌词", "来源=\(source.displayName) 本平台取词失败：\(error.localizedDescription)")
+                    if isCancellationError(error) {
+                        AppLog.debug("歌词", "来源=\(source.displayName) 取词已取消（切歌）")
+                    } else {
+                        AppLog.warn("歌词", "来源=\(source.displayName) 本平台取词失败：\(error.localizedDescription)")
+                    }
                     return []
                 }
             }
@@ -266,7 +270,14 @@ final class PlatformRegistry {
         }
         let cost = String(format: "%.1f", Date().timeIntervalSince(started))
         guard let lines else {
-            AppLog.warn("歌词", "来源=\(source.displayName) 超时（>8s）放弃 耗时=\(cost)s")
+            // withTimeout 的 nil 有两种：真超时（满 8s）与外层
+            // 取消（切歌，耗时远小于 8s）。旧写法一律报超时，
+            // 2026-12-19 日志 120 次「超时 耗时 0.3-5.8s」。
+            if Task.isCancelled || Date().timeIntervalSince(started) < 7.5 {
+                AppLog.debug("歌词", "来源=\(source.displayName) 取词已取消（切歌）耗时=\(cost)s")
+            } else {
+                AppLog.warn("歌词", "来源=\(source.displayName) 超时（>8s）放弃 耗时=\(cost)s")
+            }
             return []
         }
         let hasWords = lines.contains { !$0.words.isEmpty }
@@ -304,7 +315,11 @@ final class PlatformRegistry {
             AppLog.info("歌词", "来源=\(source.displayName) 匹配《\(match.track.title)》分数=\(match.score) 取词 \(lines.count) 行 逐字=\(lines.contains { !$0.words.isEmpty })")
             return lines
         } catch {
-            AppLog.warn("歌词", "来源=\(source.displayName) 匹配上但取词失败：\(error.localizedDescription)")
+            if isCancellationError(error) || Task.isCancelled {
+                AppLog.debug("歌词", "来源=\(source.displayName) 取词已取消（切歌）")
+            } else {
+                AppLog.warn("歌词", "来源=\(source.displayName) 匹配上但取词失败：\(error.localizedDescription)")
+            }
             return []
         }
     }

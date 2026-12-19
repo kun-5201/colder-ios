@@ -2323,19 +2323,36 @@ enum LXFallback {
         let reqQuality = quality ?? track.quality ?? "flac"
         var lastError: Error?
         for meta in metas {
+            // 切歌取消：立刻停，不再逐个加载其余源脚本刷失败
+            // （2026-12-19 日志：旧歌被取消后 16 个源连环
+            // CancellationError + 全部源试完 ERROR，当前歌还
+            // 要跟旧任务抢 JS 队列）。取消不是源失败，不计
+            // 熔断、不记 WARN。
+            if Task.isCancelled {
+                AppLog.debug("LX取链", "已取消（切歌），停试其余源")
+                throw CancellationError()
+            }
             do {
                 AppLog.info("LX取链", "试源《\(meta.name)》")
                 let instance = try LXSourceRegistry.shared.instance(for: meta)
                 let (url, tier) = try await instance.resolveMusicUrl(
                     source: lxSource, songId: track.sid, quality: reqQuality, songName: track.title)
-                guard let urlObj = URL(string: url),
-                      await LXProbe.audioURLReachable(url, source: lxSource) else {
+                let reachable = await LXProbe.audioURLReachable(url, source: lxSource)
+                if Task.isCancelled {
+                    AppLog.debug("LX取链", "探活期间已取消（切歌），停试其余源")
+                    throw CancellationError()
+                }
+                guard let urlObj = URL(string: url), reachable else {
                     AppLog.warn("LX取链", "源《\(meta.name)》地址探活不过，换下一个源")
                     continue
                 }
                 AppLog.info("LX取链", "源《\(meta.name)》取链成功 档位=\(tier)")
                 return StreamInfo(url: urlObj, quality: LXFallback.qualityLabel(tier), fromLX: true)
             } catch {
+                if isCancellationError(error) || Task.isCancelled {
+                    AppLog.debug("LX取链", "源《\(meta.name)》已取消（切歌），停试其余源")
+                    throw CancellationError()
+                }
                 AppLog.warn("LX取链", "源《\(meta.name)》失败：\(error.localizedDescription)，换下一个源")
                 lastError = error
                 continue
@@ -2382,6 +2399,7 @@ final class LXService: PlatformService {
         var out: [Track] = []
         let metas = LXSourceRegistry.shared.list().filter { $0.enabled }
         for meta in metas {
+            if Task.isCancelled { return out }
             do {
                 let instance = try LXSourceRegistry.shared.instance(for: meta)
                 let declared = instance.declaredActions

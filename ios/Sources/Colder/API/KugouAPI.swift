@@ -1069,7 +1069,11 @@ final class KugouAPIService: PlatformService {
             AppLog.info("歌词", "酷狗 KRC 逐字 \(lines.count) 行")
             return lines.isEmpty ? parseLRC(krcToLrc(decoded)) : lines
         } catch {
-            AppLog.warn("歌词", "酷狗歌词失败：\(error.localizedDescription) 《\(track.title)》")
+            if isCancellationError(error) || Task.isCancelled {
+                AppLog.debug("歌词", "酷狗歌词已取消（切歌）")
+            } else {
+                AppLog.warn("歌词", "酷狗歌词失败：\(error.localizedDescription) 《\(track.title)》")
+            }
             return []
         }
     }

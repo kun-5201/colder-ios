@@ -89,7 +89,8 @@ final class QQMusicAPIService: PlatformService {
     }
 
     private func musicu(comm: [String: Any], module: String, method: String, param: [String: Any],
-                        headers: [String: String]? = nil, timeout: TimeInterval = 25) async throws -> [String: Any] {
+                        headers: [String: String]? = nil, timeout: TimeInterval = 25,
+                        logFailure: Bool = true) async throws -> [String: Any] {
         let body: [String: Any] = ["comm": comm, "req_0": ["module": module, "method": method, "param": param]]
         guard let bodyData = ColderHTTP.jsonData(body),
               let url = URL(string: Self.musicuURL) else {
@@ -105,7 +106,9 @@ final class QQMusicAPIService: PlatformService {
         guard let req0 = obj["req_0"] as? [String: Any], cdInt(req0, "code") == 0,
               let d = req0["data"] as? [String: Any] else {
             let req0 = obj["req_0"] as? [String: Any] ?? [:]
-            AppLog.warn("QQ", "musicu \(module)/\(method) code=\(cdInt(req0, "code")) subcode=\(cdInt(req0, "subcode")) req键=\(req0.keys.sorted().joined(separator: ","))")
+            if logFailure {
+                AppLog.warn("QQ", "musicu \(module)/\(method) code=\(cdInt(req0, "code")) subcode=\(cdInt(req0, "subcode")) req键=\(req0.keys.sorted().joined(separator: ","))")
+            }
             throw colderError("QQ musicu 返回缺数据（code=\(cdInt(req0, "code")) subcode=\(cdInt(req0, "subcode"))）")
         }
         if let sub = req0["subcode"] as? NSNumber, sub.intValue != 0 {
@@ -114,16 +117,18 @@ final class QQMusicAPIService: PlatformService {
         return d
     }
 
-    private func musicuAuth(module: String, method: String, param: [String: Any]) async throws -> [String: Any] {
+    private func musicuAuth(module: String, method: String, param: [String: Any],
+                            logFailure: Bool = true) async throws -> [String: Any] {
         var h: [String: String] = ["User-Agent": Self.qqUA]
         if let cookie = ColderCredentials.cookieHeader(for: .qq) { h["Cookie"] = cookie }
-        return try await musicu(comm: androidComm(), module: module, method: method, param: param, headers: h)
+        return try await musicu(comm: androidComm(), module: module, method: method, param: param, headers: h, logFailure: logFailure)
     }
 
     /// 网页 comm（ct24）登录态 musicu：歌单写/最近播放这类网页版
     /// 接口用安卓 comm（ct11）真机回 code=1101/500003（2026-12-13
     /// 日志 QQ 喜欢四连 1101、听歌时长 500003），网页通道优先试。
-    private func musicuWebAuth(module: String, method: String, param: [String: Any]) async throws -> [String: Any] {
+    private func musicuWebAuth(module: String, method: String, param: [String: Any],
+                               logFailure: Bool = true) async throws -> [String: Any] {
         let comm: [String: Any] = ["ct": 24, "cv": 0, "uin": credentialMusicId(),
                                    "qq": credentialMusicId(),
                                    "authst": credential["musickey"] ?? "",
@@ -132,7 +137,7 @@ final class QQMusicAPIService: PlatformService {
         var h: [String: String] = ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
                                    "Referer": "https://y.qq.com/"]
         if let cookie = ColderCredentials.cookieHeader(for: .qq) { h["Cookie"] = cookie }
-        return try await musicu(comm: comm, module: module, method: method, param: param, headers: h)
+        return try await musicu(comm: comm, module: module, method: method, param: param, headers: h, logFailure: logFailure)
     }
 
     private func musicuAnon(module: String, method: String, param: [String: Any]) async throws -> [String: Any] {
@@ -171,9 +176,11 @@ final class QQMusicAPIService: PlatformService {
     private func songDetail(mid: String) async -> [String: Any]? {
         let param: [String: Any] = ["song_type": 0, "song_mid": mid]
         if isLoggedIn {
-            if let d = try? await musicuAuth(module: "music.pf_song_detail_svr", method: "get_song_detail_yqq", param: param),
-               let info = d["track_info"] as? [String: Any] {
-                return info
+            do {
+                let d = try await musicuAuth(module: "music.pf_song_detail_svr", method: "get_song_detail_yqq", param: param)
+                if let info = d["track_info"] as? [String: Any] { return info }
+            } catch {
+                if isCancellationError(error) || Task.isCancelled { return nil }
             }
             // 登录态详情失败（cookie 过期/风控）不直接判死：
             // 歌词取 song id 用匿名详情同样能拿，旧代码 return
@@ -406,6 +413,7 @@ final class QQMusicAPIService: PlatformService {
             if urlFromVkey(data, mid: mid).purl != nil { return data }
             AppLog.debug("取链-QQ", "档位 \(quality) 网页 vkey purl 空，退安卓通道")
         } catch {
+            if isCancellationError(error) || Task.isCancelled { throw CancellationError() }
             AppLog.warn("取链-QQ", "档位 \(quality) 网页 vkey 失败：\(AppLog.scrub(error.localizedDescription))，退安卓通道")
         }
         if isLoggedIn {
@@ -544,6 +552,10 @@ final class QQMusicAPIService: PlatformService {
                 AppLog.error("取链-QQ", "档位 \(attemptQuality) 传输失败 NSURLError code=\(e.code)，停链")
                 throw colderError("QQ 取链网络失败")
             } catch {
+                if isCancellationError(error) || Task.isCancelled {
+                    AppLog.debug("取链-QQ", "档位 \(attemptQuality) 已取消（切歌），停降档")
+                    throw CancellationError()
+                }
                 // 凭证被拒（1000/104400/104401）停链；其余业务错继续降档。
                 if let msg = (error as NSError).userInfo[NSLocalizedDescriptionKey] as? String,
                    msg.contains("code=1000") || msg.contains("code=104400") || msg.contains("code=104401") {
@@ -614,9 +626,14 @@ final class QQMusicAPIService: PlatformService {
                     AppLog.warn("歌词", "QQ QRC 解密为空 密文长度=\(hex.count)，退旧歌词接口")
                 }
             } catch {
+                if isCancellationError(error) || Task.isCancelled {
+                    AppLog.debug("歌词", "QQ QRC 已取消（切歌）")
+                    return []
+                }
                 AppLog.warn("歌词", "QQ QRC 接口失败：\(AppLog.scrub(error.localizedDescription))，退旧歌词接口")
             }
         } else {
+            if Task.isCancelled { return [] }
             AppLog.warn("歌词", "QQ 详情/id 未拿到，退旧歌词接口")
         }
         return await lyricLegacy(mid: track.sid)
@@ -658,7 +675,11 @@ final class QQMusicAPIService: PlatformService {
             AppLog.debug("歌词", "QQ 旧歌词接口解析 \(lines.count) 行")
             return lines
         } catch {
-            AppLog.warn("歌词", "QQ 旧歌词接口失败：\(AppLog.scrub(error.localizedDescription))")
+            if isCancellationError(error) || Task.isCancelled {
+                AppLog.debug("歌词", "QQ 旧歌词接口已取消（切歌）")
+            } else {
+                AppLog.warn("歌词", "QQ 旧歌词接口失败：\(AppLog.scrub(error.localizedDescription))")
+            }
             return []
         }
     }
@@ -1734,11 +1755,11 @@ extension QQMusicAPIService {
         let now = Int(Date().timeIntervalSince1970)
         var documented: [String: Any] = ["ResourceId": songId, "Type": 2]
         if let enc = credential["encryptUin"], !enc.isEmpty { documented["encryptUin"] = enc }
+        // 只试文档构造 × 双 comm（2026-12-19 日志：6 路全回
+        // 500003 通道被拒，参数变体救不了通道，只刷请求）。
+        _ = now
         let params: [(String, [String: Any])] = [
             ("ResourceId+Type", documented),
-            ("ResourceId+Type+时长", ["ResourceId": songId, "Type": 2,
-                                     "PlayTime": seconds, "Timestamp": now]),
-            ("mid+时长", ["songmid": track.sid, "play_time": seconds]),
         ]
         var lastError: Error?
         for (pname, param) in params {
@@ -1747,14 +1768,16 @@ extension QQMusicAPIService {
                 do {
                     let data = web
                         ? try await musicuWebAuth(module: "music.recentPlay.RecentPlay",
-                                                  method: "ReportRecentPlay", param: param)
+                                                  method: "ReportRecentPlay", param: param,
+                                                  logFailure: false)
                         : try await musicuAuth(module: "music.recentPlay.RecentPlay",
-                                               method: "ReportRecentPlay", param: param)
+                                               method: "ReportRecentPlay", param: param,
+                                               logFailure: false)
                     AppLog.info("QQ", "听歌时长上报 \(seconds)s \(name) 成功 键=\(data.keys.sorted().joined(separator: ","))")
                     return
                 } catch {
                     lastError = error
-                    AppLog.warn("QQ", "听歌时长上报 \(name) 失败：\(error.localizedDescription)")
+                    AppLog.debug("QQ", "听歌时长上报 \(name) 失败：\(error.localizedDescription)")
                     // 500003 不再熔断停试（2026-12-16 日志 46 次：
                     // 网页 comm 先试回 500003 就抛错，安卓 comm
                     // 从未试过）。全构造×双 comm 试完，失败由

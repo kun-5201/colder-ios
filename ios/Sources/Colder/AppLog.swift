@@ -10,7 +10,7 @@ import UIKit
 /// - 超过 1MB 滚动截断，只留最后约 512KB；
 /// - 未捕获异常 + 常见致命信号写 breadcrumb 再放行，不吞崩溃；
 /// - 启动标版本/build；上次没正常退出标“上次疑似崩溃”；
-/// - 绝不记凭证值：消息统一过 scrub，URL 只记域名+路径+参数名。
+/// - 绝不记凭证值：消息统一过 scrub，URL 只记域名+路径首段，参数不记。
 enum AppLog {
     enum Level: String {
         case debug = "DEBUG"
@@ -244,14 +244,22 @@ enum AppLog {
 
     // MARK: - 脱敏
 
-    /// URL 只留 scheme+host+path+参数名，参数值全抹（token 常藏在 query 里）。
+    /// URL 只留 scheme+host+路径首段（+扩展名），参数一律不记
+    /// （2026-12-19 日志：完整音频直链路径带签名段全进了日志）。
+    /// 本地文件只留文件名，不记容器路径。
     static func safeURL(_ url: URL) -> String {
-        var s = "\(url.scheme ?? "?")://\(url.host ?? "?")\(url.path)"
-        if let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-           !items.isEmpty {
-            s += "?" + items.map { "\($0.name)=*" }.joined(separator: "&")
+        if url.isFileURL { return "file://…/\(url.lastPathComponent)" }
+        let scheme = url.scheme ?? "?"
+        let host = url.host ?? "?"
+        let segments = url.path.split(separator: "/").map(String.init)
+        guard let first = segments.first else { return "\(scheme)://\(host)" }
+        var out = "\(scheme)://\(host)/\(first)"
+        if segments.count > 1 {
+            out += "/…"
+            let ext = url.pathExtension
+            if !ext.isEmpty, ext.count <= 5 { out += ".\(ext)" }
         }
-        return s
+        return out
     }
 
     static func safeURLString(_ s: String) -> String {
@@ -264,20 +272,35 @@ enum AppLog {
         let pats = [
             "(?i)\\b(\(keys))\\s*[:=]\\s*[^\\s;,&\"']+",
             "(?i)\\b(Bearer)\\s+[^\\s\"']+",
-            // URL query 值全抹（直链 authSecret/源 key 常藏在 query 里，
-            // LX 脚本 console.log 会把完整直链打进日志）。
-            "(https?://[^\\s\"'?]+)\\?[^\\s\"']*",
         ]
         return pats.compactMap { try? NSRegularExpression(pattern: $0) }
     }()
 
-    /// 抹掉消息里疑似凭证的值（key=value / key: value / Bearer xxx）。
+    /// 抹掉消息里疑似凭证的值（key=value / key: value / Bearer xxx），
+    /// 并把消息里任何完整 URL 收缩成 safeURL 形态（LX 脚本
+    /// console.log 会把带签名路径的直链整条打进日志）。
     static func scrub(_ s: String) -> String {
         var out = s
-        for (i, re) in scrubPatterns.enumerated() {
+        for re in scrubPatterns {
             out = re.stringByReplacingMatches(
                 in: out, range: NSRange(out.startIndex..., in: out),
-                withTemplate: i == scrubPatterns.count - 1 ? "$1?*" : "$1=***")
+                withTemplate: "$1=***")
+        }
+        if let re = try? NSRegularExpression(
+            pattern: #"(?:https?|file)://[^\s\"']+"#) {
+            let matches = re.matches(in: out, range: NSRange(out.startIndex..., in: out))
+            for m in matches.reversed() {
+                guard let r = Range(m.range, in: out) else { continue }
+                var raw = String(out[r])
+                // 句尾标点不属于 URL，保留在收缩结果之后。
+                var suffix = ""
+                while let last = raw.last, "，。；、）)".contains(last) {
+                    suffix = String(last) + suffix
+                    raw.removeLast()
+                }
+                let masked = URL(string: raw).map { safeURL($0) } ?? "(URL已打码)"
+                out.replaceSubrange(r, with: masked + suffix)
+            }
         }
         return out
     }
@@ -285,3 +308,12 @@ enum AppLog {
 
 /// 信号 handler 用的裸 fd（全局，handler 是 C 函数不能捕获）。
 private var AppLogSignalFD: Int32 = -1
+
+/// 取消判定统一口径：切歌/离页取消不是失败，各处 catch 先问它，
+/// 是取消就降 DEBUG 静默收尾，不记 WARN/ERROR、不计源失败。
+func isCancellationError(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if (error as? URLError)?.code == .cancelled { return true }
+    let ns = error as NSError
+    return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+}

@@ -60,11 +60,11 @@ final class AppleMusicAPIService: PlatformService {
                 // （日志里 cn/tw/hk/us 四连 cancelled 就是这么来的）。
                 if ns.code == NSURLErrorCancelled || Task.isCancelled {
                     lastCatalogError = "cancelled（任务已取消）"
-                    AppLog.debug("AppleMusic", "catalog 已取消 \(path)")
+                    AppLog.debug("AppleMusic", "catalog 已取消 \(path.split(separator: "?").first.map(String.init) ?? path)")
                     return (nil, NSURLErrorCancelled)
                 }
                 lastCatalogError = "网络失败 域=\(ns.domain) 码=\(ns.code) \(error.localizedDescription)"
-                AppLog.warn("AppleMusic", "catalog \(path) \(lastCatalogError)")
+                AppLog.warn("AppleMusic", "catalog \(path.split(separator: "?").first.map(String.init) ?? path) \(lastCatalogError)")
                 return (nil, 0)
             }
             if (resp.statusCode == 401 || resp.statusCode == 403), attempt == 0,

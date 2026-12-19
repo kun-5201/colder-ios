@@ -140,6 +140,10 @@ final class ExtWallpaperCache {
         lock.lock(); defer { lock.unlock() }
         cachedFrameHashes?.insert(hash)
     }
+    func forgetCachedFrame(_ hash: String) {
+        lock.lock(); defer { lock.unlock() }
+        cachedFrameHashes?.remove(hash)
+    }
     func hasCachedFrame(_ hash: String, dir: URL) -> Bool {
         lock.lock(); defer { lock.unlock() }
         if cachedFrameHashes == nil {
@@ -266,8 +270,15 @@ extension WallpaperService {
     /// 不下载海报不重抽。跨启动靠稳定哈希文件名命中。
     nonisolated static func cachedFrame(_ item: WallpaperVideo) -> WallpaperVideo? {
         let dest = frameDest(item)
-        guard FileManager.default.fileExists(atPath: dest.path),
-              let (pw, ph) = imagePixelSize(dest), max(pw, ph) >= 2000 else { return nil }
+        guard FileManager.default.fileExists(atPath: dest.path) else { return nil }
+        guard let (pw, ph) = imagePixelSize(dest), max(pw, ph) >= 2000,
+              imageDecodable(dest) else {
+            // 坏图/低像素缓存删掉，下次重新抽，不反复命中坏文件。
+            try? FileManager.default.removeItem(at: dest)
+            ExtWallpaperCache.shared.forgetCachedFrame(stableHash(item.url.absoluteString))
+            AppLog.debug("壁纸", "落盘帧缓存不可用已删除 \(dest.lastPathComponent)")
+            return nil
+        }
         ExtWallpaperCache.shared.noteCachedFrame(stableHash(item.url.absoluteString))
         var out = item
         out.url = dest; out.posterURL = dest; out.width = pw; out.height = ph
@@ -332,6 +343,18 @@ extension WallpaperService {
         for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
         return String(hash, radix: 16)
     }
+    /// 整图可解码校验：只读头会放过截断图（头在、身子缺），
+    /// 显示端才失败。降采样缩略图能生成才算好图。
+    nonisolated static func imageDecodable(_ file: URL) -> Bool {
+        guard let src = CGImageSourceCreateWithURL(file as CFURL, nil) else { return false }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 512,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) != nil
+    }
+
     /// 只读图片头像素（不整图解码），验 2K 用。
     nonisolated static func imagePixelSize(_ file: URL) -> (Int, Int)? {
         guard let src = CGImageSourceCreateWithURL(file as CFURL, nil),
@@ -366,7 +389,11 @@ extension WallpaperService {
             }
             return text
         } catch {
-            AppLog.warn("壁纸", "外部源拉取失败 \(error.localizedDescription) \(AppLog.safeURL(url))")
+            if isCancellationError(error) || Task.isCancelled {
+                AppLog.debug("壁纸", "外部源拉取已取消")
+            } else {
+                AppLog.warn("壁纸", "外部源拉取失败 \(error.localizedDescription) \(AppLog.safeURL(url))")
+            }
             return nil
         }
     }
@@ -645,8 +672,9 @@ extension WallpaperService {
                 return await extractVideoFrame(item, deadline: deadline)
             }
         }
-        // 先只读头验像素（旧逻辑先生成缩略图再验，低清图白解码）。
-        guard let (pw, ph) = imagePixelSize(dest) else {
+        // 先验像素+可解码，坏图删掉转抽帧。
+        guard let (pw, ph) = imagePixelSize(dest), imageDecodable(dest) else {
+            try? FileManager.default.removeItem(at: dest)
             AppLog.warn("壁纸", "播放器静态图读不到像素 来源=\(source)，转抽该条视频原帧")
             return await extractVideoFrame(item, deadline: deadline)
         }
@@ -1061,8 +1089,14 @@ extension WallpaperService {
             case .timeout:
                 lastFailure = "第\(index + 1)次尝试超时\(String(format: "%.0f", budget))s"
             }
-            AppLog.warn("壁纸", "抽帧尝试失败 来源=\(source) 第\(index + 1)/\(attempts.count)次 时间点=\(attempt.0)s 容差=\(attempt.1.map { "\($0)s" } ?? "无限") 耗时=\(String(format: "%.1f", elapsed))s 原因=\(lastFailure)")
-            if lastFailure == "抽帧落盘失败" { break }
+            AppLog.warn("壁纸", "抽帧尝试失败 第\(index + 1)/\(attempts.count)次 时间点=\(attempt.0)s 容差=\(attempt.1.map { "\($0)s" } ?? "无限") 耗时=\(String(format: "%.1f", elapsed))s 原因=\(lastFailure)")
+            // 确定性失败换时间点也不会变：像素不足（原片就
+            // 1080x1920）、Cannot Decode、落盘失败立刻停，
+            // 不再同条重试 3 次拖十几秒（2026-12-19 日志）。
+            if lastFailure == "抽帧落盘失败"
+                || lastFailure.hasPrefix("帧像素不足")
+                || lastFailure.contains("Cannot Decode")
+                || lastFailure.contains("-11821") { break }
         }
         if Task.isCancelled {
             AppLog.info("壁纸", "抽帧已取消（切歌）来源=\(source)，不记条目失败")
@@ -1076,7 +1110,7 @@ extension WallpaperService {
         ExtWallpaperCache.shared.markItemBroken(item.url.absoluteString, seconds: 1800)
         let tripped = ExtWallpaperCache.shared.noteFailure(
             "static:" + source, threshold: 6, seconds: 300)
-        AppLog.warn("壁纸", "动态视频抽帧失败 来源=\(source) 原因=\(lastFailure)，该条目冷却30分钟换下一条\(tripped ? "；整源连败6条短暂停5分钟" : "")")
+        AppLog.warn("壁纸", "动态视频抽帧失败 原因=\(lastFailure)，该条目冷却30分钟换下一条\(tripped ? "；整源连败6条短暂停5分钟" : "")")
         return nil
     }
 }
@@ -1192,16 +1226,22 @@ extension WallpaperService {
         _ item: WallpaperVideo) async -> WallpaperVideo? {
         let dest = portraitDest(item)
         if FileManager.default.fileExists(atPath: dest.path),
-           let (pw, ph) = imagePixelSize(dest), pw >= 1000, ph > pw {
+           let (pw, ph) = imagePixelSize(dest), pw >= 1000, ph > pw,
+           imageDecodable(dest) {
             var out = item
             out.url = dest; out.posterURL = dest; out.width = pw; out.height = ph
             AppLog.info("壁纸", "竖屏壁纸命中本地缓存 像素=\(pw)x\(ph)，不下载")
             return out
         }
+        // 缓存文件在但不可解码（截断/坏图）：删掉重新下载。
+        if FileManager.default.fileExists(atPath: dest.path) {
+            try? FileManager.default.removeItem(at: dest)
+            AppLog.debug("壁纸", "竖屏壁纸缓存坏图已删除，重新下载")
+        }
         let urls = [item.url]  // 只拉 CNB 直链
         for (index, url) in urls.enumerated() {
             let started = Date()
-            var req = URLRequest(url: url, timeoutInterval: 25)
+            var req = URLRequest(url: url, timeoutInterval: 15)
             req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
                          forHTTPHeaderField: "User-Agent")
             guard let (tmp, resp) = try? await URLSession.shared.download(for: req),
@@ -1217,7 +1257,7 @@ extension WallpaperService {
             try? FileManager.default.removeItem(at: dest)
             guard (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil,
                   let (pw, ph) = imagePixelSize(dest), pw >= 1000, ph > pw,
-                  pw * ph <= 16_000_000 else {
+                  pw * ph <= 16_000_000, imageDecodable(dest) else {
                 AppLog.warn("壁纸", "竖屏壁纸像素不足，换下一条")
                 try? FileManager.default.removeItem(at: dest)
                 return nil
@@ -1234,7 +1274,8 @@ extension WallpaperService {
     }
 
     /// 竖屏静态壁纸：按机型表面比例接近+分类人物>动漫>风景
-    /// 排序试最多 4 条；成功后后台预取下一张落盘，切歌不等待。
+    /// 排序试最多 8 条（单条失败快速换下一条，不落抽帧长
+    /// 重试）；成功后后台预取下一张落盘，切歌不等待。
     func fetchPortraitStatic(excluding: Set<URL>,
                              surfaceAspect: Double) async -> WallpaperVideo? {
         let pool = await portraitPool()
@@ -1245,7 +1286,7 @@ extension WallpaperService {
         }
         let candidates = Self.playerStaticOrder(
             fresh.isEmpty ? pool : fresh, surfaceAspect: surfaceAspect)
-        for (index, item) in candidates.prefix(4).enumerated() {
+        for (index, item) in candidates.prefix(8).enumerated() {
             if Task.isCancelled { return nil }
             if let got = await Self.downloadPortrait(item) {
                 // 预取下一张（不抢当前显示，后台落盘）。

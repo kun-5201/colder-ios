@@ -312,6 +312,10 @@ final class PlaybackStore: ObservableObject {
     /// 取链代际：新点播/停播时 +1，在飞任务回来对不上就退。
     private var generation = 0
     private var loadTask: Task<Void, Never>?
+    /// 试听/直链失败兜底任务：必须可取消，切歌时与 loadTask
+    /// 一起取消（旧写法裸 Task 不取消，旧歌兜底继续跑 LX
+    /// 与当前歌抢 JS 队列，2026-12-19 日志旧代际丢弃）。
+    private var fallbackTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
     /// 当前这首歌的直链地址（代理重试用它重新拉流）。
     private var currentDirectURL: URL?
@@ -1172,6 +1176,8 @@ final class PlaybackStore: ObservableObject {
         pendingGeneration = nil
         loadTask?.cancel()
         loadTask = nil
+        fallbackTask?.cancel()
+        fallbackTask = nil
         lyricsTask?.cancel()
         lyricsTask = nil
         stallRecoveryTask?.cancel()
@@ -1303,7 +1309,11 @@ final class PlaybackStore: ObservableObject {
                 lines = try await resolver(track)
                 AppLog.debug("歌词", "歌词取到 \(lines.count) 行")
             } catch {
-                AppLog.warn("歌词", "歌词取失败：\(error.localizedDescription)")
+                if isCancellationError(error) {
+                    AppLog.debug("歌词", "歌词取已取消（切歌）")
+                } else {
+                    AppLog.warn("歌词", "歌词取失败：\(error.localizedDescription)")
+                }
                 lines = []
             }
             guard let self, gen == self.generation, self.currentTrack?.id == track.id else { return }
@@ -1361,6 +1371,10 @@ final class PlaybackStore: ObservableObject {
                         AppLog.info("取链", "官方取链成功 音质=\(info.quality) 地址=\(AppLog.safeURL(info.url)) 长度=\(info.url.absoluteString.count)")
                     }
                 } catch {
+                    if isCancellationError(error) || Task.isCancelled || gen != self.generation {
+                        AppLog.debug("取链", "官方取链已取消（切歌），旧代际收尾")
+                        return
+                    }
                     AppLog.warn("取链", "官方取链失败：\(error.localizedDescription)，转云盘匹配")
                     lastError = error
                     officialError = error
@@ -1387,6 +1401,10 @@ final class PlaybackStore: ObservableObject {
                     viaCloud = true
                     AppLog.info("取链-云盘", "命中 音质=\(hit.quality) 地址=\(AppLog.safeURL(hit.url)) 长度=\(hit.url.absoluteString.count)")
                 } catch {
+                    if isCancellationError(error) || Task.isCancelled || gen != self.generation {
+                        AppLog.debug("取链-云盘", "云盘匹配已取消（切歌），旧代际收尾")
+                        return
+                    }
                     AppLog.warn("取链-云盘", "未命中：\(error.localizedDescription)，转 LX 兜底")
                     // 云盘未命中不覆盖 lastError：最终报错仍报官方/LX 的原因。
                 }
@@ -1400,6 +1418,10 @@ final class PlaybackStore: ObservableObject {
                         AppLog.info("取链", "LX 取链成功 音质=\(info.quality) 地址=\(AppLog.safeURL(info.url)) 长度=\(info.url.absoluteString.count)")
                     }
                 } catch {
+                    if isCancellationError(error) || Task.isCancelled || gen != self.generation {
+                        AppLog.debug("取链", "LX 兜底已取消（切歌），旧代际收尾")
+                        return
+                    }
                     AppLog.error("取链", "LX 兜底也失败：\(error.localizedDescription)")
                     lastError = error
                 }
@@ -1702,7 +1724,7 @@ final class PlaybackStore: ObservableObject {
         AppLog.warn("播放", "\(reason)，转云盘/自定义源兜底整首 《\(track.title)》")
         errorMessage = "\(reason)，正在转自定义源找整首…"
         pendingGeneration = gen
-        Task { @MainActor in
+        fallbackTask = Task { @MainActor in
             var fallback: StreamInfo?
             var viaCloud = false
             if let cloud = self.cloudStreamResolver,
@@ -1771,7 +1793,7 @@ final class PlaybackStore: ObservableObject {
             AppLog.warn("播放", "官方直链播放失败（\(reason)），转云盘/自定义源兜底")
             errorMessage = "官方直链播放失败（\(reason)），正在转自定义源…"
             pendingGeneration = gen
-            Task { @MainActor in
+            fallbackTask = Task { @MainActor in
                 var fallback: StreamInfo?
                 var viaCloud = false
                 if let cloud = self.cloudStreamResolver,
