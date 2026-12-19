@@ -12,6 +12,9 @@ struct MeView: View {
     @EnvironmentObject private var state: ColderState
     @ObservedObject private var membership = MembershipStore.shared
     @ObservedObject private var conceptVip = KugouConceptVipStore.shared
+    @ObservedObject private var neteaseSign = NeteaseAutoSignStore.shared
+    @ObservedObject private var autoClaim = AutoClaimStore.shared
+    @ObservedObject private var platformClaim = PlatformAutoClaimStore.shared
     @State private var loginPlatform: Platform?
     /// 已登录点账号行打开账号信息页（不出二维码）；未登录/失效才走 loginPlatform 扫码。
     @State private var accountPlatform: Platform?
@@ -61,11 +64,16 @@ struct MeView: View {
                 }
 
                 Section {
+                    Toggle("自动领取", isOn: Binding(
+                        get: { autoClaim.enabled },
+                        set: { autoClaim.setEnabled($0) }))
                     conceptVipRows
+                    neteaseSignRows
+                    platformClaimRows
                 } header: {
-                    Text("酷狗概念版会员")
+                    Text("自动领取")
                 } footer: {
-                    Text("概念版只保留登录和听歌领会员，不再是独立平台。真实播放才累计今日时长，达标后走官方听歌领取；权益绑账号，概念版与酷狗 token 不通用，同账号时现有酷狗是否受益以领取后会员到期刷新为准。")
+                    Text("一个开关管全部：打开软件自动做酷狗概念版听歌领会员（真实播放累计、达标自动领取）、网易云签到（每日经验+云贝），并检查波点/汽水会员状态；当天已领/已签不重复，未登录跳过。波点每日领会员/看广告、汽水看广告解锁在各自官方 App 内，colder 无可接官方接口，点按钮去官方 App 真实观看领取。")
                 }
 
                 Section {
@@ -300,6 +308,8 @@ struct MeView: View {
             lastAccounts = state.auth.accounts
             membership.refresh(auth: state.auth)
             conceptVip.refresh()
+            neteaseSign.runIfNeeded(reason: "进我的页")
+            platformClaim.runIfNeeded(reason: "进我的页")
         }
         .onChange(of: state.auth.accounts) { accounts in
             // 登录成功（账号新增或换号）后自动查一次；登出清掉旧标签。
@@ -402,6 +412,65 @@ struct MeView: View {
         f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
         f.dateFormat = "yyyy-MM-dd HH:mm"
         return f.string(from: date)
+    }
+
+    @ViewBuilder
+    private var neteaseSignRows: some View {
+        let loggedIn = state.auth.isLoggedIn(.netease)
+        HStack(spacing: 12) {
+            PlatformIconView(platform: .netease, size: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(neteaseSign.signedToday ? "今日已签到" : "今日未签到")
+                Text(loggedIn ? "打开软件自动签到" : "未登录，点上方网易云音乐登录后自动签到")
+                    .font(.custom("Kun2017-Regular", size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if neteaseSign.busy { ProgressView() }
+        }
+        if !neteaseSign.message.isEmpty {
+            Text(neteaseSign.message)
+                .font(.custom("Kun2017-Regular", size: 12))
+                .foregroundStyle(.secondary)
+        }
+        Button(neteaseSign.signedToday ? "今日已签到" : "立即签到") {
+            neteaseSign.signNow()
+        }
+        .disabled(neteaseSign.busy || !loggedIn || neteaseSign.signedToday)
+    }
+
+    @ViewBuilder
+    private var platformClaimRows: some View {
+        // 波点/汽水：官方领取与看广告在官方 App 内，如实显示+入口。
+        HStack(spacing: 12) {
+            PlatformIconView(platform: .bodian, size: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("波点音乐会员")
+                Text(platformClaim.bodianMessage.isEmpty ? "打开软件自动检查" : platformClaim.bodianMessage)
+                    .font(.custom("Kun2017-Regular", size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        Button("去波点官方 App 领会员/看广告") {
+            platformClaim.openOfficialApp(.bodian)
+        }
+        HStack(spacing: 12) {
+            PlatformIconView(platform: .qishui, size: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("汽水音乐会员")
+                Text(platformClaim.qishuiMessage.isEmpty ? "打开软件自动检查" : platformClaim.qishuiMessage)
+                    .font(.custom("Kun2017-Regular", size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        Button("去汽水官方 App 看广告解锁") {
+            platformClaim.openOfficialApp(.qishui)
+        }
+        Button("刷新波点/汽水状态") {
+            platformClaim.refresh(reason: "手动刷新")
+        }
     }
 
     private func cloudRow(_ platform: Platform) -> some View {

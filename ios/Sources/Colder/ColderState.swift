@@ -76,7 +76,7 @@ final class ColderState: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: historyKey),
            let saved = try? JSONDecoder().decode([Track].self, from: data) {
             // 概念版已撤内容平台，旧历史里的概念版曲目不再显示。
-            history = saved.filter { $0.platform != .kugouLite }
+            history = saved
         }
         player.onTrackChanged = { [weak self] in
             Task { @MainActor in
@@ -249,7 +249,27 @@ final class ColderState: ObservableObject {
         async let mine = platforms.myPlaylists(for: platform)
         let (r, m) = await (rec, mine)
         if !r.isEmpty { recommendedPlaylists[platform] = r }
-        myPlaylists[platform] = m
+        if platform == .kugou {
+            // 酷狗概念版歌单合并到酷狗音乐（2026-12-19 用户定）：
+            // 概念版歌单接在酷狗歌单后面合并显示，行副标题标
+            // 「酷狗概念版」；同名不覆盖、两边都显示（去重按
+            // 平台+id，界面侧同口径）。概念版未登录只显示酷狗
+            // 歌单不报错；概念版拉取失败也不挡酷狗歌单。
+            var merged = m
+            if (ColderCredentials.fields(for: .kugouLite)["token"] ?? "").isEmpty {
+                AppLog.info("歌单", "概念版未登录，酷狗歌单不合并概念版歌单（酷狗 \(m.count) 个）")
+            } else {
+                let lite = await platforms.myPlaylists(for: .kugouLite)
+                var seen = Set(merged.map { "\($0.platform.rawValue)|\($0.id)" })
+                for pl in lite where seen.insert("\(pl.platform.rawValue)|\(pl.id)").inserted {
+                    merged.append(pl)
+                }
+                AppLog.info("歌单", "酷狗歌单合并概念版：酷狗 \(m.count) 个 + 概念版 \(lite.count) 个 = 显示 \(merged.count) 个")
+            }
+            myPlaylists[platform] = merged
+        } else {
+            myPlaylists[platform] = m
+        }
     }
 
     var playlistError: String? { platforms.lastPlaylistError }

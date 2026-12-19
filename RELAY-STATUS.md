@@ -40,3 +40,10 @@
 交付：commit d99dadf3，CI 50458845248 success，IPA colder-1.0.65-b74.ipa 5,899,189B SHA256 b6e214f0…b0990，包名app.sunrise9562.malachite5762，CNB colder-v1.0.65匿名整包一致，源Pages+raw双路1.0.65。
 微信通知：源live后发，prepare failed（会话过期），失败件 state/failed-sends/reply-colder-1065.json，需用户微信发消息刷新后补发。
 待真机验：概念版扫码登录与全功能、排行榜第一名封面、汽水补登录、酷狗删歌单、Apple删除提示、播放换源。静态/CI不是真机验证。
+
+## v1.0.66 (build75) 概念版只保留登录听歌领会员（2026-12-19 17:15 用户定）
+撤：概念版独立平台页及推荐/搜索/排行榜/漫游/歌单/云盘/喜欢/评论/CarPlay/壁纸平台/歌词来源/内容服务注册，旧历史概念版曲目过滤；枚举保留只为凭证/设备隔离与旧数据解码。
+保留/新增：「我的」酷狗概念版扫码登录（账号/凭证/设备隔离、Keychain、过期提示重扫）+ 概念版会员区（今日真实播放进度/180秒达标参考、服务端d_sec/等级、当月已领、概念版与现有酷狗到期、达标领取按钮、结果文案）；真实播放累计自动上报 diff_sec 到 /user/grade/info，领取走 /youth/v1/recharge/receive_vip_listen_song（source_id=90137,receive_day=当日）→/youth/v1/listen_song/upgrade_vip_reward，日志「概念版会员」记进度/达标/每步http/status/err/msg/回包键，不记凭证。权益绑账号、token不通用，同账号现有酷狗是否受益待真机领取后双查到期验证，不编造。
+交付：commit 0444ecb8，CI 50470377897/50470377488 success，artifact 17302778445，IPA colder-1.0.66-b75.ipa 5,932,981B SHA256 80bbc3ca…2b2f75，包名app.sunrise9562.malachite5762、1.0.66 build75，二进制含概念版会员/领取接口标记；CNB colder-v1.0.66匿名整包大小/SHA一致；源Pages+raw双路1.0.66 CNB直链 size5932981（源commit cd2a37cd）。
+微信通知：源live后发，prepare failed（会话过期），失败件 state/failed-sends/reply-colder-1066.json，保留不重复刷，需用户微信发消息刷新后补发。
+待真机验：概念版扫码登录、今日进度累计与上报、达标领取结果、会员到期、本月已领、现有酷狗同账号是否受益、内容面无概念版。静态/CI不是真机验证。

@@ -40,8 +40,9 @@ struct PlaylistsView: View {
 
     private var myPlaylists: [Playlist] {
         var seen = Set<String>()
+        // 去重按平台+id：酷狗与概念版同名歌单两边都显示不覆盖。
         return (state.myPlaylists[platform] ?? []).filter {
-            seen.insert($0.id + "|" + $0.name).inserted
+            seen.insert($0.platform.rawValue + "|" + $0.id).inserted
         }
     }
 
@@ -170,7 +171,7 @@ struct PlaylistsView: View {
             return false
         case .apple:
             return playlist.sid.hasPrefix("lib:")
-        case .kugou:
+        case .kugou, .kugouLite:
             return !playlist.name.contains("我喜欢")
                 && !playlist.name.contains("默认收藏")
         case .qishui:
@@ -247,7 +248,10 @@ struct PlaylistsView: View {
 
     @ViewBuilder
     private var myPlaylistsSection: some View {
-        if !state.auth.isLoggedIn(platform) {
+        // 酷狗页合并概念版歌单：酷狗未登录但概念版已登录时也显示。
+        let anyLoggedIn = state.auth.isLoggedIn(platform)
+            || (platform == .kugou && state.auth.isLoggedIn(.kugouLite))
+        if !anyLoggedIn {
             hintRow(icon: "person.crop.circle",
                     text: "登录\(platform.displayName)后查看我的歌单，去“我”页登录")
         } else if isLoading && myPlaylists.isEmpty {
@@ -398,7 +402,7 @@ struct PlaylistsView: View {
     }
 
     private func reload(force: Bool = false) async {
-        let key = "\(platform.rawValue):\(state.auth.isLoggedIn(platform))"
+        let key = "\(platform.rawValue):\(state.auth.isLoggedIn(platform)):\(platform == .kugou && state.auth.isLoggedIn(.kugouLite))"
         if !force && key == lastLoadKey { return }
         if reloadInFlight {
             // 已有一轮在跑：只记待刷新（切平台/强制刷新都要补一轮），
@@ -410,7 +414,7 @@ struct PlaylistsView: View {
         defer { reloadInFlight = false }
         var force = force
         while true {
-            let key = "\(platform.rawValue):\(state.auth.isLoggedIn(platform))"
+            let key = "\(platform.rawValue):\(state.auth.isLoggedIn(platform)):\(platform == .kugou && state.auth.isLoggedIn(.kugouLite))"
             if force || key != lastLoadKey {
                 lastLoadKey = key
                 isLoading = true

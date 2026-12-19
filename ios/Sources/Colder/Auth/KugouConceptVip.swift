@@ -15,6 +15,9 @@ import Combine
 //   当月已领：/youth/month/vip/record。
 // 历史公开规则为每日听歌 3 分钟领 1 天，现行门槛以官方回包为准，
 // 界面以 180 秒为达标参考、领取结果如实显示官方 status/err/msg。
+// 自动领取（2026-12-19 用户定）：开关默认开、可在会员区关；
+// 启动/进会员区/播放达标时自动检查领取，当天已领不重复领，
+// 自动领取失败 30 分钟冷却后下次触发再试，手动领取不受冷却限制。
 // 权益绑账号：概念版 token 与酷狗不通用；同账号时现有酷狗是否
 // 受益以真机领取后酷狗会员查询/取链为准，不同账号不互通。
 // 日志分类「概念版会员」：只记进度/达标/领取结果字段，不记凭证。
@@ -51,10 +54,15 @@ final class KugouConceptVipStore: ObservableObject {
     @Published private(set) var message = ""
     @Published private(set) var busy = false
     @Published private(set) var lastClaimDay = ""
+    /// 自动领取开关与网易签到共用一个（AutoClaimStore，默认开）。
+    var autoClaimEnabled: Bool { AutoClaimStore.shared.enabled }
 
     private var ledgerDay = ""
     private var reporting = false
     private var lastReportAt: Date?
+    /// 自动领取失败冷却（防每次触发刷接口）；手动领取不受限。
+    private var lastAutoAttemptAt: Date?
+    static let autoRetryCooldown: TimeInterval = 30 * 60
 
     var reachedTarget: Bool { todaySeconds >= Self.targetSeconds }
     var claimedToday: Bool { lastClaimDay == Self.todayKey() }
@@ -80,6 +88,9 @@ final class KugouConceptVipStore: ObservableObject {
             unreportedSeconds = d.integer(forKey: "colder.conceptVip.unreported")
         }
         lastClaimDay = d.string(forKey: "colder.conceptVip.lastClaimDay") ?? ""
+        if let t = d.object(forKey: "colder.conceptVip.lastAutoAttemptAt") as? Double, t > 0 {
+            lastAutoAttemptAt = Date(timeIntervalSince1970: t)
+        }
         saveLedger()
     }
 
@@ -89,7 +100,10 @@ final class KugouConceptVipStore: ObservableObject {
         d.set(todaySeconds, forKey: "colder.conceptVip.todaySeconds")
         d.set(unreportedSeconds, forKey: "colder.conceptVip.unreported")
         d.set(lastClaimDay, forKey: "colder.conceptVip.lastClaimDay")
+        d.set(lastAutoAttemptAt?.timeIntervalSince1970 ?? 0,
+              forKey: "colder.conceptVip.lastAutoAttemptAt")
     }
+
 
     private func rollDayIfNeeded() {
         let today = Self.todayKey()
@@ -116,10 +130,19 @@ final class KugouConceptVipStore: ObservableObject {
         saveLedger()
         AppLog.info("概念版会员", "今日听歌进度 \(before)s->\(todaySeconds)s 目标参考=\(Self.targetSeconds)s 达标=\(reachedTarget) 未上报=\(unreportedSeconds)s 来源平台=\(track.platform.displayName)《\(track.title)》")
         if before < Self.targetSeconds, reachedTarget {
-            AppLog.info("概念版会员", "今日听歌已达标参考 \(todaySeconds)s，可领取会员")
-            message = "今日听歌已达 \(todaySeconds / 60) 分钟，可领取会员"
+            AppLog.info("概念版会员", "今日听歌已达标参考 \(todaySeconds)s，\(autoClaimEnabled ? "自动领取" : "可手动领取")")
+            if !claimedToday {
+                message = autoClaimEnabled
+                    ? "今日听歌已达 \(todaySeconds / 60) 分钟，正在自动领取会员…"
+                    : "今日听歌已达 \(todaySeconds / 60) 分钟，可领取会员"
+            }
         }
-        reportIfNeeded(track: track)
+        if reachedTarget, autoClaimEnabled, !claimedToday {
+            // 播放达标自动领取（领取流程内先强制上报真实增量）。
+            maybeAutoClaim(reason: "播放达标")
+        } else {
+            reportIfNeeded(track: track)
+        }
     }
 
     /// 自动上报真实增量（节流 60 秒/攒满 60 秒；领取前强制上报）。
@@ -179,17 +202,76 @@ final class KugouConceptVipStore: ObservableObject {
             }
             MembershipStore.shared.refresh(platform: .kugouLite, force: true)
             MembershipStore.shared.refresh(platform: .kugou, force: true)
-            reportIfNeeded(force: true)
+            if autoClaimEnabled, reachedTarget, !claimedToday {
+                if autoCooldownRemaining() > 0 {
+                    AppLog.info("概念版会员", "进会员区自动领取冷却中 剩余=\(Int(autoCooldownRemaining()))s 今日实际=\(todaySeconds)s")
+                    reportIfNeeded(force: true)
+                } else {
+                    await performClaim(auto: true, reason: "进会员区")
+                }
+            } else {
+                if claimedToday {
+                    AppLog.info("概念版会员", "进会员区检查：今日已领取，不重复领取")
+                }
+                reportIfNeeded(force: true)
+            }
         }
     }
 
-    /// 达标领取：先强制上报真实增量，再走官方听歌领取+升级，
-    /// 最后刷新概念版与现有酷狗会员（同账号是否受益如实看结果）。
+    private func autoCooldownRemaining() -> TimeInterval {
+        guard let last = lastAutoAttemptAt else { return 0 }
+        return max(0, Self.autoRetryCooldown - Date().timeIntervalSince(last))
+    }
+
+    /// 自动领取检查：启动/播放达标/打开开关时调。
+    /// 未登录、未达标、今日已领、开关关、忙碌、冷却中都跳过并记日志。
+    func maybeAutoClaim(reason: String) {
+        rollDayIfNeeded()
+        guard autoClaimEnabled else {
+            AppLog.info("概念版会员", "自动领取跳过（\(reason)）：开关已关")
+            return
+        }
+        guard isLoggedIn else {
+            AppLog.info("概念版会员", "自动领取跳过（\(reason)）：概念版未登录 今日实际=\(todaySeconds)s 达标=\(reachedTarget)")
+            return
+        }
+        guard reachedTarget else {
+            AppLog.info("概念版会员", "自动领取跳过（\(reason)）：未达标 今日实际=\(todaySeconds)s 目标参考=\(Self.targetSeconds)s")
+            return
+        }
+        guard !claimedToday else {
+            AppLog.info("概念版会员", "自动领取跳过（\(reason)）：今日已领取，不重复领取")
+            return
+        }
+        guard !busy else {
+            AppLog.info("概念版会员", "自动领取跳过（\(reason)）：领取/刷新进行中")
+            return
+        }
+        let remain = autoCooldownRemaining()
+        guard remain <= 0 else {
+            AppLog.info("概念版会员", "自动领取跳过（\(reason)）：失败冷却中 剩余=\(Int(remain))s，可手动领取")
+            return
+        }
+        busy = true
+        message = "已达标，正在自动领取会员…"
+        AppLog.info("概念版会员", "自动领取触发（\(reason)）今日实际=\(todaySeconds)s")
+        Task { @MainActor in
+            defer { busy = false }
+            await performClaim(auto: true, reason: reason)
+        }
+    }
+
+    /// 手动达标领取（会员区按钮；不受自动冷却限制）。
     func claim() {
         rollDayIfNeeded()
         guard isLoggedIn else {
             message = "概念版未登录或已过期，点上方酷狗概念版重新扫码"
             AppLog.warn("概念版会员", "领取跳过：概念版未登录")
+            return
+        }
+        guard !claimedToday else {
+            message = "今日已领取，不重复领取"
+            AppLog.info("概念版会员", "手动领取跳过：今日已领取")
             return
         }
         guard reachedTarget else {
@@ -202,31 +284,44 @@ final class KugouConceptVipStore: ObservableObject {
         message = "正在上报听歌时长并领取…"
         Task { @MainActor in
             defer { busy = false }
-            if unreportedSeconds > 0 {
-                await report(diff: unreportedSeconds, track: nil)
-            }
-            let service = KugouAPIService(platform: .kugouLite)
-            let steps = await service.conceptClaimListenVip(receiveDay: Self.todayKey())
-            for s in steps {
-                AppLog.info("概念版会员", "领取步骤=\(s.step) 成功=\(s.ok) http=\(s.http) status=\(s.status) err=\(s.err) msg=\(s.msg) 回包键=\(s.keys)")
-            }
-            let anyOK = steps.contains { $0.ok }
-            if anyOK {
-                lastClaimDay = Self.todayKey()
-                saveLedger()
-                message = "领取请求已成功，正在刷新会员到期时间"
-            } else {
-                let last = steps.last
-                message = "领取未成功（\(last?.step ?? "无步骤") err=\(last?.err ?? 0)\(last?.msg.isEmpty == false ? "：\(last!.msg)" : "")），看日志「概念版会员」"
-            }
-            if let days = await service.conceptMonthClaimedDays() {
-                monthClaimedDays = days
-            }
-            // 同账号权益验证：概念版与现有酷狗各查一次到期，
-            // 不编造互通结论，界面/日志以两次查询结果为准。
-            MembershipStore.shared.refresh(platform: .kugouLite, force: true)
-            MembershipStore.shared.refresh(platform: .kugou, force: true)
-            AppLog.info("概念版会员", "领取流程结束 成功=\(anyOK) 今日实际=\(todaySeconds)s 当月已领=\(monthClaimedDays.map(String.init) ?? "未知") 已触发概念版+酷狗会员刷新")
+            await performClaim(auto: false, reason: "手动领取")
         }
+    }
+
+    /// 领取本体：先强制上报真实增量，再走官方听歌领取+升级，
+    /// 最后刷新概念版与现有酷狗会员（同账号是否受益如实看结果）。
+    /// 调用方负责 busy 置位/复位。自动领取失败记冷却时间。
+    private func performClaim(auto: Bool, reason: String) async {
+        if unreportedSeconds > 0 {
+            await report(diff: unreportedSeconds, track: nil)
+        }
+        let service = KugouAPIService(platform: .kugouLite)
+        let steps = await service.conceptClaimListenVip(receiveDay: Self.todayKey())
+        for s in steps {
+            AppLog.info("概念版会员", "领取步骤=\(s.step) 成功=\(s.ok) http=\(s.http) status=\(s.status) err=\(s.err) msg=\(s.msg) 回包键=\(s.keys)")
+        }
+        let anyOK = steps.contains { $0.ok }
+        if anyOK {
+            lastClaimDay = Self.todayKey()
+            lastAutoAttemptAt = nil
+            saveLedger()
+            message = auto ? "已自动领取今日会员，正在刷新到期时间"
+                           : "领取请求已成功，正在刷新会员到期时间"
+        } else {
+            if auto {
+                lastAutoAttemptAt = Date()
+                saveLedger()
+            }
+            let last = steps.last
+            message = "\(auto ? "自动领取" : "领取")未成功（\(last?.step ?? "无步骤") err=\(last?.err ?? 0)\(last?.msg.isEmpty == false ? "：\(last!.msg)" : "")）\(auto ? "，30 分钟后自动重试，也可手动领取" : "")，看日志「概念版会员」"
+        }
+        if let days = await service.conceptMonthClaimedDays() {
+            monthClaimedDays = days
+        }
+        // 同账号权益验证：概念版与现有酷狗各查一次到期，
+        // 不编造互通结论，界面/日志以两次查询结果为准。
+        MembershipStore.shared.refresh(platform: .kugouLite, force: true)
+        MembershipStore.shared.refresh(platform: .kugou, force: true)
+        AppLog.info("概念版会员", "领取流程结束 方式=\(auto ? "自动" : "手动") 触发=\(reason) 成功=\(anyOK) 今日实际=\(todaySeconds)s 当月已领=\(monthClaimedDays.map(String.init) ?? "未知") 已触发概念版+酷狗会员刷新")
     }
 }

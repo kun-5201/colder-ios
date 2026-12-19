@@ -16,6 +16,12 @@ struct ColderApp: App {
         // 全能签重签若剥掉受限权限，车机不会出图标、也不会连进来，
         // 日志里只有这行没有「车机已连接」即是被剥/未授权。
         AppLog.info("CarPlay", "启动检查 scene声明=有 entitlement=包内已嵌（重签后是否保留看车机连接日志）")
+        // 打开软件自动领取（2026-12-19 用户定）：酷狗概念版听歌达标
+        // 自动领会员 + 网易云自动签到。未登录/未达标/今日已领/已签
+        // 都静默跳过，只记日志不打扰。
+        Task { @MainActor in
+            AutoClaimStore.shared.runAll(reason: "打开软件")
+        }
     }
 
     var body: some Scene {
