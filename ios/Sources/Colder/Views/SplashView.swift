@@ -299,13 +299,10 @@ struct SplashView: View {
         var bag = (UserDefaults.standard.stringArray(forKey: Self.bagKey) ?? [])
             .filter { byURL[$0] != nil }
         if bag.isEmpty {
-            // 轮换优先 4K 加速池条目（CNB 直链），池不足才全池。
-            let accelerated = entries.filter {
-                $0.preview?.contains("wallpaper-splash-v1") == true
-            }
-            let source = accelerated.count >= 6 ? accelerated : entries
-            bag = source.map { $0.url }.shuffled()
-            AppLog.info("开幕", "轮换袋重新打乱 池=\(source.count)条\(accelerated.count >= 6 ? "（4K加速池）" : "")")
+            // 全池洗牌（v1.0.64：旧逻辑只转 12 条加速池，
+            // 开幕永远那几条）；加速条目仍在池内、预取照旧。
+            bag = entries.map { $0.url }.shuffled()
+            AppLog.info("开幕", "轮换袋重新打乱 全池=\(entries.count)条逐条不重复")
         }
         let last = UserDefaults.standard.string(forKey: Self.lastKey)
         // 袋首是上次播的且还有别的，换到袋尾防连续重复。
@@ -342,7 +339,7 @@ struct SplashView: View {
         }
         var seen = Set<String>()
         let deduped = entries.filter { seen.insert($0.url).inserted }
-        if let data = try? JSONEncoder().encode(Array(deduped.prefix(120))),
+        if let data = try? JSONEncoder().encode(Array(deduped.prefix(400))),
            let raw = String(data: data, encoding: .utf8) {
             UserDefaults.standard.set(raw, forKey: Self.poolKey)
             AppLog.info("开幕", "开幕视频池已缓存 \(deduped.count) 条完整条目（预览片+海报），下次启动轮换")

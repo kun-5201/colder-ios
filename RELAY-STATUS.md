@@ -19,3 +19,11 @@
 
 待真机验：快速连切歌不再刷 CancellationError 且停下那首整首起播、歌词不再误报超时、播放页壁纸速度、抽帧不再拖十几秒、QQ 上报刷屏减少、日志无完整直链。
 静态/CI 不是真机验证。
+
+## 交付结果（2026-12-19 09:23 CST）
+- 源码 commit 1cc08df4，CI run 50421042754 success，artifact 17282071245。
+- IPA colder-1.0.63-b72.ipa 5,812,540 B，SHA256 b68d00f0…cd0b6，包名 app.sunrise9562.malachite5762、版本 1.0.63 build72，二进制含取消/坏图新标记。
+- CNB colder-v1.0.63 上传成功，匿名整包下载大小/SHA 一致。
+- kun 软件源原地替换只显示 1.0.63，Pages+raw 双路实查均为 1.0.63 CNB 直链（size 5812540）。
+- 微信通知在源双路 live 后发，daemon.log 01:23 UTC reply-colder-1063.json sent（156 chars）。
+- 待真机验，勿当已修。

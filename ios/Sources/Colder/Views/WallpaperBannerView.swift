@@ -604,6 +604,28 @@ actor WallpaperService {
         }.shuffled()
     }
 
+    /// 横幅池洗牌（v1.0.64 修「还是那几张」）：旧逻辑池序
+    /// 固定+截前 240+序号每启动从 0，永远先看同一批。
+    /// 改全池参与、人物:动漫:风景=3:2:1 交织洗牌，
+    /// 序号持久化续走（ColderState），逐条不重复轮完。
+    nonisolated static func shuffledBannerPool(_ pool: [WallpaperVideo]) -> [WallpaperVideo] {
+        var queues: [[WallpaperVideo]] = [[], [], []]
+        for v in pool.shuffled() {
+            queues[min(max(categoryRank(v), 0), 2)].append(v)
+        }
+        let weights = [3, 2, 1]
+        var out: [WallpaperVideo] = []
+        out.reserveCapacity(pool.count)
+        while queues.contains(where: { !$0.isEmpty }) {
+            for rank in 0...2 {
+                for _ in 0..<weights[rank] where !queues[rank].isEmpty {
+                    out.append(queues[rank].removeFirst())
+                }
+            }
+        }
+        return out
+    }
+
     /// 播放器背景挑一张静态图：Looksets 海报/视频帧主路线，
     /// 条目失败只冷却该条换下一条，整源连败才短暂停，
     /// 哲风只用落盘缓存最后兜底、界面不显示。同一首歌只取
@@ -1705,7 +1727,7 @@ struct WallpaperBannerView: View {
                 // 服务层已按 Looksets 优先+分类排好，不再打乱
                 // 前段（旧逻辑把 MoeWalls 洗到最前、代理超时
                 // 拖起播）；横幅池上限 400 条够轮换，省内存。
-                state.wallpapers = Array(dedup.prefix(240))
+                state.wallpapers = WallpaperService.shuffledBannerPool(dedup)
                 let byHost = Dictionary(grouping: state.wallpapers) { $0.url.host ?? "-" }
                     .map { "\($0.key)=\($0.value.count)" }.sorted().joined(separator: " ")
                 AppLog.info("壁纸", "横幅池就绪 条数=\(state.wallpapers.count) 来源分布 \(byHost)")
@@ -1718,7 +1740,7 @@ struct WallpaperBannerView: View {
             try? await Task.sleep(nanoseconds: 30_000_000_000)
             let grown = await WallpaperService.shared.fetchVideos(surfaceAspect: Double(bannerWidth / bannerHeight))
             var seen2 = Set<URL>()
-            let dedup2 = Array(grown.filter { seen2.insert($0.url).inserted }.prefix(240))
+            let dedup2 = WallpaperService.shuffledBannerPool(grown.filter { seen2.insert($0.url).inserted })
             let oldPreview = state.wallpapers.filter { $0.previewURL != nil }.count
             let newPreview = dedup2.filter { $0.previewURL != nil }.count
             if newPreview > oldPreview + 10 {

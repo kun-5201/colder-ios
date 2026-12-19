@@ -1146,7 +1146,7 @@ extension WallpaperService {
 
     private func portraitManifestFile() -> URL? {
         catalogFile?.deletingLastPathComponent()
-            .appendingPathComponent("portrait-wallpaper-manifest.json")
+            .appendingPathComponent("portrait-wallpaper-manifest-v2.json")
     }
 
     private nonisolated static func portraitVideos(
@@ -1178,14 +1178,14 @@ extension WallpaperService {
         if let file = portraitManifestFile(),
            let data = try? Data(contentsOf: file),
            let manifest = try? JSONDecoder().decode(PortraitManifest.self, from: data),
-           manifest.items.count >= 12 {
+           manifest.version >= 2, manifest.items.count >= 1000 {
             let pool = Self.portraitVideos(from: manifest)
             ExtWallpaperCache.shared.raceSet("portrait-pool-v1", pool)
             AppLog.info("壁纸", "竖屏壁纸池本地清单就绪 \(pool.count)条（CNB加速直链，后台刷新清单）")
             Task { _ = await self.fetchPortraitManifest() }
             return pool
         }
-        if let manifest = await fetchPortraitManifest(), manifest.items.count >= 12 {
+        if let manifest = await fetchPortraitManifest(), manifest.items.count >= 1000 {
             let pool = Self.portraitVideos(from: manifest)
             ExtWallpaperCache.shared.raceSet("portrait-pool-v1", pool)
             AppLog.info("壁纸", "竖屏壁纸池清单联网就绪 \(pool.count)条（CNB加速直链）")
@@ -1273,25 +1273,71 @@ extension WallpaperService {
         return nil
     }
 
-    /// 竖屏静态壁纸：按机型表面比例接近+分类人物>动漫>风景
-    /// 排序试最多 8 条（单条失败快速换下一条，不落抽帧长
-    /// 重试）；成功后后台预取下一张落盘，切歌不等待。
+    // MARK: 竖屏洗牌袋（v1.0.64 修「还是那几张」）
+    // 旧逻辑每首歌按 比例档+分类+4K+已缓存 排序取第一名：
+    // 已下载的那几张永远排最前，预取下一张又把它顶进缓存，
+    // 3340 张里实际只转一小撮；且已用排除比的是本地文件
+    // 地址、池里是 CNB 地址，排除从未生效。改持久化洗牌袋：
+    // 全池逐张不重复，播完一轮才重新洗；重启保留进度；
+    // 人物:动漫:风景 = 3:2:1 交织，人物优先但三类都轮完，
+    // 人物 456 张内部也逐张轮，不只转前几张。
+    private static let portraitBagKey = "colder.portraitWallpaper.bag.v2"
+    private static let portraitLastKey = "colder.portraitWallpaper.last.v2"
+
+    private func portraitBagOrder(_ pool: [WallpaperVideo]) -> [String] {
+        var queues: [[String]] = [[], [], []]
+        for v in pool.shuffled() {
+            queues[min(max(Self.categoryRank(v), 0), 2)].append(v.url.lastPathComponent)
+        }
+        let weights = [3, 2, 1]
+        var bag: [String] = []
+        bag.reserveCapacity(pool.count)
+        while queues.contains(where: { !$0.isEmpty }) {
+            for rank in 0...2 {
+                for _ in 0..<weights[rank] where !queues[rank].isEmpty {
+                    bag.append(queues[rank].removeFirst())
+                }
+            }
+        }
+        return bag
+    }
+
+    /// 竖屏静态壁纸：洗牌袋逐张取（失败条目丢弃换下一张，
+    /// 最多试 8 张）；成功后预取袋首下一张落盘不弹出。
     func fetchPortraitStatic(excluding: Set<URL>,
                              surfaceAspect: Double) async -> WallpaperVideo? {
         let pool = await portraitPool()
         guard !pool.isEmpty else { return nil }
-        let fresh = pool.filter {
-            !excluding.contains($0.url)
-                && !ExtWallpaperCache.shared.isItemBroken($0.url.absoluteString)
-        }
-        let candidates = Self.playerStaticOrder(
-            fresh.isEmpty ? pool : fresh, surfaceAspect: surfaceAspect)
-        for (index, item) in candidates.prefix(8).enumerated() {
+        let byFile = Dictionary(pool.map { ($0.url.lastPathComponent, $0) },
+                                uniquingKeysWith: { first, _ in first })
+        // excluding 里混有本地文件地址与 CNB 地址，统一按文件名比。
+        let excludedFiles = Set(excluding.map { $0.lastPathComponent })
+        var bag = (UserDefaults.standard.stringArray(forKey: Self.portraitBagKey) ?? [])
+            .filter { byFile[$0] != nil }
+        let last = UserDefaults.standard.string(forKey: Self.portraitLastKey)
+        var tried = 0
+        while tried < 8 {
+            if bag.isEmpty {
+                bag = portraitBagOrder(pool)
+                if bag.count > 1, bag.first == last {
+                    bag.append(bag.removeFirst())
+                }
+                AppLog.info("壁纸", "竖屏洗牌袋重新洗牌 全池=\(pool.count)张 人物:动漫:风景=3:2:1交织")
+            }
+            let file = bag.removeFirst()
+            UserDefaults.standard.set(bag, forKey: Self.portraitBagKey)
+            guard let item = byFile[file],
+                  !excludedFiles.contains(file),
+                  file != last,
+                  !ExtWallpaperCache.shared.isItemBroken(item.url.absoluteString)
+            else { continue }
+            tried += 1
             if Task.isCancelled { return nil }
             if let got = await Self.downloadPortrait(item) {
-                // 预取下一张（不抢当前显示，后台落盘）。
-                if index + 1 < candidates.count {
-                    let next = candidates[index + 1]
+                UserDefaults.standard.set(file, forKey: Self.portraitLastKey)
+                let cat = ["人物", "动漫", "风景"][min(max(Self.categoryRank(item), 0), 2)]
+                AppLog.info("壁纸", "竖屏选图 编号=\(file) 分类=\(cat) 池=\(pool.count)张 袋剩余=\(bag.count) 重复=false")
+                if let nextFile = bag.first, let next = byFile[nextFile] {
                     Task.detached(priority: .utility) {
                         _ = await Self.downloadPortrait(next)
                     }

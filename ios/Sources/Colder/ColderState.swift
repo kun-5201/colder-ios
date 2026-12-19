@@ -22,7 +22,7 @@ final class ColderState: ObservableObject {
     @Published var history: [Track] = []
     @Published var recommendedPlaylists: [Platform: [Playlist]] = [:]
     @Published var myPlaylists: [Platform: [Playlist]] = [:]
-    @Published var wallpaperIndex = 0
+    @Published var wallpaperIndex = UserDefaults.standard.integer(forKey: "colder.wallpaperIndex.v2")
     @Published var wallpapers: [WallpaperVideo] = []
     @Published var showPlayer = false
     /// 开幕动画是否显示（启动 true，约 2.5 秒或点按后淡出）。
@@ -78,6 +78,8 @@ final class ColderState: ObservableObject {
             Task { @MainActor in
                 // 切歌换壁纸：歌播完、或手动上一首/下一首切歌，都走这里
                 self?.wallpaperIndex += 1
+                UserDefaults.standard.set(self?.wallpaperIndex ?? 0,
+                                          forKey: "colder.wallpaperIndex.v2")
             }
         }
     }
