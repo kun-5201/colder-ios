@@ -59,3 +59,12 @@
 交付：IPA colder-1.0.68-b77.ipa 5,988,986B SHA256 14b01533…c803，包名app.sunrise9562.malachite5762；CNB colder-v1.0.68匿名整包大小/SHA一致（接手任务实下复核）；源Pages+raw双路1.0.68 CNB直链。
 微信通知：源live后发，prepare failed会话过期，失败件 state/failed-sends/reply-colder-1068.json，需用户微信发消息刷新后补发。
 待真机验：概念版进度查询/达标自动领取/当月已领、汽水排行榜出榜、任何平台听歌累计。静态/CI不是真机验证。
+
+## v1.0.69 (build78) 领取加固+直达官方App+换号隔离（2026-12-19 20:28-20:44）
+背景：源上 v1.0.68；用户同意深挖波点/汽水官方领取路线，结论无可接接口（波点每日领/看广告、汽水看广告解锁都在官方 App 广告组件内，汽水 ExcitingVideoActivity；bodian-music-api 全端点无会员/任务，qishui-api 无福利/广告，官网无网页活动页）。用户追问听歌领会员：波点免费机制是新用户 90 天福利会员每天登录领、之后每天看 3 个短广告换 1 天，另有签到/任务/金币，均在官方 App 内、无可接接口/网页页；汽水看约 80 秒广告解锁全天畅听，网传签到/听歌 30 分钟打卡多为 SEO 站不可靠，不引用。不能按概念版同款接，不伪造广告观看。
+日志证据（colder-log-20261219-203151.log，1.0.68）：概念版 grade 查询 http=200 status=1（20:24-20:31 多次）、今日已领取不重复、汽水 vip=false、波点/汽水检查如实报无可接接口引导官方 App；概念版链路真机已通。
+换号根因（用户 20:34 报换号不自动领取）：今日已领取标记 colder.conceptVip.lastClaimDay 是全局单键不分账号，A 号领过误判 B 号今日已领，自动/手动领取全跳过；自动冷却、已上报秒数、服务端 d_sec/等级/当月已领同样全局，登录换号后无重跑检查。日志佐证：20:30 grade d_sec/等级换成另一账号后仍报今日已领取不重复。
+改：①领取加固（commit 8deea906：打卡与 grade 解耦、分片上报、成功判定只看领取步、失败显示官方 err/msg）。②直达官方 App（commit 529bc3f2：LSApplicationQueriesSchemes qishui/bodian，openOfficialApp 走 qishui:///bodian:// canOpenURL 判断，没装落 App Store 波点 id1541981555，日志记直达/未装）。③换号隔离（commit b5e8fa2f）：领取标记/冷却/已上报/服务端数据按概念版 userid 分账（colder.conceptVip.acct.<userid>.*），今日秒数是本机真实播放各账号未上报=今日实际-该账号已上报；概念版登录完成/退出立即切账重查，未领且达标自动领；服务端当月记录含今日判该账号已领；忙碌中换号结束后补跑；上报/领取/刷新途中换号结果不串账。旧全局账本不知归属不迁移领取/冷却/已上报。
+交付：CI 50488124446 success，artifact 17309841871；IPA colder-1.0.69-b78.ipa 5,998,424B SHA256 ef0248c7…be39fe5，包名 app.sunrise9562.malachite5762、1.0.69 build78、LSApplicationQueriesSchemes=[qishui,bodian]，二进制含直达/未装/分账/当月记录标记；CNB colder-v1.0.69 匿名整包大小/SHA 一致；kun 源原地替换只显示 1.0.69（源 commit 22b68426），Pages+raw 双路实查均为 1.0.69 CNB 直链 size5998424（CDN 传播中曾短暂回旧版，最终双路一致）。
+微信通知：源双路 live 后发，daemon.log 12:44 UTC prepare failed（会话过期），失败件 state/failed-sends/reply-colder-1069.json，需用户微信发消息刷新后补发。
+待真机验：换号后立即自动领取（未领达标）、切回旧号不重复领、直达波点/汽水官方 App、领取加固。静态/CI 不是真机验证。

@@ -8,8 +8,11 @@ import UIKit
 // - 波点（QQ 音乐概念版）：官方每日登录领取 + 看 3 个短广告换
 //   1 天会员，都在波点官方 App 内完成；colder 现有波点接口
 //   （bd-api.kuwo.cn）无会员校验、无领取/广告任务接口。
-// - 汽水：看广告解锁免费畅听在汽水官方 App 内完成；colder
-//   现有汽水接口只有 is_vip 会员状态查询，无领取/广告任务接口。
+// - 汽水：2026-12-19 反编译汽水音乐 22.1.0 安卓包找到官方
+//   每日免费会员领取接口 POST /luna/commerce/v2/apply_free_vip
+//   （RedeemApi.applyFreeVip 无参数，apply_status 0成功/3已领取），
+//   colder 打开软件自动领取；看广告解锁（advert/incentive）
+//   仍在官方 App 内真实观看，不伪造。
 // 边界：广告只能打开官方 App 由用户真实观看后领取，绝不伪造
 // 广告观看完成、不模拟回调刷奖励。colder 这边打开软件自动
 // 检查并显示两平台状态（登录/会员），点按钮去官方 App 走
@@ -55,16 +58,73 @@ final class PlatformAutoClaimStore: ObservableObject {
             bodianMessage = "未登录，先点上方波点音乐登录；每日领会员/看广告在波点官方 App 内"
             AppLog.info("自动领取", "波点检查（\(reason)）：未登录跳过")
         }
-        // 汽水：自动刷新 is_vip 状态；看广告解锁在官方 App 内。
+        // 汽水：自动领取每日免费会员（apply_free_vip），
+        // 当天领过不重复（按账号+日期记，换号不串账）；
+        // 看广告解锁仍去官方 App 真实观看。
         if loggedIn(.qishui) {
             MembershipStore.shared.refresh(platform: .qishui, force: true)
-            let snap = MembershipStore.shared.snapshots[.qishui]
-            qishuiMessage = "已登录，会员状态：\(snap?.label ?? "查询中")。看广告解锁免费畅听在汽水官方 App 内，colder 无可接官方接口；点下方去官方 App 真实观看领取，回来自动刷新"
-            AppLog.info("自动领取", "汽水检查（\(reason)）：已登录，已刷新会员状态=\(snap?.label ?? "未知")，广告解锁无可接接口，引导官方 App")
+            claimQishuiFreeVip(reason: reason)
         } else {
-            qishuiMessage = "未登录，先点上方汽水音乐登录；看广告解锁在汽水官方 App 内"
+            qishuiMessage = "未登录，先点上方汽水音乐登录；登录后打开软件自动领取每日免费会员"
             AppLog.info("自动领取", "汽水检查（\(reason)）：未登录跳过")
         }
+    }
+
+    private var qishuiClaiming = false
+    private var qishuiLastFailAt: Date?
+
+    private func claimQishuiFreeVip(reason: String) {
+        let uid = ColderCredentials.fields(for: .qishui)["userId"] ?? ""
+        let day = Self.dayKey()
+        let doneKey = "colder.qishuiFreeVip.done.\(uid).\(day)"
+        if UserDefaults.standard.bool(forKey: doneKey) {
+            qishuiMessage = "今日免费会员已领取。看广告解锁畅听仍可点下方去汽水官方 App 真实观看"
+            AppLog.info("自动领取", "汽水检查（\(reason)）：今日已领取，不重复")
+            return
+        }
+        if let t = qishuiLastFailAt, Date().timeIntervalSince(t) < 1800 {
+            AppLog.info("自动领取", "汽水领取冷却中（\(reason)），跳过")
+            return
+        }
+        guard !qishuiClaiming else { return }
+        qishuiClaiming = true
+        qishuiMessage = "正在自动领取汽水每日免费会员…"
+        Task { @MainActor in
+            defer { qishuiClaiming = false }
+            do {
+                let r = try await QishuiAPIService().applyFreeVip()
+                switch r.status {
+                case 0:
+                    UserDefaults.standard.set(true, forKey: doneKey)
+                    qishuiMessage = "汽水每日免费会员领取成功\(r.toast.isEmpty ? "" : "：\(r.toast)")"
+                    MembershipStore.shared.refresh(platform: .qishui, force: true)
+                case 3:
+                    UserDefaults.standard.set(true, forKey: doneKey)
+                    qishuiMessage = "今日免费会员已领取\(r.toast.isEmpty ? "" : "：\(r.toast)")"
+                case 13:
+                    qishuiMessage = "汽水免费会员不在活动期\(r.toast.isEmpty ? "" : "：\(r.toast)")；看广告解锁可去官方 App"
+                    qishuiLastFailAt = Date()
+                case 2:
+                    qishuiMessage = "汽水免费会员设备领取达上限\(r.toast.isEmpty ? "" : "：\(r.toast)")"
+                    qishuiLastFailAt = Date()
+                default:
+                    qishuiMessage = "汽水免费会员领取未成功（状态\(r.status)\(r.toast.isEmpty ? "" : "：\(r.toast)")），稍后自动重试"
+                    qishuiLastFailAt = Date()
+                }
+                AppLog.info("自动领取", "汽水 apply_free_vip 结果 status=\(r.status) toast=\(r.toast)")
+            } catch {
+                qishuiLastFailAt = Date()
+                qishuiMessage = "汽水免费会员自动领取失败：\(error.localizedDescription)"
+                AppLog.warn("自动领取", "汽水 apply_free_vip 失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private static func dayKey() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd"
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        return f.string(from: Date())
     }
 
     /// 直达官方 App 看广告领会员（真实观看）；没装官方 App 时落 App Store。

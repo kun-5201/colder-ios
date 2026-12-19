@@ -1219,6 +1219,28 @@ extension QishuiAPIService {
         AppLog.info("汽水", "发评论回包键=\(d.keys.sorted().joined(separator: ","))")
     }
 
+    /// 汽水免费会员领取（2026-12-19 反编译汽水音乐 22.1.0 安卓包
+    /// com.luna.music 找到）：RedeemApi.applyFreeVip() 无参数，
+    /// POST api.qishui.com/luna/commerce/v2/apply_free_vip。
+    /// 无凭证实测回 status_code=1000003「未登录」；回包
+    /// apply_status：0 成功 / 1 风控 / 2 设备达上限 / 3 今日已领取 /
+    /// 13 不在活动期（ApplyFreeVipStatus 枚举实证），另有 toast。
+    /// 走网页 cookie 同 pc 路；这是官方每日免费会员领取，
+    /// 不是广告解锁（advert/incentive 仍须官方 App 真实观看）。
+    func applyFreeVip() async throws -> (status: Int, toast: String) {
+        guard hasWebSession else {
+            throw colderError("汽水领取免费会员需网页登录，请点「网页登录汽水」补全登录后自动领取",
+                              code: Self.webLoginRequiredCode)
+        }
+        let obj = try await qishuiPC(path: "/luna/commerce/v2/apply_free_vip", body: [:])
+        let data = cdDict(obj, "data")
+        let status = cdInt(obj, "apply_status") != 0 || obj["apply_status"] != nil
+            ? cdInt(obj, "apply_status") : cdInt(data, "apply_status")
+        let toast = cdStr(obj, "toast").isEmpty ? cdStr(data, "toast") : cdStr(obj, "toast")
+        AppLog.info("自动领取", "汽水 apply_free_vip apply_status=\(status) toast=\(toast) 键=\(obj.keys.sorted().joined(separator: ",")) data键=\(data.keys.sorted().joined(separator: ","))")
+        return (status, toast)
+    }
+
     func reportListening(track: Track, seconds: Int) async throws {
         guard isLoggedIn || hasWebSession else {
             throw colderError("汽水未登录，听歌时长不上报")
