@@ -32,7 +32,7 @@ enum CloudDiskResolver {
     // MARK: 平台与登录态
 
     static func supports(_ platform: Platform) -> Bool {
-        platform == .netease || platform == .kugou || platform == .qq
+        platform == .netease || platform == .kugou || platform == .kugouLite || platform == .qq
     }
 
     /// 登录态只看凭证在不在（与各服务取链同款判断）；凭证值不外泄、不进日志。
@@ -40,8 +40,8 @@ enum CloudDiskResolver {
         switch platform {
         case .netease:
             return !(ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? "").isEmpty
-        case .kugou:
-            return !(ColderCredentials.fields(for: .kugou)["token"] ?? "").isEmpty
+        case .kugou, .kugouLite:
+            return !(ColderCredentials.fields(for: platform)["token"] ?? "").isEmpty
         case .qq:
             return !(ColderCredentials.fields(for: .qq)["musickey"] ?? "").isEmpty
         default:
@@ -54,7 +54,7 @@ enum CloudDiskResolver {
         let raw: String
         switch platform {
         case .netease: raw = ColderCredentials.fields(for: .netease)["MUSIC_U"] ?? ""
-        case .kugou: raw = ColderCredentials.fields(for: .kugou)["token"] ?? ""
+        case .kugou, .kugouLite: raw = ColderCredentials.fields(for: platform)["token"] ?? ""
         case .qq: raw = ColderCredentials.fields(for: .qq)["musickey"] ?? ""
         default: raw = ""
         }
@@ -108,7 +108,7 @@ enum CloudDiskResolver {
         let entry: CacheEntry
         switch platform {
         case .netease: entry = try await loadNetease()
-        case .kugou: entry = try await loadKugou()
+        case .kugou, .kugouLite: entry = try await loadKugou(platform: platform)
         case .qq: entry = try await loadQQ()
         default: throw colderError("\(platform.displayName)没有可用的网盘接口")
         }
@@ -141,8 +141,8 @@ enum CloudDiskResolver {
                           fetchedAt: Date(), tracks: tracks)
     }
 
-    private static func loadKugou() async throws -> CacheEntry {
-        let service = KugouAPIService()
+    private static func loadKugou(platform: Platform) async throws -> CacheEntry {
+        let service = KugouAPIService(platform: platform)
         var tracks: [Track] = []
         var kugouIDs: [String: (albumAudioId: Int, audioId: Int)] = [:]
         var seen = Set<String>()
@@ -154,7 +154,7 @@ enum CloudDiskResolver {
                 // 已拉到的保留（照网易）：切歌取消/中途失败不整单丢弃
                 // 重拉，云盘腿先拿已拉部分匹配。
                 if tracks.isEmpty { throw error }
-                AppLog.warn("云盘", "酷狗云盘第\(page)页失败，保留已拉 \(tracks.count) 首：\(error.localizedDescription)")
+                AppLog.warn("云盘", "\(platform.displayName)云盘第\(page)页失败，保留已拉 \(tracks.count) 首：\(error.localizedDescription)")
                 break
             }
             for song in batch {
@@ -166,7 +166,7 @@ enum CloudDiskResolver {
             }
             if batch.count < 50 { break }
         }
-        return CacheEntry(fingerprint: identityFingerprint(.kugou),
+        return CacheEntry(fingerprint: identityFingerprint(platform),
                           fetchedAt: Date(), tracks: tracks, kugouIDs: kugouIDs)
     }
 
@@ -226,13 +226,13 @@ enum CloudDiskResolver {
             let info = try await QQMusicAPIService().streamURL(for: cloudTrack)
             AppLog.info("云盘", "QQ 云盘取链成功 音质=\(info.quality) 地址=\(AppLog.safeURL(info.url))")
             return (info.url, info.quality)
-        case .kugou:
-            let ids = cachedEntry(.kugou)?.kugouIDs[hit.sid.uppercased()]
-            let url = try await KugouAPIService().cloudStreamURL(
+        case .kugou, .kugouLite:
+            let ids = cachedEntry(platform)?.kugouIDs[hit.sid.uppercased()]
+            let url = try await KugouAPIService(platform: platform).cloudStreamURL(
                 hash: hit.sid, name: hit.title,
                 albumAudioId: ids?.albumAudioId ?? 0, audioId: ids?.audioId ?? 0)
             // 云盘文件实际档位未知，quality 回空串，不硬编 flac。
-            AppLog.info("云盘", "酷狗云盘取链成功 地址=\(AppLog.safeURL(url))")
+            AppLog.info("云盘", "\(platform.displayName)云盘取链成功 地址=\(AppLog.safeURL(url))")
             return (url, "")
         default:
             throw colderError("\(platform.displayName)没有可用的网盘接口")

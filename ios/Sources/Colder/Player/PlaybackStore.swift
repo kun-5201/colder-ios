@@ -97,9 +97,13 @@ enum ListeningSyncStore {
         UserDefaults.standard.set(text, forKey: statusKey(p))
     }
     private static var draining = false
+    private static func failCountKey(_ p: Platform) -> String { "colder.listening.failCount.\(p.rawValue)" }
     /// 逐条上报待同步队列；成功记累计并出队，失败保留并对该
-    /// 平台退避 10 分钟再试（QQ 500003/酷狗熔断不再每首刷请求，
-    /// 秒数也不丢）。reporter 由 PlaybackStore.bind 接 registry。
+    /// 平台指数退避（10 分→30 分→2 小时→6 小时封顶，QQ
+    /// 500003 通道被拒是确定性失败，2026-12-19 日志同一笔
+    /// 723s 每 10 分钟刷一次共 11 次；退避拉长+日志只首次
+    /// WARN、后续 DEBUG，秒数不丢、通道恢复后自动补报）。
+    /// reporter 由 PlaybackStore.bind 接 registry。
     @MainActor
     static func drain(reporter: @escaping (Track, Int) async throws -> Void) {
         guard !draining else { return }
@@ -119,14 +123,19 @@ enum ListeningSyncStore {
                     let synced = syncedSeconds(p) + entry.seconds
                     UserDefaults.standard.set(synced, forKey: syncedKey(p))
                     UserDefaults.standard.removeObject(forKey: retryKey(p))
+                    UserDefaults.standard.removeObject(forKey: failCountKey(p))
                     AppLog.info("听歌时长", "\(p.displayName)《\(entry.track.title)》上报成功 \(entry.seconds)s，累计已同步 \(synced)s")
                     list.remove(at: i)
                     save(list)
                     refreshStatus(p)
                 } catch {
+                    let fails = UserDefaults.standard.integer(forKey: failCountKey(p)) + 1
+                    UserDefaults.standard.set(fails, forKey: failCountKey(p))
+                    let backoff: TimeInterval = [600, 1800, 7200, 21600][min(fails - 1, 3)]
                     UserDefaults.standard.set(
-                        Date().timeIntervalSince1970 + 600, forKey: retryKey(p))
-                    AppLog.warn("听歌时长", "\(p.displayName)《\(entry.track.title)》上报失败 \(entry.seconds)s 保留待重试：\(error.localizedDescription)")
+                        Date().timeIntervalSince1970 + backoff, forKey: retryKey(p))
+                    let msg = "\(p.displayName)《\(entry.track.title)》上报失败 \(entry.seconds)s 保留待重试（第\(fails)次失败，退避\(Int(backoff / 60))分钟）：\(error.localizedDescription)"
+                    if fails == 1 { AppLog.warn("听歌时长", msg) } else { AppLog.debug("听歌时长", msg) }
                     refreshStatus(p)
                     i += 1
                 }
@@ -220,6 +229,10 @@ final class PlaybackStore: ObservableObject {
     var cloudStreamResolver: ((Track) async throws -> (url: URL, quality: String))?
     /// LX 自定义源兜底：总协调接线 `LXFallback.resolve(track:)`。
     var lxStreamResolver: ((Track) async throws -> StreamInfo)?
+    /// 播放实测失败后换源重取：排除已失败的链，逐源往下试
+    /// （总协调接线 `LXFallback.resolve(track:excludingURLs:)`）。
+    /// 未接线时回落 lxStreamResolver 并靠同链守门防原地打转。
+    var lxRetryResolver: ((Track, Set<String>) async throws -> StreamInfo)?
     /// 听歌时长同步：实际收听秒数上报平台账号（bind 时接 registry）。
     var listeningReporter: ((Track, Int) async throws -> Void)?
     /// 喜欢同步（锁屏/灵动岛收藏星用，bind 时接 registry）。
@@ -325,6 +338,12 @@ final class PlaybackStore: ObservableObject {
     private var proxyTried = false
     /// 官方直链播放实测失败后转云盘/LX 只试一次，防循环。
     private var officialFailureFallbackTried = false
+    /// LX/云盘链播放实测失败（Cannot Open 等）换源重取轮次，
+    /// 每首最多 2 轮（2026-12-19 日志：LX 链探活 206 却播不
+    /// 开、代理同链也失败后直接停住，共 6 次）。已失败链记
+    /// 集合传给重取解析器排除，绝不无限重试同一条死链。
+    private var streamRetryRound = 0
+    private var failedStreamURLs: Set<String> = []
     /// 当前直链是否来自云盘匹配（云盘 CDN 域名任意，代理重试按 LX 同款
     /// 不限域名放行，不能按平台白名单拦）。
     private var isFromCloud = false
@@ -1062,7 +1081,7 @@ final class PlaybackStore: ObservableObject {
                      forHTTPHeaderField: "User-Agent")
         let referers: [Platform: String] = [
             .netease: "https://music.163.com/", .qq: "https://y.qq.com/",
-            .kugou: "https://www.kugou.com/", .qishui: "https://music.douyin.com/",
+            .kugou: "https://www.kugou.com/", .kugouLite: "https://www.kugou.com/", .qishui: "https://music.douyin.com/",
             .bodian: "https://www.kuwo.cn/", .apple: "https://music.apple.com/",
             .lx: "https://music.163.com/"]
         if let r = referers[track.platform] {
@@ -1151,6 +1170,8 @@ final class PlaybackStore: ObservableObject {
         currentDirectURL = nil
         proxyTried = false
         officialFailureFallbackTried = false
+        streamRetryRound = 0
+        failedStreamURLs = []
         lastFailedItemID = nil
         currentTrack = nil
         queue = []
@@ -1260,6 +1281,8 @@ final class PlaybackStore: ObservableObject {
         currentDirectURL = nil
         proxyTried = false
         officialFailureFallbackTried = false
+        streamRetryRound = 0
+        failedStreamURLs = []
         lastFailedItemID = nil
         nowPlaying.writeNowPlaying()
 
@@ -1784,6 +1807,61 @@ final class PlaybackStore: ObservableObject {
             AppLog.warn("播放", "直链播放失败，自动走音频代理重试一次 source=\(source) 地址=\(AppLog.safeURL(direct))")
             let proxyURL = proxyLoader.proxyURL(for: direct, source: source)
             startPlayback(url: proxyURL, track: track, gen: gen, resumeAt: currentTime)
+            return
+        }
+        if (isFromLX || isFromCloud), streamRetryRound < 2,
+           lxRetryResolver != nil || lxStreamResolver != nil {
+            // LX/云盘链实测播不开（Cannot Open -11828 等）且代理
+            // 同链也失败：排除这条死链换源重取，最多 2 轮，不停住
+            // 也不无限重试。缓存里若存了这条死链文件一并删掉。
+            streamRetryRound += 1
+            let round = streamRetryRound
+            if let direct = currentDirectURL {
+                failedStreamURLs.insert(direct.absoluteString)
+            }
+            let excluded = failedStreamURLs
+            let reason = error?.localizedDescription ?? "未知错误"
+            let resumeAt = currentTime
+            let cacheKey = ColderDiskCache.audioKey(
+                platform: track.platform.rawValue, id: track.sid,
+                quality: AudioQuality.current.rawValue)
+            ColderDiskCache.removeAudio(key: cacheKey)
+            AppLog.warn("播放", "链播放失败（\(reason)）且代理已试，排除死链换源重取 第\(round)/2轮 已排除=\(excluded.count)条 《\(track.title)》")
+            errorMessage = "播放失败（\(reason)），正在换源重试（第\(round)/2次）…"
+            pendingGeneration = gen
+            fallbackTask = Task { @MainActor in
+                var fallback: StreamInfo?
+                var resolveError: Error?
+                do {
+                    if let retry = self.lxRetryResolver {
+                        fallback = try await retry(track, excluded)
+                    } else if let lx = self.lxStreamResolver {
+                        fallback = try await lx(track)
+                    }
+                } catch { resolveError = error }
+                guard gen == self.generation, self.currentTrack?.id == track.id else {
+                    AppLog.info("播放", "旧代际换源重取丢弃 gen=\(gen) 当前=\(self.generation)")
+                    return
+                }
+                guard let fallback, !excluded.contains(fallback.url.absoluteString) else {
+                    self.pendingGeneration = nil
+                    self.isPlaying = false
+                    let why = resolveError?.localizedDescription
+                        ?? (fallback == nil ? "无可用地址" : "重取仍是同一条死链")
+                    AppLog.error("播放", "换源重取第\(round)轮失败，停住：\(why)")
+                    self.errorMessage = "播放失败：\(reason)，换源也取不到可播地址（\(why)），点按重试"
+                    self.nowPlaying.writeNowPlaying()
+                    return
+                }
+                self.streamQuality = fallback.quality
+                self.isFromLX = fallback.fromLX
+                self.isFromCloud = false
+                self.proxyTried = false
+                AppLog.info("播放", "换源重取第\(round)轮拿到新链 地址=\(AppLog.safeURL(fallback.url))，起播")
+                self.startPlayback(url: fallback.url, track: track, gen: gen,
+                                   resumeAt: resumeAt)
+                self.errorMessage = "上一条链播放失败，已换源重试（第\(round)/2次）"
+            }
             return
         }
         if !isFromLX, !isFromCloud, !officialFailureFallbackTried {

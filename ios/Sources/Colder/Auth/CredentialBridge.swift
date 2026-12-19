@@ -37,14 +37,16 @@ final class ColderCredentialBridge: ColderCredentialProvider {
                 "musicid": c.musicid,
                 "cookie": AuthHTTP.cookieHeader(jar),
             ]
-        case .kugou:
-            guard let c: KugouAuth.Credential = ColderKeychain.load(KugouAuth.Credential.self, for: .kugou) else { return [:] }
+        case .kugou, .kugouLite:
+            // 酷狗与酷狗概念版凭证分开存（Keychain account=平台
+            // rawValue），token 不通用，绝不串路读。
+            guard let c: KugouAuth.Credential = ColderKeychain.load(KugouAuth.Credential.self, for: platform) else { return [:] }
             return [
                 "token": c.token,
                 "userid": c.userid,
                 "vip_type": String(c.vipType),
                 "vip_token": c.vipToken,
-                "cookie": KugouAuth.cookieHeader(),
+                "cookie": KugouAuth.cookieHeader(platform: platform),
             ]
         case .qishui:
             guard let c: QishuiAuth.Credential = ColderKeychain.load(QishuiAuth.Credential.self, for: .qishui) else { return [:] }
@@ -85,9 +87,24 @@ final class ColderCredentialBridge: ColderCredentialProvider {
             auth.setAccount(.init(platform: .qq, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.vipLabel))
             restored.append(Platform.qq.displayName)
         }
-        if let c: KugouAuth.Credential = ColderKeychain.load(KugouAuth.Credential.self, for: .kugou), !c.token.isEmpty {
-            auth.setAccount(.init(platform: .kugou, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.vipType > 0 ? "VIP" : nil))
-            restored.append(Platform.kugou.displayName)
+        for platform in [Platform.kugou, .kugouLite] {
+            if let c: KugouAuth.Credential = ColderKeychain.load(KugouAuth.Credential.self, for: platform), !c.token.isEmpty {
+                auth.setAccount(.init(platform: platform, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: c.vipType > 0 ? "VIP" : nil))
+                restored.append(platform.displayName)
+                // 启动恢复后后台校验登录态（user_verify）：明确失效
+                // 标过期提示重扫码；未知（网络等）不踢登录态。校验
+                // 期间用户已重登换了 token 时不误标（比对 token）。
+                let tokenAtRestore = c.token
+                Task { @MainActor in
+                    let valid = await KugouAPIService(platform: platform).verifyLoginValid()
+                    AppLog.info("登录", "\(platform.displayName) 启动恢复校验 user_verify=\(valid.map { $0 ? "有效" : "失效" } ?? "未知（不踢登录态）")")
+                    guard valid == false,
+                          let now: KugouAuth.Credential = ColderKeychain.load(KugouAuth.Credential.self, for: platform),
+                          now.token == tokenAtRestore else { return }
+                    auth.markStale(platform)
+                    AppLog.warn("登录", "\(platform.displayName) 登录已过期，已标过期，请到「我的」点该行重新扫码登录")
+                }
+            }
         }
         if let c: QishuiAuth.Credential = ColderKeychain.load(QishuiAuth.Credential.self, for: .qishui),
            !c.ticket.isEmpty || !(c.webSessionId ?? "").isEmpty {
@@ -118,7 +135,7 @@ final class ColderCredentialBridge: ColderCredentialProvider {
         switch platform {
         case .netease: NeteaseAuth().logout(auth: auth)
         case .qq: QQAuth().logout(auth: auth)
-        case .kugou: KugouAuth().logout(auth: auth)
+        case .kugou, .kugouLite: KugouAuth(platform: platform).logout(auth: auth)
         case .qishui: QishuiAuth().logout(auth: auth)
         case .bodian: BodianAuth().logout(auth: auth)
         case .apple:

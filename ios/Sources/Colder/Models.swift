@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - 平台
 enum Platform: String, CaseIterable, Identifiable, Codable {
-    case netease, qq, kugou, qishui, bodian, apple, lx
+    case netease, qq, kugou, kugouLite, qishui, bodian, apple, lx
 
     var id: String { rawValue }
 
@@ -12,6 +12,7 @@ enum Platform: String, CaseIterable, Identifiable, Codable {
         case .netease: return "网易云音乐"
         case .qq: return "QQ音乐"
         case .kugou: return "酷狗音乐"
+        case .kugouLite: return "酷狗概念版"
         case .qishui: return "汽水音乐"
         case .bodian: return "波点音乐"
         case .apple: return "Apple Music"
@@ -35,8 +36,10 @@ struct Track: Identifiable, Hashable, Codable {
     var duration: TimeInterval
     /// 取链时源声明的最高质量，如 "flac" / "320k" / "128k"
     var quality: String?
-    /// 平台附加 id（酷狗 mixsongid，评论接口要用）；其余平台 nil。
+    /// 平台附加 id（酷狗 mixsongid=album_audio_id，评论/取链要用）；其余平台 nil。
     var extraId: String? = nil
+    /// 酷狗专辑 id（/v5/url 的 album_id）；其余平台 nil。旧缓存无此键时解码为 nil。
+    var albumId: String? = nil
 
     init(sid: String, platform: Platform, title: String, artist: String, album: String = "", coverURL: URL? = nil, duration: TimeInterval = 0, quality: String? = nil) {
         self.sid = sid

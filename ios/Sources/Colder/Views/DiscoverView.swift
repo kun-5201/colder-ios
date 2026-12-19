@@ -21,7 +21,7 @@ struct DiscoverView: View {
     /// 服务层记下的真实失败原因（带接口+业务码时原样显示）。
     @State private var loadError: String?
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .kugouLite, .qishui, .bodian, .apple]
 
     private var tracks: [Track] {
         state.recommendations[platform] ?? []

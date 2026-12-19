@@ -25,10 +25,12 @@ final class AppleMusicAPIService: PlatformService {
 
     private func catalog(_ path: String, method: String = "GET",
                          body: Data? = nil, userTokenRequired: Bool = false,
-                         allowAuthRetry: Bool = true)
+                         allowAuthRetry: Bool = true,
+                         forceWebDevToken: Bool = false)
         async -> (obj: [String: Any]?, status: Int) {
         for attempt in 0..<2 {
-            let devToken = await auth.developerToken(skipPasted: attempt == 1)
+            let devToken = await auth.developerToken(
+                skipPasted: attempt == 1 || forceWebDevToken)
             guard !devToken.isEmpty else {
                 lastCatalogError = "开发者 token 拿不到（公开网页 token 现抠失败）"
                 return (nil, 0)
@@ -80,6 +82,42 @@ final class AppleMusicAPIService: PlatformService {
             return (ColderHTTP.jsonObject(data), resp.statusCode)
         }
         return (nil, 0)
+    }
+
+    /// 资料库写接口（新建/删除/加歌/喜欢）统一入口：必须带
+    /// Music-User-Token；回 401/403 先刷新授权现取新 token 重试
+    /// 一次（旧 token 过期或与当前开发者 token 不配对时靠它救），
+    /// 仍被拒且有自贴开发者 token 时再换公开网页 token 配对现取
+    /// 重试一次。只重试被拒的请求，不会重复建歌单/重复加歌。
+    /// 注意删除歌单：Apple 官方 API 本就不支持删资料库歌单，
+    /// DELETE 恒回 401（2026-12-19 真机：删除前 5 秒资料库读取
+    /// 200、token 有效，删除仍 401），刷新重试是为排除 token
+    /// 过期并留日志证据，仍 401 就如实提示去官方 App 删。
+    private func libraryWrite(_ path: String, method: String,
+                              body: Data? = nil) async -> Int {
+        var (_, status) = await catalog(path, method: method, body: body,
+                                        userTokenRequired: true,
+                                        allowAuthRetry: false)
+        guard status == 401 || status == 403 else { return status }
+        AppLog.warn("AppleMusic", "写接口 \(method) \(path) HTTP=\(status)，刷新 Music-User-Token 后重试一次")
+        if await auth.refreshUserToken() {
+            (_, status) = await catalog(path, method: method, body: body,
+                                        userTokenRequired: true,
+                                        allowAuthRetry: false)
+            AppLog.info("AppleMusic", "写接口刷新授权重试 \(method) \(path) HTTP=\(status)")
+            guard status == 401 || status == 403 else { return status }
+        }
+        if auth.hasPastedDevToken {
+            AppLog.warn("AppleMusic", "写接口仍 HTTP=\(status)，换公开网页开发者 token 配对刷新后重试一次")
+            if await auth.refreshUserToken(skipPastedDevToken: true) {
+                (_, status) = await catalog(path, method: method, body: body,
+                                            userTokenRequired: true,
+                                            allowAuthRetry: false,
+                                            forceWebDevToken: true)
+                AppLog.info("AppleMusic", "写接口网页 token 路重试 \(method) \(path) HTTP=\(status)")
+            }
+        }
+        return status
     }
 
     private func storefrontsToTry() async -> [String] {
@@ -312,13 +350,11 @@ final class AppleMusicAPIService: PlatformService {
     func createPlaylist(name: String) async throws {
         let body = try JSONSerialization.data(withJSONObject:
             ["attributes": ["name": name]])
-        let (_, status) = await catalog("/v1/me/library/playlists",
-                                        method: "POST", body: body,
-                                        userTokenRequired: true,
-                                        allowAuthRetry: false)
+        let status = await libraryWrite("/v1/me/library/playlists",
+                                        method: "POST", body: body)
         AppLog.info("歌单", "Apple Music 新建歌单《\(name)》HTTP=\(status) 原因=\(lastCatalogError)")
         guard status == 200 || status == 201 else {
-            throw colderError("Apple Music 新建歌单失败 HTTP=\(status)\(lastCatalogError.isEmpty ? "" : "（\(lastCatalogError)）")，请确认已在「我的」登录 Apple Music")
+            throw colderError("Apple Music 新建歌单失败 HTTP=\(status)\(lastCatalogError.isEmpty ? "" : "（\(lastCatalogError)）")；已刷新授权重试仍失败，请去「我的」重新登录 Apple Music 并确认系统设置已允许访问")
         }
     }
 
@@ -328,15 +364,17 @@ final class AppleMusicAPIService: PlatformService {
         guard let id = libraryPlaylistId(playlist) else {
             throw colderError("《\(playlist.name)》不是资料库歌单（系统/目录歌单），不能删除")
         }
-        let (_, status) = await catalog("/v1/me/library/playlists/\(enc(id))",
-                                        method: "DELETE", userTokenRequired: true,
-                                        allowAuthRetry: false)
+        let status = await libraryWrite("/v1/me/library/playlists/\(enc(id))",
+                                        method: "DELETE")
         AppLog.info("歌单", "Apple Music 删除歌单《\(playlist.name)》HTTP=\(status) 原因=\(lastCatalogError)")
         guard status == 200 || status == 204 else {
-            // 只打一次、如实报：401 多为 Music-User-Token/开发者
-            // token 不被认；官方接口对资料库歌单删除支持有限，
-            // 不假装已删、也不连环重试。
-            throw colderError("Apple Music 删除歌单失败 HTTP=\(status)\(lastCatalogError.isEmpty ? "" : "（\(lastCatalogError)）")；若已登录仍失败，请在 Apple Music App 内删除")
+            // 已刷新授权重试仍 401/403：不是没登录/token 过期，
+            // 是 Apple 官方 API 不支持删除资料库歌单（只支持
+            // 新建/加歌），如实说明并指到官方 App，不假装已删。
+            if status == 401 || status == 403 {
+                throw colderError("Apple Music 官方接口不支持删除资料库歌单（已刷新授权重试仍 HTTP=\(status)），请在 Apple Music App 内删除《\(playlist.name)》")
+            }
+            throw colderError("Apple Music 删除歌单失败 HTTP=\(status)\(lastCatalogError.isEmpty ? "" : "（\(lastCatalogError)）")，请在 Apple Music App 内删除")
         }
     }
 
@@ -346,12 +384,11 @@ final class AppleMusicAPIService: PlatformService {
         }
         let body = try JSONSerialization.data(withJSONObject:
             ["data": [["id": track.sid, "type": "songs"]]])
-        let (_, status) = await catalog("/v1/me/library/playlists/\(enc(id))/tracks",
-                                        method: "POST", body: body, userTokenRequired: true,
-                                        allowAuthRetry: false)
+        let status = await libraryWrite("/v1/me/library/playlists/\(enc(id))/tracks",
+                                        method: "POST", body: body)
         AppLog.info("歌单", "Apple Music 加入歌单《\(playlist.name)》HTTP=\(status) 原因=\(lastCatalogError)")
         guard status == 200 || status == 201 || status == 204 else {
-            throw colderError("Apple Music 加入歌单失败 HTTP=\(status)\(lastCatalogError.isEmpty ? "" : "（\(lastCatalogError)）")，请确认已在「我的」登录 Apple Music")
+            throw colderError("Apple Music 加入歌单失败 HTTP=\(status)\(lastCatalogError.isEmpty ? "" : "（\(lastCatalogError)）")；已刷新授权重试仍失败，请去「我的」重新登录 Apple Music 并确认系统设置已允许访问")
         }
     }
 
@@ -735,12 +772,12 @@ final class AppleMusicAPIService: PlatformService {
         let body = liked
             ? ColderHTTP.jsonData(["type": "rating", "attributes": ["value": 1]])
             : nil
-        let (_, status) = await catalog("/v1/me/ratings/songs/\(enc(track.sid))",
+        let status = await libraryWrite("/v1/me/ratings/songs/\(enc(track.sid))",
                                         method: liked ? "PUT" : "DELETE",
-                                        body: body, userTokenRequired: true)
+                                        body: body)
         AppLog.info("AppleMusic", "喜欢同步 liked=\(liked) HTTP=\(status) storeID=\(track.sid)")
         guard [200, 201, 204].contains(status) else {
-            throw colderError("Apple Music 喜欢同步失败 HTTP \(status)（登录可能过期）")
+            throw colderError("Apple Music 喜欢同步失败 HTTP \(status)（已刷新授权重试仍失败，请去「我的」重新登录 Apple Music）")
         }
     }
 

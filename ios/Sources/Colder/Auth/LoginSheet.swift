@@ -27,6 +27,7 @@ struct LoginSheet: View {
     @State private var alreadyLoggedIn = false
     /// 汽水网页登录兜底（官方页面 WKWebView，见 QishuiWebLoginView）
     @State private var showWebLogin = false
+    @State private var webSupplemented = false
 
     private enum Phase: Equatable {
         case loading
@@ -46,6 +47,22 @@ struct LoginSheet: View {
                 if alreadyLoggedIn {
                     Text("已登录\(state.auth.accounts[platform].map { "：\($0.nickname)" } ?? "")，无需扫码")
                         .foregroundColor(.secondary)
+                    if platform == .qishui {
+                        // ticket 已登录仍可能缺网页 cookie（榜单/
+                        // 歌单写操作被挡）：这里能直接补，不用退出。
+                        Text(webSupplemented || QishuiAPIService.hasStoredWebSession
+                             ? "网页登录已补全，排行榜和歌单操作可用。"
+                             : "排行榜、自建歌单详情、新建/删除歌单还要补一次网页登录，不用退出当前账号。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                        Button("网页登录汽水（补全）") {
+                            AppLog.info("登录", "已登录汽水打开网页登录补全")
+                            showWebLogin = true
+                        }
+                        .buttonStyle(.bordered)
+                    }
                     Button("关闭") { dismiss() }
                         .buttonStyle(.borderedProminent)
                 } else if platform == .apple {
@@ -101,7 +118,10 @@ struct LoginSheet: View {
             }
             .interactiveDismissDisabled(phase == .saving)
             .sheet(isPresented: $showWebLogin, onDismiss: {
-                if state.auth.isLoggedIn(platform) {
+                if alreadyLoggedIn {
+                    // 补全入口进来的：关掉网页页后停在本页显示状态，
+                    // 不连带关掉登录页、更不重新取码。
+                } else if state.auth.isLoggedIn(platform) {
                     // 网页登录成功：连登录页一起关
                     dismiss()
                 } else if !alreadyLoggedIn {
@@ -110,7 +130,8 @@ struct LoginSheet: View {
                 }
             }) {
                 QishuiWebLoginView(auth: state.auth) {
-                    AppLog.info("登录", "汽水网页登录成功，关闭登录页")
+                    webSupplemented = true
+                    AppLog.info("登录", "汽水网页登录成功\(alreadyLoggedIn ? "（补全）" : "，关闭登录页")")
                 }
             }
             .task { startFlow() }
@@ -202,6 +223,7 @@ struct LoginSheet: View {
         case .netease: return NeteaseAuth()
         case .qq: return QQAuth()
         case .kugou: return KugouAuth()
+        case .kugouLite: return KugouAuth(platform: .kugouLite)
         case .qishui: return QishuiAuth()
         case .bodian: return BodianAuth()
         case .apple, .lx: return nil

@@ -4,12 +4,13 @@ import Compression
 
 // MARK: - 平台服务注册（总协调在 ColderState 里调一次）
 
-/// 把 6 个平台服务全部注册进注册表。
+/// 把各平台服务全部注册进注册表（酷狗与酷狗概念版各一份、凭证隔离）。
 enum PlatformServices {
     @MainActor static func registerAll(into registry: PlatformRegistry) {
         registry.register(NeteaseAPIService())
         registry.register(QQMusicAPIService())
         registry.register(KugouAPIService())
+        registry.register(KugouAPIService(platform: .kugouLite))
         registry.register(QishuiAPIService())
         registry.register(BodianAPIService())
         registry.register(AppleMusicAPIService())

@@ -27,6 +27,9 @@ private struct PlayerContentView: View {
     @State private var showQuality = false
     @State private var pendingAddToPlaylist = false
     @State private var addMessage: String?
+    /// 汽水加入歌单需网页登录：记下目标歌单，补登录后自动重试。
+    @State private var addNeedsWebLogin = false
+    @State private var pendingAddPlaylist: Playlist?
     @State private var showArtist = false
     @State private var stageEnabled = true
     @State private var isScrubbing = false
@@ -157,6 +160,23 @@ private struct PlayerContentView: View {
             NavigationStack {
                 List {
                     if let addMessage { Text(addMessage).foregroundStyle(.secondary) }
+                    if addNeedsWebLogin, let pending = pendingAddPlaylist {
+                        QishuiWebLoginPrompt(
+                            message: "加入歌单需要网页登录补全，登录后会自动重试加入《\(pending.name)》") {
+                            addNeedsWebLogin = false
+                            guard let track else { return }
+                            Task { @MainActor in
+                                do {
+                                    try await platforms.addTrack(track, to: pending)
+                                    addMessage = "已加入《\(pending.name)》"
+                                    pendingAddPlaylist = nil
+                                } catch {
+                                    addMessage = error.localizedDescription
+                                    addNeedsWebLogin = QishuiAPIService.isWebLoginRequired(error)
+                                }
+                            }
+                        }
+                    }
                     let mine = track.map { ColderState.shared.myPlaylists[$0.platform] ?? [] } ?? []
                     if mine.isEmpty {
                         Text("暂无我的歌单，先去歌单页新建或登录后刷新")
@@ -168,8 +188,13 @@ private struct PlayerContentView: View {
                                 do {
                                     try await platforms.addTrack(track, to: pl)
                                     addMessage = "已加入《\(pl.name)》"
+                                    addNeedsWebLogin = false
+                                    pendingAddPlaylist = nil
                                 } catch {
                                     addMessage = error.localizedDescription
+                                    addNeedsWebLogin = pl.platform == .qishui
+                                        && QishuiAPIService.isWebLoginRequired(error)
+                                    pendingAddPlaylist = addNeedsWebLogin ? pl : nil
                                 }
                             }
                         }
@@ -1310,6 +1335,11 @@ private struct CommentsSheet: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)
+                if track?.platform == .qishui, errorText.contains("需网页登录") {
+                    QishuiWebLoginPrompt(message: "补全网页登录后会自动重新加载评论") {
+                        Task { await load() }
+                    }
+                }
                 Spacer()
             } else if comments.isEmpty {
                 Spacer()
@@ -1366,6 +1396,11 @@ private struct CommentsSheet: View {
                     .foregroundStyle(.red)
                     .padding(.horizontal, 16).padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if track?.platform == .qishui, postError.contains("需网页登录") {
+                    QishuiWebLoginPrompt(message: "补全网页登录后会自动重试发送这条评论") {
+                        Task { await post() }
+                    }
+                }
             }
             Divider()
             HStack(spacing: 10) {
@@ -1391,6 +1426,7 @@ private struct CommentsSheet: View {
         page = 0; hasMore = true
         do {
             comments = try await platforms.comments(for: track, page: 0)
+            errorText = nil
             hasMore = comments.count >= 20
         } catch {
             errorText = error.localizedDescription

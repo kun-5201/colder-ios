@@ -297,3 +297,46 @@ private struct QishuiWebView: UIViewRepresentable {
         }
     }
 }
+
+/// 需网页登录时的就地补全入口（榜单/歌单页共用）：点开就是
+/// App 内 WKWebView 官方扫码页，finishWebLogin 验过资料、
+/// cookie 落 Keychain 后才回调 onSuccess，调用方据此自动
+/// 重试原操作（榜单目录/歌单详情/新建/删除），不让用户
+/// 自己去「我」页找入口再手动回来重试。已有 ticket 登录态
+/// 时 finishWebLogin 只合并网页会话、不覆盖 ticket 凭证。
+@MainActor
+struct QishuiWebLoginPrompt: View {
+    let message: String
+    var onSuccess: () -> Void
+
+    @State private var showWebLogin = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Text(message)
+                .font(.custom("Kun2017-Regular", size: 14))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button {
+                AppLog.info("登录-汽水", "就地打开网页登录补全（登录后自动重试原操作）")
+                showWebLogin = true
+            } label: {
+                Text("网页登录汽水（登录后自动重试）")
+                    .font(.custom("Kun2017-Regular", size: 15))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .colderGlass(cornerRadius: 20)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .sheet(isPresented: $showWebLogin) {
+            QishuiWebLoginView(auth: ColderState.shared.auth) {
+                AppLog.info("登录-汽水", "网页登录补全成功，自动重试原操作")
+                onSuccess()
+            }
+        }
+    }
+}

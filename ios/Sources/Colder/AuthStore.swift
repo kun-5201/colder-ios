@@ -18,7 +18,17 @@ final class AuthStore: ObservableObject {
 
     func isLoggedIn(_ platform: Platform) -> Bool { accounts[platform] != nil }
 
-    func setAccount(_ account: Account) { accounts[account.platform] = account }
+    func setAccount(_ account: Account) {
+        accounts[account.platform] = account
+        stalePlatforms.remove(account.platform)
+    }
+
+    /// 凭证明确失效（user_verify 判死）：撤下已登录显示、标过期，
+    /// “我的”页点该行直接走扫码重登，不假装还登录着。
+    func markStale(_ platform: Platform) {
+        accounts[platform] = nil
+        stalePlatforms.insert(platform)
+    }
 
     func logout(_ platform: Platform) {
         accounts[platform] = nil

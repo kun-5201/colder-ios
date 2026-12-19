@@ -103,7 +103,7 @@ enum LXResolver {
     /// colder 平台 -> LX 的 source 名。Apple Music 在 LX 生态里没有源 id，
     /// 不编假映射；Spotify 同样没有。
     static let sourceMap: [Platform: String] = [
-        .netease: "wy", .qq: "tx", .kugou: "kg", .qishui: "qs", .bodian: "bd",
+        .netease: "wy", .qq: "tx", .kugou: "kg", .kugouLite: "kg", .qishui: "qs", .bodian: "bd",
     ]
 
     static let lxSourceForPlatform: [String: Platform] = [
@@ -410,27 +410,124 @@ final class LXSourceRegistry {
         AppLog.info("LX源", "内置源导入完成 成功=\(ok) 失败=\(failed.count)（失败的 24 小时后重试）")
     }
 
+    /// 源更新失败退避记录（id → 失败时间）：失败后 6 小时内
+    /// 不再重试（2026-12-19 日志：raw.githubusercontent 当时
+    /// 不可达，16 个内置源每次启动连环 bad URL 共 48 条）。
+    private static let refreshFailKey = "colder.lx.refreshFail.v1"
+
     /// URL 导入的源启动检查更新（按导入链接现拉，变了才替换）。
+    /// 失败聚合一条 WARN（不再逐源刷屏），失败源 6 小时退避。
     func refreshImportedSources() async {
+        let fails = UserDefaults.standard.dictionary(forKey: Self.refreshFailKey) as? [String: Double] ?? [:]
+        let now = Date().timeIntervalSince1970
+        var failedNames: [String] = []
+        var skipped = 0
         for meta in list() where meta.origin == "url" || meta.origin == "builtin" {
-            if let u = meta.sourceUrl { await refreshSource(existing: meta, urlString: u) }
+            guard let u = meta.sourceUrl else { continue }
+            if let t = fails[meta.id], now - t < 6 * 3600 { skipped += 1; continue }
+            if !(await refreshSource(existing: meta, urlString: u)) {
+                failedNames.append(meta.name)
+            }
+        }
+        if skipped > 0 {
+            AppLog.info("LX源", "源更新检查跳过退避中 \(skipped) 个（失败后 6 小时再试）")
+        }
+        if !failedNames.isEmpty {
+            AppLog.warn("LX源", "源更新失败 \(failedNames.count) 个，保留旧版，6 小时后重试：\(failedNames.joined(separator: "、"))")
         }
     }
 
+    /// 更新地址归一化：内置源用目录规范地址（存量清单里若是
+    /// 相对路径/坏地址也救得回）；协议相对 //host/path 补
+    /// https；相对路径按 homepage 拼接；无 scheme 的 host/path
+    /// 补 https；含空格/中文先百分号编码。仍拼不出合法
+    /// http(s) 地址回 nil，调用方跳过不刷屏。日志只记主机名，
+    /// 绝不记用户粘贴的 URL 原文。
+    static func normalizedRefreshURL(existing: LXSourceMeta, urlString: String) -> URL? {
+        if let key = existing.builtinKey,
+           let item = builtinCatalog.first(where: { $0.key == key }) {
+            return URL(string: item.url)
+        }
+        var s = LXSourceStore.githubRawURL(urlString)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        if s.hasPrefix("//") { s = "https:" + s }
+        func valid(_ str: String) -> URL? {
+            guard let url = URL(string: str),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  let host = url.host, !host.isEmpty else { return nil }
+            return url
+        }
+        if let url = valid(s) { return url }
+        if let encoded = s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let url = valid(encoded) { return url }
+        // 相对路径：按 homepage 拼接（homepage 本身须合法绝对地址）。
+        if let home = valid(existing.homepage.trimmingCharacters(in: .whitespacesAndNewlines)),
+           let joined = URL(string: s, relativeTo: home)?.absoluteURL,
+           let url = valid(joined.absoluteString) { return url }
+        // 无 scheme 的 host/path（如 example.com/x.js）：补 https。
+        let first = s.split(separator: "/").first.map(String.init) ?? ""
+        if first.contains("."), !s.contains(" "), let url = valid("https://" + s) {
+            return url
+        }
+        return nil
+    }
+
+    /// raw.githubusercontent 不可达时的镜像地址（jsdelivr gh）：
+    /// raw…/user/repo/branch/path → cdn.jsdelivr.net/gh/user/repo@branch/path。
+    static func mirrorURL(for url: URL) -> URL? {
+        guard url.host?.lowercased() == "raw.githubusercontent.com" else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard parts.count >= 4 else { return nil }
+        let rest = parts.dropFirst(3).joined(separator: "/")
+        return URL(string: "https://cdn.jsdelivr.net/gh/\(parts[0])/\(parts[1])@\(parts[2])/\(rest)")
+    }
+
     /// 源启动检查更新：按导入链接现拉脚本，内容变了才替换
-    ///（保 id/启用状态，更新到新版刷新 updatedAt 排到前面）；拉不到保留旧脚本。
-    func refreshSource(existing: LXSourceMeta, urlString: String) async {
-        guard let url = URL(string: urlString) else { return }
+    ///（保 id/启用状态，更新到新版刷新 updatedAt 排到前面）；
+    /// 拉不到保留旧脚本。回 true=检查成功（最新/已更新），
+    /// false=失败（记退避，聚合日志在 refreshImportedSources）。
+    @discardableResult
+    func refreshSource(existing: LXSourceMeta, urlString: String) async -> Bool {
+        func noteFail() {
+            var fails = UserDefaults.standard.dictionary(forKey: Self.refreshFailKey) as? [String: Double] ?? [:]
+            fails[existing.id] = Date().timeIntervalSince1970
+            UserDefaults.standard.set(fails, forKey: Self.refreshFailKey)
+        }
+        func noteOK() {
+            var fails = UserDefaults.standard.dictionary(forKey: Self.refreshFailKey) as? [String: Double] ?? [:]
+            if fails.removeValue(forKey: existing.id) != nil {
+                UserDefaults.standard.set(fails, forKey: Self.refreshFailKey)
+            }
+        }
+        guard let url = Self.normalizedRefreshURL(existing: existing, urlString: urlString) else {
+            AppLog.debug("LX源", "源《\(existing.name)》更新地址无效，跳过（保留 v\(existing.version)）")
+            noteFail()
+            return false
+        }
         do {
-            let (data, resp) = try await ColderHTTP.fetch(url: url, headers: LXSourceStore.scriptDownloadHeaders, timeout: 30)
+            let (data, resp): (Data, HTTPURLResponse)
+            do {
+                (data, resp) = try await ColderHTTP.fetch(url: url, headers: LXSourceStore.scriptDownloadHeaders, timeout: 30)
+            } catch {
+                // 主地址拉不到（如 bad URL/网络不可达）且有镜像：
+                // 镜像再试一次，仍失败才算失败退避。
+                guard let mirror = Self.mirrorURL(for: url) else { throw error }
+                AppLog.debug("LX源", "源《\(existing.name)》主地址失败（\(error.localizedDescription)），试镜像 host=\(mirror.host ?? "-")")
+                (data, resp) = try await ColderHTTP.fetch(url: mirror, headers: LXSourceStore.scriptDownloadHeaders, timeout: 30)
+                AppLog.info("LX源", "源《\(existing.name)》镜像拉取成功 host=\(mirror.host ?? "-")")
+            }
             guard resp.statusCode == 200, let script = LXSourceStore.decodeScriptData(data) else {
-                AppLog.warn("LX源", "源更新检查失败 HTTP \(resp.statusCode)，保留 v\(existing.version)")
-                return
+                AppLog.debug("LX源", "源《\(existing.name)》更新检查 HTTP \(resp.statusCode)，保留 v\(existing.version)")
+                noteFail()
+                return false
             }
             let sha = LXSourceStore.sha256Hex(script)
             guard sha != existing.sha256 else {
                 AppLog.info("LX源", "源《\(existing.name)》已是最新 v\(existing.version)")
-                return
+                noteOK()
+                return true
             }
             let validated = try validate(script: script)
             try ioQueue.sync {
@@ -451,8 +548,12 @@ final class LXSourceRegistry {
             }
             replaceInstance(id: existing.id, instance: validated.instance)
             AppLog.info("LX源", "源《\(validated.name)》已更新 v\(existing.version) -> v\(validated.version)")
+            noteOK()
+            return true
         } catch {
-            AppLog.warn("LX源", "源更新失败，保留 v\(existing.version)：\(error.localizedDescription)")
+            AppLog.debug("LX源", "源《\(existing.name)》更新失败，保留 v\(existing.version)：\(error.localizedDescription)")
+            noteFail()
+            return false
         }
     }
 
@@ -2263,7 +2364,7 @@ enum LXProbe {
             group.addTask {
                 do {
                     var req = URLRequest(url: url, timeoutInterval: timeout)
-                    req.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+                    req.setValue("bytes=0-15", forHTTPHeaderField: "Range")
                     req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
                     if source == "tx" {
                         req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
@@ -2284,7 +2385,21 @@ enum LXProbe {
                         guard audioCT else { return false }
                     }
                     var it = bytes.makeAsyncIterator()
-                    guard try await it.next() != nil else { return false }
+                    var head: [UInt8] = []
+                    while head.count < 16, let b = try await it.next() {
+                        head.append(b)
+                    }
+                    guard !head.isEmpty else { return false }
+                    // Content-Type 不是 audio/video 时验文件头魔数：
+                    // 2026-12-19 日志 LX 链 206 + octet-stream 探活
+                    // 放行、AVPlayer 却 Cannot Open（加密/假 mp3），
+                    // 同链代理也救不回。魔数对不上判死换下一个源；
+                    // ct 明确 audio/video 的不验（容器形态多）。
+                    if !ct.hasPrefix("audio/"), !ct.hasPrefix("video/"),
+                       !Self.looksLikeAudio(head) {
+                        AppLog.warn("LX探活", "探活判死 文件头非音频魔数 ct=\(ct) 头=\(head.prefix(4).map { String(format: "%02x", $0) }.joined())")
+                        return false
+                    }
                     return true
                 } catch {
                     return true // 超时 / DNS 失败 / 连接被重置：结论不明，交给播放器试。
@@ -2300,6 +2415,24 @@ enum LXProbe {
             return first
         }
     }
+
+    /// 常见音频文件头：ID3/MP3 帧同步、fLaC、OggS、RIFF(WAV)、
+    /// ftyp(M4A/MP4)、ADTS、APE。加密格式（mgg 等）对不上判死。
+    static func looksLikeAudio(_ head: [UInt8]) -> Bool {
+        func starts(_ bytes: [UInt8]) -> Bool {
+            head.count >= bytes.count && Array(head.prefix(bytes.count)) == bytes
+        }
+        if starts([0x49, 0x44, 0x33]) { return true }              // ID3
+        if starts([0x66, 0x4C, 0x61, 0x43]) { return true }        // fLaC
+        if starts([0x4F, 0x67, 0x67, 0x53]) { return true }        // OggS
+        if starts([0x52, 0x49, 0x46, 0x46]) { return true }        // RIFF
+        if starts([0x4D, 0x41, 0x43, 0x20]) { return true }        // APE
+        if head.count >= 8,
+           Array(head[4..<8]) == [0x66, 0x74, 0x79, 0x70] { return true } // ftyp
+        if head.count >= 2, head[0] == 0xFF,
+           [0xFB, 0xF3, 0xF2, 0xF1, 0xF9].contains(head[1]) { return true } // MP3/ADTS
+        return false
+    }
 }
 
 // MARK: - LX 兜底（供播放器组调用）
@@ -2308,7 +2441,10 @@ enum LXProbe {
 /// 按 manifest 顺序试启用且覆盖该平台的源，探活后返回（fromLX: true）。
 /// 封面沿用原 track 的封面（原 track 来自平台 recommend/search，已有封面）。
 enum LXFallback {
-    static func resolve(track: Track, quality: String? = nil) async throws -> StreamInfo {
+    /// excludingURLs：播放实测失败的死链集合，源返回同一条
+    /// 直接跳过换下一个源（换源重取用，防原地返回死链）。
+    static func resolve(track: Track, quality: String? = nil,
+                        excludingURLs: Set<String> = []) async throws -> StreamInfo {
         guard let lxSource = LXResolver.sourceMap[track.platform] else {
             AppLog.warn("LX取链", "平台 \(track.platform.displayName) 没有 LX 映射")
             throw colderError("该平台没有 LX 兜底映射")
@@ -2337,6 +2473,10 @@ enum LXFallback {
                 let instance = try LXSourceRegistry.shared.instance(for: meta)
                 let (url, tier) = try await instance.resolveMusicUrl(
                     source: lxSource, songId: track.sid, quality: reqQuality, songName: track.title)
+                if excludingURLs.contains(url) {
+                    AppLog.warn("LX取链", "源《\(meta.name)》返回已失败的死链，跳过换下一个源")
+                    continue
+                }
                 let reachable = await LXProbe.audioURLReachable(url, source: lxSource)
                 if Task.isCancelled {
                     AppLog.debug("LX取链", "探活期间已取消（切歌），停试其余源")

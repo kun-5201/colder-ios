@@ -16,8 +16,10 @@ struct ChartsView: View {
     @State private var loadError: String?
     @State private var roamLoading = false
     @State private var roamError: String?
+    /// 汽水榜单目录需网页登录：就地弹补登录入口，登录后自动重试。
+    @State private var needsWebLogin = false
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .kugouLite, .qishui, .bodian, .apple]
     // 列数按可用宽度自适应（SongCardGrid 共用逻辑）：私人漫游卡
     // 与榜单卡同尺寸、恒排第一个，iPad 加列数不撑大。
 
@@ -37,6 +39,14 @@ struct ChartsView: View {
                         .padding(.horizontal, 20)
                     }
                     .padding(.top, 16)
+
+                    if platform == .qishui, needsWebLogin {
+                        QishuiWebLoginPrompt(
+                            message: loadError ?? "汽水榜单需要网页登录补全后才能看") {
+                            Task { await reload() }
+                        }
+                        .padding(.top, 8)
+                    }
 
                     if isLoading && boards.isEmpty {
                         ProgressView("加载排行榜…")
@@ -108,11 +118,16 @@ struct ChartsView: View {
         if !cached.isEmpty { boards = Self.roamFirst(cached, platform: platform); isLoading = false }
         do {
             boards = Self.roamFirst(try await Charts.boards(platform: platform), platform: platform)
+            needsWebLogin = false
             ListDiskCache.save("charts-\(platform.rawValue)", boards)
         } catch {
-            boards = []
             loadError = (error as NSError).localizedDescription
-            AppLog.warn("排行榜", "\(platform.displayName) 榜单目录失败：\(loadError ?? "")")
+            needsWebLogin = platform == .qishui
+                && QishuiAPIService.isWebLoginRequired(error)
+            // 需网页登录时保留漫游卡（漫游不靠网页 cookie），
+            // 上方补登录入口登录后自动重试目录。
+            boards = needsWebLogin ? [Charts.roamBoard(platform: platform)] : []
+            AppLog.warn("排行榜", "\(platform.displayName) 榜单目录失败 需网页登录=\(needsWebLogin)：\(loadError ?? "")")
         }
         isLoading = false
         await enrichFirstCovers()
@@ -123,7 +138,7 @@ struct ChartsView: View {
     /// 本来就是第一名图跳过，私人漫游卡不动。拿不到保留原样。
     private func enrichFirstCovers() async {
         let targets = boards.filter {
-            $0.sid != "roam" && [.kugou, .netease, .qishui].contains($0.platform)
+            $0.sid != "roam" && [.kugou, .kugouLite, .netease, .qishui].contains($0.platform)
         }
         guard !targets.isEmpty else { return }
         let forPlatform = platform
@@ -260,16 +275,24 @@ struct ChartDetailView: View {
     @State private var tracks: [Track] = []
     @State private var isLoading = true
     @State private var loadError: String?
+    @State private var needsWebLogin = false
 
     // 列数按可用宽度自适应（SongCardGrid 共用逻辑），与首页同比例。
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if board.platform == .qishui, needsWebLogin {
+                    QishuiWebLoginPrompt(
+                        message: loadError ?? "汽水榜单需要网页登录补全后才能看") {
+                        Task { await reload() }
+                    }
+                    .padding(.top, 12)
+                }
                 if isLoading && tracks.isEmpty {
                     ProgressView("加载歌曲…")
                         .frame(maxWidth: .infinity)
                         .padding(.top, 60)
-                } else if let loadError, tracks.isEmpty {
+                } else if let loadError, tracks.isEmpty, !needsWebLogin {
                     VStack(spacing: 12) {
                         Text(loadError)
                             .font(.custom("Kun2017-Regular", size: 15))
@@ -331,16 +354,19 @@ struct ChartDetailView: View {
         }
         do {
             tracks = try await Charts.tracks(board: board)
+            needsWebLogin = false
             if board.sid != "roam" {
                 ListDiskCache.save("chart-\(board.platform.rawValue)-\(board.sid)", tracks)
             }
             isLoading = false
-            if board.platform == .kugou && board.sid != "roam" { await enrichKugouCovers() }
+            if (board.platform == .kugou || board.platform == .kugouLite) && board.sid != "roam" { await enrichKugouCovers() }
             return
         } catch {
             tracks = []
             loadError = (error as NSError).localizedDescription
-            AppLog.warn("排行榜", "\(board.platform.displayName) 榜单 \(board.name) 歌曲失败：\(loadError ?? "")")
+            needsWebLogin = board.platform == .qishui
+                && QishuiAPIService.isWebLoginRequired(error)
+            AppLog.warn("排行榜", "\(board.platform.displayName) 榜单 \(board.name) 歌曲失败 需网页登录=\(needsWebLogin)：\(loadError ?? "")")
         }
         isLoading = false
     }
@@ -352,7 +378,7 @@ struct ChartDetailView: View {
         let total = tracks.count
         guard total > 0 else { return }
         var hits = 0, misses = 0, done = 0
-        let svc = KugouAPIService()
+        let svc = KugouAPIService(platform: board.platform)
         var idx = 0
         while idx < total && !Task.isCancelled {
             let batch = Array(idx..<min(idx + 6, total))
@@ -383,11 +409,11 @@ struct ChartDetailView: View {
                 }
             }
             if done % 60 < 6 || done == total {
-                AppLog.info("排行榜", "酷狗榜单 \(board.name) 补封面进度 \(done)/\(total) 命中\(hits) 未中\(misses)")
+                AppLog.info("排行榜", "\(board.platform.displayName)榜单 \(board.name) 补封面进度 \(done)/\(total) 命中\(hits) 未中\(misses)")
             }
             idx += 6
         }
-        AppLog.info("排行榜", "酷狗榜单 \(board.name) 补封面完成 命中\(hits)/\(total) 未中\(misses)（未中用480榜单图兜底）")
+        AppLog.info("排行榜", "\(board.platform.displayName)榜单 \(board.name) 补封面完成 命中\(hits)/\(total) 未中\(misses)（未中用480榜单图兜底）")
     }
 
     private static func norm(_ s: String) -> String {
@@ -438,10 +464,10 @@ struct ChartDetailView: View {
             let found = await state.platforms.search("\(track.title) \(track.artist)",
                                                      platform: track.platform)
             if let hit = found.first {
-                AppLog.info("排行榜", "酷狗榜单点歌搜索补 hash：\(track.title) → \(hit.title)")
+                AppLog.info("排行榜", "\(track.platform.displayName)榜单点歌搜索补 hash：\(track.title) → \(hit.title)")
                 state.play(hit, queue: [hit])
             } else {
-                AppLog.warn("排行榜", "酷狗榜单点歌搜索无结果：\(track.title)")
+                AppLog.warn("排行榜", "\(track.platform.displayName)榜单点歌搜索无结果：\(track.title)")
                 state.play(track, queue: [track])
             }
         }

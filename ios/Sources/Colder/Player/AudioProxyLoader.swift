@@ -181,6 +181,7 @@ final class AudioProxyLoader: NSObject, AVAssetResourceLoaderDelegate {
         // QQ 走 qqHostAllowed（仅 *.qq.com），不在这张表里。
         "qq": [],
         "kugou": [".kugou.com", ".kgmusic.cn", ".kglink.com", ".kugou.com.cn"],
+        "kugouLite": [".kugou.com", ".kgmusic.cn", ".kglink.com", ".kugou.com.cn"],
         // 汽水：与 QishuiAPI.mediaHosts 同一份字节系域名清单。
         "qishui": [".365yg.com", ".douyinvod.com", ".douyinscdn.com", ".bytefcdn.com",
                    ".bytecdn.cn", ".byteicdn.com", ".ibytedtos.com", ".pstatp.com",
@@ -195,6 +196,7 @@ final class AudioProxyLoader: NSObject, AVAssetResourceLoaderDelegate {
     private static let audioReferer: [String: String] = [
         "netease": "https://music.163.com/",
         "kugou": "https://www.kugou.com/",
+        "kugouLite": "https://www.kugou.com/",
         "bodian": "https://www.bodian.com/",
     ]
 

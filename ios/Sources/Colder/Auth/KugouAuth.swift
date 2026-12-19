@@ -22,12 +22,27 @@ import Foundation
 //   设备  guid/mid/dfid 登录与 API 共用一处（KugouDevice）：guid 去横线
 //         32 位 hex，mid=MD5(guid) 完整转十进制，dfid 注册 register_dev
 //         后回写同一处。
-//   续期  无刷新接口，失效了等用户重新扫码。
+//   续期  概念版 token 刷新走 /v5/login_by_token（AES+RSA 加密族，
+//         公开资料只确认端点与 lite 密钥族、参数构造未核全），不编
+//         未核实的续期请求；改为启动恢复时 user_verify 校验，明确
+//         失效标「登录已过期」提示到「我的」重新扫码（见
+//         CredentialBridge.restoreAccounts），不假装还登录着。
+//
+// 酷狗概念版（2026-12-19 用户定，与现有酷狗并列）：本类按
+// platform 参数化，.kugou / .kugouLite 各一份扫码流程，取码
+// qrcode_txt 与轮询 appid 均为概念版 3116（现有酷狗路线本来
+// 就走此口径）；凭证进 Keychain account=平台 rawValue、设备
+// 身份 device-<平台> 分开存，两路账号互不串号。概念版扫码
+// 须用酷狗概念版 App，待真机验。
 
 @MainActor
 final class KugouAuth: ObservableObject, QRLoginFlow {
-    let platform: Platform = .kugou
-    var scanHint: String { "请用酷狗音乐 App 扫码登录" }
+    let platform: Platform
+    var scanHint: String {
+        platform == .kugouLite ? "请用酷狗概念版 App 扫码登录" : "请用酷狗音乐 App 扫码登录"
+    }
+    /// 日志分类（登录-酷狗 / 登录-酷狗概念版），两路可区分、不记凭证。
+    private var logTag: String { platform == .kugouLite ? "登录-酷狗概念版" : "登录-酷狗" }
     var pollInterval: TimeInterval { 2.5 }
 
     private(set) var qrContent: String?
@@ -95,8 +110,9 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         }
     }
 
-    init() {
-        self.device = KugouDevice.current()
+    init(platform: Platform = .kugou) {
+        self.platform = platform == .kugouLite ? .kugouLite : .kugou
+        self.device = KugouDevice.current(platform: self.platform)
     }
 
     // MARK: QRLoginFlow
@@ -105,7 +121,7 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         confirmedData = nil
         confirmedSetCookies = []
         lastPollStatus = nil
-        AppLog.info("登录-酷狗", "取码开始")
+        AppLog.info(logTag, "取码开始 平台=\(platform.displayName) appid=3116（概念版口径）")
         let (obj, _) = try await loginGateway(path: "/v2/qrcode", params: [
             "appid": "1001",
             "type": "1",
@@ -117,11 +133,11 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         let key = jsonStr(data, "qrcode", "qrkey", "key", "ticket")
         guard !key.isEmpty else {
             let code = jsonInt(obj, "error_code", "errcode")
-            AppLog.error("登录-酷狗", "取码失败 error_code=\(code) data键=\(data.keys.sorted().joined(separator: ","))")
+            AppLog.error(logTag, "取码失败 error_code=\(code) data键=\(data.keys.sorted().joined(separator: ","))")
             throw AuthError.invalidResponse(
                 code != 0 ? "取二维码失败（error_code \(code)）" : "取二维码失败：上游未返回 qrcode")
         }
-        AppLog.info("登录-酷狗", "取码成功 error_code=\(jsonInt(obj, "error_code", "errcode")) qrcode长度=\(key.count)")
+        AppLog.info(logTag, "取码成功 error_code=\(jsonInt(obj, "error_code", "errcode")) qrcode长度=\(key.count)")
         qrKey = key
         qrContent = "https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=\(key)"
     }
@@ -134,7 +150,7 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             "srcappid": "2919",
             "qrcode": key,
         ]
-        if let dev = Self.storedWebCookies()["kugou_api_dev"], !dev.isEmpty {
+        if let dev = Self.storedWebCookies(platform: platform)["kugou_api_dev"], !dev.isEmpty {
             params["dev"] = dev
         }
         let (obj, setCookies) = try await loginGateway(
@@ -147,7 +163,7 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         let status = jsonInt(data, "status", "code")
         if lastPollStatus != status {
             lastPollStatus = status
-            AppLog.info("登录-酷狗", "轮询状态变化 status=\(status)（0过期/1等待/2·3已扫/4成功）error_code=\(jsonInt(obj, "error_code", "errcode")) 带token=\(!token.isEmpty) 带userid=\(!userid.isEmpty)")
+            AppLog.info(logTag, "轮询状态变化 status=\(status)（0过期/1等待/2·3已扫/4成功）error_code=\(jsonInt(obj, "error_code", "errcode")) 带token=\(!token.isEmpty) 带userid=\(!userid.isEmpty)")
         }
         switch status {
         case 0 where hasStatus:
@@ -159,32 +175,32 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             return .scanned(nickname: nickname.isEmpty ? nil : nickname)
         case 4:
             guard !token.isEmpty, !userid.isEmpty else {
-                AppLog.warn("登录-酷狗", "轮询 status=4 但缺 token/userid，继续等待 token长度=\(token.count) userid长度=\(userid.count)")
+                AppLog.warn(logTag, "轮询 status=4 但缺 token/userid，继续等待 token长度=\(token.count) userid长度=\(userid.count)")
                 return .waiting
             }
-            AppLog.info("登录-酷狗", "扫码确认成功 token长度=\(token.count) vip_type=\(jsonInt(data, "vip_type", "vipType"))")
+            AppLog.info(logTag, "扫码确认成功 token长度=\(token.count) vip_type=\(jsonInt(data, "vip_type", "vipType"))")
             confirmedData = data
             confirmedSetCookies = setCookies
             return .confirmed
         default:
             if !token.isEmpty, !userid.isEmpty {
-                AppLog.info("登录-酷狗", "轮询 status=\(status) 但已带 token/userid，按确认成功处理")
+                AppLog.info(logTag, "轮询 status=\(status) 但已带 token/userid，按确认成功处理")
                 confirmedData = data
                 confirmedSetCookies = setCookies
                 return .confirmed
             }
             let code = jsonInt(obj, "error_code", "errcode")
             if code != 0 {
-                AppLog.error("登录-酷狗", "轮询失败 error_code=\(code) status=\(status)")
+                AppLog.error(logTag, "轮询失败 error_code=\(code) status=\(status)")
                 throw AuthError.upstream(code: String(code),
-                                         message: "酷狗轮询失败（error_code \(code)）")
+                                         message: "\(platform.displayName)轮询失败（error_code \(code)）")
             }
             if !hasStatus {
-                AppLog.warn("登录-酷狗", "轮询回包无 status/error_code，继续等待 data键=\(data.keys.sorted().joined(separator: ","))")
+                AppLog.warn(logTag, "轮询回包无 status/error_code，继续等待 data键=\(data.keys.sorted().joined(separator: ","))")
                 return .waiting
             }
-            AppLog.error("登录-酷狗", "轮询未知状态 status=\(status)")
-            return .failed("酷狗扫码状态异常（\(status)）")
+            AppLog.error(logTag, "轮询未知状态 status=\(status)")
+            return .failed("\(platform.displayName)扫码状态异常（\(status)）")
         }
     }
 
@@ -196,10 +212,10 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         let token = jsonStr(data, "token")
         let userid = jsonStr(data, "userid", "user_id", "uid")
         guard !token.isEmpty, !userid.isEmpty else {
-            AppLog.error("登录-酷狗", "finishLogin 缓存 data 缺 token/userid")
+            AppLog.error(logTag, "finishLogin 缓存 data 缺 token/userid")
             throw AuthError.invalidResponse("登录成功但未拿到 token，请重新扫码")
         }
-        AppLog.info("登录-酷狗", "开始保存凭证（画像随轮询响应）")
+        AppLog.info(logTag, "开始保存凭证（画像随轮询响应）")
         let nickname = jsonStr(data, "nickname", "nick_name", "username")
         let avatar = jsonStr(data, "pic", "avatar", "user_pic", "sizable_avatar")
         let vipType = jsonInt(data, "vip_type", "vipType")
@@ -210,17 +226,17 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             ? (jar["vip_token"] ?? "") : jsonStr(data, "vip_token", "vipToken")
         var webCookies = jar
         for k in ["token", "userid", "user_id"] { webCookies.removeValue(forKey: k) }
-        if webCookies.isEmpty { webCookies = Self.storedWebCookies() }
+        if webCookies.isEmpty { webCookies = Self.storedWebCookies(platform: platform) }
         // dfid：响应带了就回写统一设备身份（登录与 API 共用）
         let dfid = jsonStr(data, "dfid").isEmpty ? (jar["dfid"] ?? "") : jsonStr(data, "dfid")
         if !dfid.isEmpty, dfid != "-" {
-            KugouDevice.saveDfid(dfid)
+            KugouDevice.saveDfid(dfid, platform: platform)
         }
-        device = KugouDevice.current()
+        device = KugouDevice.current(platform: platform)
         let credential = Credential(
             token: token,
             userid: userid,
-            nickname: nickname.isEmpty ? "酷狗用户 \(userid)" : nickname,
+            nickname: nickname.isEmpty ? "\(platform.displayName)用户 \(userid)" : nickname,
             avatarURL: avatar,
             vipType: vipType,
             vipToken: vipToken,
@@ -228,22 +244,22 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             device: device,
             savedAt: Date().timeIntervalSince1970
         )
-        guard ColderKeychain.save(credential, for: .kugou) else {
-            AppLog.error("登录-酷狗", "凭证落盘失败 Keychain OSStatus=\(ColderKeychain.lastSaveStatus)")
+        guard ColderKeychain.save(credential, for: platform) else {
+            AppLog.error(logTag, "凭证落盘失败 Keychain OSStatus=\(ColderKeychain.lastSaveStatus)")
             throw AuthError.invalidResponse("登录凭证保存失败，请重新扫码")
         }
-        AppLog.info("登录-酷狗", "登录完成 昵称=\(credential.nickname) vipType=\(vipType) vip=\(Self.vipLabel(for: vipType) ?? "无") webCookies键数=\(webCookies.count)")
+        AppLog.info(logTag, "登录完成 昵称=\(credential.nickname) vipType=\(vipType) vip=\(Self.vipLabel(for: vipType) ?? "无") webCookies键数=\(webCookies.count)")
         // 立即注册设备：dfid 与 token 同代绑定，歌单/会员/云盘才认。
-        let service = KugouAPIService()
+        let service = KugouAPIService(platform: platform)
         let registered = await service.registerDeviceAfterLogin()
         let valid = await service.verifyLoginValid()
-        AppLog.info("登录-酷狗", "登录后注册设备结果=\(registered ? "成功" : "失败（后续接口被拒时自动重试）") dfid=\(KugouDevice.current().dfid == "-" ? "未注册" : "已注册") user_verify=\(valid.map { $0 ? "有效" : "失效" } ?? "未知")")
+        AppLog.info(logTag, "登录后注册设备结果=\(registered ? "成功" : "失败（后续接口被拒时自动重试）") dfid=\(KugouDevice.current(platform: platform).dfid == "-" ? "未注册" : "已注册") user_verify=\(valid.map { $0 ? "有效" : "失效" } ?? "未知")")
         if valid == false {
-            ColderKeychain.delete(for: .kugou)
-            throw AuthError.invalidResponse("酷狗凭证未通过校验，请重新扫码登录")
+            ColderKeychain.delete(for: platform)
+            throw AuthError.invalidResponse("\(platform.displayName)凭证未通过校验，请重新扫码登录")
         }
         let account = AuthStore.Account(
-            platform: .kugou,
+            platform: platform,
             nickname: credential.nickname,
             avatarURL: URL(string: avatar),
             vipLabel: Self.vipLabel(for: vipType)
@@ -262,24 +278,24 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
     }
 
     func logout(auth: AuthStore) {
-        AppLog.info("登录-酷狗", "退出登录（只清本地凭证）")
-        ColderKeychain.delete(for: .kugou)
-        auth.logout(.kugou)
+        AppLog.info(logTag, "退出登录 平台=\(platform.displayName)（只清本地凭证）")
+        ColderKeychain.delete(for: platform)
+        auth.logout(platform)
     }
 
     // MARK: 画像 / Cookie（供总协调与 API 调用）
 
     /// 已存账号画像：登录时画像已随轮询响应拿到并存进 Keychain，这里直接读。
-    static func storedProfile() -> (nickname: String, avatarURL: URL?, vipLabel: String?)? {
-        guard let cred: Credential = ColderKeychain.load(Credential.self, for: .kugou) else { return nil }
+    static func storedProfile(platform: Platform = .kugou) -> (nickname: String, avatarURL: URL?, vipLabel: String?)? {
+        guard let cred: Credential = ColderKeychain.load(Credential.self, for: platform) else { return nil }
         return (cred.nickname, URL(string: cred.avatarURL), vipLabel(for: cred.vipType))
     }
 
     /// Cookie 头（API 取链时用）：webCookies 整罐 + userid/token/
     /// KUGOU_API_MID/dfid/vip_token 覆盖同名项；dfid 取统一设备身份的现值。
-    nonisolated static func cookieHeader() -> String {
-        guard let cred: Credential = ColderKeychain.load(Credential.self, for: .kugou) else { return "" }
-        let dev = KugouDevice.current()
+    nonisolated static func cookieHeader(platform: Platform = .kugou) -> String {
+        guard let cred: Credential = ColderKeychain.load(Credential.self, for: platform) else { return "" }
+        let dev = KugouDevice.current(platform: platform)
         var parts = [
             "userid=\(cred.userid)",
             "token=\(cred.token)",
@@ -300,8 +316,8 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         return parts.joined(separator: "; ")
     }
 
-    private static func storedWebCookies() -> [String: String] {
-        let cred: Credential? = ColderKeychain.load(Credential.self, for: .kugou)
+    private static func storedWebCookies(platform: Platform) -> [String: String] {
+        let cred: Credential? = ColderKeychain.load(Credential.self, for: platform)
         return cred?.webCookies ?? [:]
     }
 
@@ -315,7 +331,7 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
     /// kugou_api_dev 等设备项对轮询有用）。
     private func loginGateway(path: String, params: [String: String])
         async throws -> (obj: [String: Any], setCookies: [String]) {
-        device = KugouDevice.current()
+        device = KugouDevice.current(platform: platform)
         let clienttime = String(Int(Date().timeIntervalSince1970))
         var all: [String: String] = [
             "dfid": device.dfid,
@@ -331,7 +347,7 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         var comps = URLComponents(string: "https://login-user.kugou.com" + path)!
         comps.queryItems = all.keys.sorted().map { URLQueryItem(name: $0, value: all[$0]) }
         guard let url = comps.url else {
-            throw AuthError.invalidResponse("酷狗请求地址构造失败")
+            throw AuthError.invalidResponse("\(platform.displayName)请求地址构造失败")
         }
         var headers: [String: String] = [
             "dfid": device.dfid,
@@ -343,12 +359,12 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F",
             "User-Agent": Self.gatewayUA,
         ]
-        let jar = Self.storedWebCookies()
+        let jar = Self.storedWebCookies(platform: platform)
         if !jar.isEmpty { headers["Cookie"] = AuthHTTP.cookieHeader(jar) }
         let result = try await AuthHTTP.json(url: url, headers: headers)
         let gatewayCode = jsonInt(result.obj, "error_code", "errcode")
         if gatewayCode != 0 {
-            AppLog.warn("登录-酷狗", "登录网关 \(path) error_code=\(gatewayCode) 地址=\(AppLog.safeURL(url))")
+            AppLog.warn(logTag, "登录网关 \(path) error_code=\(gatewayCode) 地址=\(AppLog.safeURL(url))")
         }
         return result
     }
@@ -372,22 +388,25 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
 // 统一口径：guid 去横线小写，mid=MD5(guid) 完整转十进制。
 // 之后镜像 guid/dfid 回 UserDefaults，老读者读到的也是同一份。
 enum KugouDevice {
+    /// 设备身份按平台隔离：酷狗 device-kugou / colder.kugou.*（存量
+    /// 迁移只对酷狗），概念版 device-kugouLite / colder.kugouLite.*
+    /// 全新生成，dfid 各自 register_dev 绑定，不串号。
     /// 并发保护：取链/歌词/会员多路同时读设备身份，current() 可能
     /// persist 写 Keychain/UserDefaults，无锁并发是数据竞争面。
     private static let lock = NSLock()
 
-    static func current() -> KugouAuth.DeviceIdentity {
+    static func current(platform: Platform = .kugou) -> KugouAuth.DeviceIdentity {
         lock.lock()
         defer { lock.unlock() }
-        return currentLocked()
+        return currentLocked(platform: platform)
     }
 
-    private static func currentLocked() -> KugouAuth.DeviceIdentity {
+    private static func currentLocked(platform: Platform) -> KugouAuth.DeviceIdentity {
         let defaults = UserDefaults.standard
-        let udGuid = defaults.string(forKey: "colder.kugou.guid") ?? ""
-        let udDfid = defaults.string(forKey: "colder.kugou.dfid") ?? ""
+        let udGuid = defaults.string(forKey: "colder.\(platform.rawValue).guid") ?? ""
+        let udDfid = defaults.string(forKey: "colder.\(platform.rawValue).dfid") ?? ""
         var stored: KugouAuth.DeviceIdentity?
-        if let raw = ColderKeychain.loadDevice(key: "kugou"),
+        if let raw = ColderKeychain.loadDevice(key: platform.rawValue),
            let data = raw.data(using: .utf8) {
             stored = try? JSONDecoder().decode(KugouAuth.DeviceIdentity.self, from: data)
         }
@@ -405,7 +424,7 @@ enum KugouDevice {
                 dev: stored?.dev ?? RandomString.alphanumerics(16),
                 dfid: udDfid)
         } else if let cred: KugouAuth.Credential =
-                    ColderKeychain.load(KugouAuth.Credential.self, for: .kugou) {
+                    ColderKeychain.load(KugouAuth.Credential.self, for: platform) {
             var d = cred.device
             if !isRealDfid(d.dfid), isRealDfid(udDfid) { d.dfid = udDfid }
             base = d
@@ -419,28 +438,28 @@ enum KugouDevice {
         }
         let normalized = normalize(base)
         if normalized != stored
-            || defaults.string(forKey: "colder.kugou.guid") != normalized.guid
-            || defaults.string(forKey: "colder.kugou.dfid") != normalized.dfid {
-            persist(normalized)
+            || defaults.string(forKey: "colder.\(platform.rawValue).guid") != normalized.guid
+            || defaults.string(forKey: "colder.\(platform.rawValue).dfid") != normalized.dfid {
+            persist(normalized, platform: platform)
         }
         return normalized
     }
 
     /// register_dev 拿到 dfid 后回写同一处（API 侧调这里）
-    static func saveDfid(_ dfid: String) {
+    static func saveDfid(_ dfid: String, platform: Platform = .kugou) {
         guard isRealDfid(dfid) else { return }
         lock.lock()
         defer { lock.unlock() }
-        var d = currentLocked()
+        var d = currentLocked(platform: platform)
         guard d.dfid != dfid else { return }
         d.dfid = dfid
-        persist(d)
+        persist(d, platform: platform)
     }
 
-    static func save(_ device: KugouAuth.DeviceIdentity) {
+    static func save(_ device: KugouAuth.DeviceIdentity, platform: Platform = .kugou) {
         lock.lock()
         defer { lock.unlock() }
-        persist(normalize(device))
+        persist(normalize(device), platform: platform)
     }
 
     private static func isRealDfid(_ dfid: String) -> Bool {
@@ -464,13 +483,13 @@ enum KugouDevice {
         return out
     }
 
-    private static func persist(_ d: KugouAuth.DeviceIdentity) {
+    private static func persist(_ d: KugouAuth.DeviceIdentity, platform: Platform) {
         if let data = try? JSONEncoder().encode(d),
            let raw = String(data: data, encoding: .utf8) {
-            ColderKeychain.saveDevice(raw, key: "kugou")
+            ColderKeychain.saveDevice(raw, key: platform.rawValue)
         }
-        UserDefaults.standard.set(d.guid, forKey: "colder.kugou.guid")
-        UserDefaults.standard.set(d.dfid, forKey: "colder.kugou.dfid")
+        UserDefaults.standard.set(d.guid, forKey: "colder.\(platform.rawValue).guid")
+        UserDefaults.standard.set(d.dfid, forKey: "colder.\(platform.rawValue).dfid")
     }
 
     /// 完整 MD5 hex 转十进制串（同 API 侧旧口径）

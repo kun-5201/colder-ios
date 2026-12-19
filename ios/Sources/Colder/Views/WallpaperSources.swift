@@ -91,9 +91,37 @@ final class ExtWallpaperCache {
     }
     func isItemBroken(_ key: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard let until = itemBrokenUntil[key] else { return false }
-        if Date() >= until { itemBrokenUntil[key] = nil; return false }
-        return true
+        if let until = itemBrokenUntil[key] {
+            if Date() >= until { itemBrokenUntil[key] = nil } else { return true }
+        }
+        // 持久冷却（确定性失败）：重启不丢，免得同一低清/坏条目
+        // 每次启动再抽一遍（2026-12-19 日志帧像素不足 1080x1920
+        // 反复出现，内存冷却重启即失效）。只存 FNV 哈希不存 URL。
+        let store = UserDefaults.standard.dictionary(forKey: Self.brokenItemsKey) as? [String: Double] ?? [:]
+        if let until = store[Self.itemHash(key)], until > Date().timeIntervalSince1970 {
+            return true
+        }
+        return false
+    }
+    private static let brokenItemsKey = "colder.wallpaper.brokenItems.v1"
+    private static func itemHash(_ key: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in key.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        return String(hash, radix: 16)
+    }
+    /// 确定性失败（像素不足/Cannot Decode）持久冷却 30 天：
+    /// 原片就这规格，换时间点/重启都不会变好。
+    func markItemBrokenPersistent(_ key: String, days: Double = 30) {
+        lock.lock(); defer { lock.unlock() }
+        var store = UserDefaults.standard.dictionary(forKey: Self.brokenItemsKey) as? [String: Double] ?? [:]
+        let now = Date().timeIntervalSince1970
+        store = store.filter { $0.value > now }
+        store[Self.itemHash(key)] = now + days * 86400
+        if store.count > 1000 {
+            store = Dictionary(uniqueKeysWithValues: store.sorted { $0.value > $1.value }.prefix(1000).map { ($0.key, $0.value) })
+        }
+        UserDefaults.standard.set(store, forKey: Self.brokenItemsKey)
+        itemBrokenUntil[key] = Date().addingTimeInterval(days * 86400)
     }
     /// 前台抽帧进行中（目录同步/池刷新据此暂停让带宽）。
     var foregroundExtractionActive: Bool {
@@ -1106,7 +1134,18 @@ extension WallpaperService {
             AppLog.info("壁纸", "预抽被前台抽帧抢占，放弃本轮预抽 来源=\(source)，不记条目失败")
             return nil
         }
-        // 只冷却该条目；整源连败 6 条才短暂停 5 分钟。
+        // 确定性失败（原片像素不足/解码不了，元数据标 2160x3840
+        // 实际帧 1080x1920 这类）：持久冷却该条 30 天、不计整源
+        // 连败（源没坏，是这条规格不够，低于 2K 不选）；其余
+        // （超时/网络）只冷却 30 分钟，整源连败 6 条短暂停 5 分钟。
+        let deterministic = lastFailure.hasPrefix("帧像素不足")
+            || lastFailure.contains("Cannot Decode")
+            || lastFailure.contains("-11821")
+        if deterministic {
+            ExtWallpaperCache.shared.markItemBrokenPersistent(item.url.absoluteString)
+            AppLog.warn("壁纸", "动态视频抽帧失败 原因=\(lastFailure) 元数据=\(item.width)x\(item.height)，该条目持久冷却30天换下一条（不计整源连败）")
+            return nil
+        }
         ExtWallpaperCache.shared.markItemBroken(item.url.absoluteString, seconds: 1800)
         let tripped = ExtWallpaperCache.shared.noteFailure(
             "static:" + source, threshold: 6, seconds: 300)

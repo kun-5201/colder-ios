@@ -19,7 +19,7 @@ enum Charts {
         switch platform {
         case .netease: name = "私人漫游"
         case .qq: name = "私人漫游"
-        case .kugou: name = "猜你喜欢"
+        case .kugou, .kugouLite: name = "猜你喜欢"
         case .qishui: name = "算法推荐"
         case .bodian: name = "为你推荐"
         case .apple: name = "为你推荐"
@@ -38,6 +38,12 @@ enum Charts {
         do {
             return [roamBoard(platform: platform)] + (try await chartBoardsOnly(platform: platform))
         } catch {
+            // 汽水需网页登录不能吞成「只留漫游卡」：抛给界面弹
+            // 就地补登录入口，登录后自动重试榜单目录。
+            if platform == .qishui, QishuiAPIService.isWebLoginRequired(error) {
+                AppLog.warn("排行榜", "汽水榜单目录需网页登录，抛给界面补登录：\((error as NSError).localizedDescription)")
+                throw error
+            }
             AppLog.warn("排行榜", "\(platform.displayName) 榜单目录失败，只留漫游卡：\((error as NSError).localizedDescription)")
             return [roamBoard(platform: platform)]
         }
@@ -67,8 +73,8 @@ enum Charts {
             return boards
         case .qq:
             return try await QQMusicAPIService().chartBoards()
-        case .kugou:
-            return try await kugouBoards()
+        case .kugou, .kugouLite:
+            return try await kugouBoards(platform: platform)
         case .qishui:
             return try await QishuiAPIService().chartBoards()
         case .apple:
@@ -90,8 +96,8 @@ enum Charts {
             return try await NeteaseAPIService().playlistTracks(pl)
         case .qq:
             return try await QQMusicAPIService().chartTracks(topId: board.sid)
-        case .kugou:
-            return try await kugouTracks(rankId: board.sid, cover: board.coverURL)
+        case .kugou, .kugouLite:
+            return try await kugouTracks(rankId: board.sid, cover: board.coverURL, platform: board.platform)
         case .qishui:
             return try await QishuiAPIService().chartTracks(id: board.sid)
         case .apple:
@@ -107,7 +113,7 @@ enum Charts {
         switch platform {
         case .netease: tracks = try await NeteaseAPIService().personalFM()
         case .qq: tracks = try await QQMusicAPIService().roamTracks()
-        case .kugou: tracks = try await KugouAPIService().roamTracks()
+        case .kugou, .kugouLite: tracks = try await KugouAPIService(platform: platform).roamTracks()
         case .qishui: tracks = try await QishuiAPIService().recommend()
         case .bodian: tracks = try await BodianAPIService().recommend()
         case .apple: tracks = try await AppleMusicAPIService().recommend()
@@ -126,7 +132,7 @@ enum Charts {
     /// 返回 (第一名歌名, 专辑图)，任一为空即没拿到。
     static func firstTrackCover(board: ChartBoard) async -> (String, URL?) {
         switch board.platform {
-        case .kugou:
+        case .kugou, .kugouLite:
             guard let html = try? await fetchText(
                 "https://www.kugou.com/yy/rank/home/1-\(board.sid).html?from=rank"),
                   let m = matches(#"pc_temp_songname"[^>]*title="([^"]+)""#, in: html).first,
@@ -136,7 +142,7 @@ enum Charts {
             let artist = parts.first ?? ""
             let title = parts.dropFirst().joined(separator: " - ")
             guard !title.isEmpty else { return ("", nil) }
-            let found = await KugouAPIService().searchForChartCover("\(title) \(artist)")
+            let found = await KugouAPIService(platform: board.platform).searchForChartCover("\(title) \(artist)")
             let hit = bestMatch(found, title: title, artist: artist)
             return (title, hit.flatMap { kugouCover240($0.coverURL) })
         case .netease:
@@ -170,7 +176,11 @@ enum Charts {
             ?? found.first { norm($0.title).contains(t) && norm($0.artist).contains(a) }
     }
 
-    // MARK: 酷狗（网页榜单目录+榜单页，Coda 同路线；本地实测可达）
+    // MARK: 酷狗/酷狗概念版（网页榜单目录+榜单页，Coda 同路线；本地实测可达）
+    // 概念版无独立榜单目录接口（公开资料未见概念版专属 rank 目录），
+    // 与酷狗共用同一官方网页榜单目录/榜单页，榜单数据本身相同；
+    // 区别在点歌取链/漫游走概念版账号。界面平台名标「酷狗概念版」，
+    // 不冒充独立榜单数据。封面同口径：第一名专辑图（firstTrackCover）。
 
     private static func fetchText(_ url: String) async throws -> String {
         let (data, http) = try await ColderHTTP.fetch(
@@ -180,7 +190,7 @@ enum Charts {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private static func kugouBoards() async throws -> [ChartBoard] {
+    private static func kugouBoards(platform: Platform) async throws -> [ChartBoard] {
         let html = try await fetchText("https://www.kugou.com/yy/html/rank.html")
         // <a title="酷狗TOP500" ... href="https://www.kugou.com/yy/rank/home/1-8888.html?from=rank">
         // 榜单封面在链接内的 span background-image 里，一并解析，
@@ -190,21 +200,21 @@ enum Charts {
         var seen = Set<String>()
         for m in matches(pattern, in: html) where m.count == 4 {
             guard seen.insert(m[2]).inserted else { continue }
-            boards.append(ChartBoard(sid: m[2], platform: .kugou, name: m[1], coverURL: Self.kugouHiResCover(m[3])))
+            boards.append(ChartBoard(sid: m[2], platform: platform, name: m[1], coverURL: Self.kugouHiResCover(m[3])))
         }
         if boards.isEmpty {
             let fallback = #"title="([^"]+)"[^>]*href="https://www\.kugou\.com/yy/rank/home/1-(\d+)\.html\?from=rank""#
             for m in matches(fallback, in: html) where m.count == 3 {
                 guard seen.insert(m[2]).inserted else { continue }
-                boards.append(ChartBoard(sid: m[2], platform: .kugou, name: m[1], coverURL: nil))
+                boards.append(ChartBoard(sid: m[2], platform: platform, name: m[1], coverURL: nil))
             }
         }
-        AppLog.info("排行榜", "酷狗榜单目录 \(boards.count) 个，封面已升 480 高清档 v1.0.9")
-        if boards.isEmpty { throw colderError("酷狗排行榜目录拉取失败") }
+        AppLog.info("排行榜", "\(platform.displayName)榜单目录 \(boards.count) 个，封面已升 480 高清档")
+        if boards.isEmpty { throw colderError("\(platform.displayName)排行榜目录拉取失败") }
         return boards
     }
 
-    private static func kugouTracks(rankId: String, cover: URL?) async throws -> [Track] {
+    private static func kugouTracks(rankId: String, cover: URL?, platform: Platform) async throws -> [Track] {
         // 网页榜单每页 22 首、总数可达 500（TOP500 真机只出 22 首根因）：
         // 逐页拉 rank/home/{page}-{rankId}.html 直到空页/达到总数，
         // 日志记每页条数与总数。单曲封面详情页逐首补（见 ChartDetailView）。
@@ -226,14 +236,14 @@ enum Charts {
                 // 榜内卡不用榜单图标当封面（16x16 放大糊，真机实证）：
                 // 先无封面出文字，详情页逐首搜索补真实专辑封面，
                 // 补不到才用 480 高清榜单封面兜底。
-                tracks.append(Track(sid: "", platform: .kugou, title: title,
+                tracks.append(Track(sid: "", platform: platform, title: title,
                                     artist: artist, coverURL: nil))
                 pageCount += 1
             }
-            AppLog.info("排行榜", "酷狗榜单 \(rankId) 第\(page)页 \(pageCount)首 累计\(tracks.count)/总数\(total == Int.max ? -1 : total)")
+            AppLog.info("排行榜", "\(platform.displayName)榜单 \(rankId) 第\(page)页 \(pageCount)首 累计\(tracks.count)/总数\(total == Int.max ? -1 : total)")
             if pageCount == 0 || tracks.count >= total { break }
         }
-        if tracks.isEmpty { throw colderError("酷狗榜单歌曲拉取失败") }
+        if tracks.isEmpty { throw colderError("\(platform.displayName)榜单歌曲拉取失败") }
         return tracks
     }
 

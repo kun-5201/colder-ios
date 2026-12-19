@@ -166,6 +166,21 @@ final class AppleMusicAuth: ObservableObject, @unchecked Sendable {
             return SignInResult(success: false, subscriptionValid: false,
                                 message: "Apple Music 授权状态未知，请重试")
         }
+        guard await mintAndSaveUserToken(devToken: devToken) else {
+            return SignInResult(success: false, subscriptionValid: false,
+                                message: "授权通过但没拿到 Music-User-Token，请重试")
+        }
+        subscriptionCheckedAt = .distantPast
+        let sub = await verifySubscription(force: true)
+        AppLog.info("AppleMusic", "登录成功 订阅确认=\(sub) 地区=\(await storefront())")
+        return SignInResult(success: true, subscriptionValid: sub,
+                            message: sub ? "Apple Music 登录成功，订阅有效，可整首播放"
+                                         : "Apple Music 登录成功，订阅未确认（点歌会直接试播整首，系统按设备订阅决定整首还是试听）")
+    }
+
+    /// 用给定开发者 token 向 StoreKit 现取 Music-User-Token 并存
+    /// Keychain（登录与 401 刷新共用）。token 值绝不进日志。
+    @MainActor private func mintAndSaveUserToken(devToken: String) async -> Bool {
         let token: String? = await withCheckedContinuation { cont in
             SKCloudServiceController().requestUserToken(forDeveloperToken: devToken) { token, error in
                 if let error {
@@ -174,19 +189,46 @@ final class AppleMusicAuth: ObservableObject, @unchecked Sendable {
                 cont.resume(returning: (token?.isEmpty == false) ? token : nil)
             }
         }
-        guard let token else {
-            return SignInResult(success: false, subscriptionValid: false,
-                                message: "授权通过但没拿到 Music-User-Token，请重试")
-        }
+        guard let token else { return false }
         cachedUserToken = token
         ColderKeychain.saveString(token, account: Self.userTokenAccount)
         isLoggedIn = true
-        subscriptionCheckedAt = .distantPast
-        let sub = await verifySubscription(force: true)
-        AppLog.info("AppleMusic", "登录成功 订阅确认=\(sub) 地区=\(await storefront())")
-        return SignInResult(success: true, subscriptionValid: sub,
-                            message: sub ? "Apple Music 登录成功，订阅有效，可整首播放"
-                                         : "Apple Music 登录成功，订阅未确认（点歌会直接试播整首，系统按设备订阅决定整首还是试听）")
+        return true
+    }
+
+    /// 写接口（新建/删除/加歌/喜欢）回 401/403 时刷新授权重试用：
+    /// 未决定先弹系统授权框，已授权直接现取新 Music-User-Token
+    /// 覆盖旧的（旧 token 过期/与当前开发者 token 不配对时靠它救）。
+    /// skipPastedDevToken=true 时改用公开网页 token 现取，与写接口
+    /// 的网页 token 重试配对。被拒/受限回 false，调用方提示用户
+    /// 去系统设置允许或在「我的」重新登录，不连环弹框。
+    @MainActor func refreshUserToken(skipPastedDevToken: Bool = false) async -> Bool {
+        let devToken = await developerToken(skipPasted: skipPastedDevToken)
+        guard !devToken.isEmpty else {
+            AppLog.warn("AppleMusic", "刷新 Music-User-Token 失败：开发者 token 拿不到 网页token路=\(skipPastedDevToken)")
+            return false
+        }
+        let status = SKCloudServiceController.authorizationStatus()
+        AppLog.info("AppleMusic", "刷新 Music-User-Token 授权状态=\(status.rawValue) 网页token路=\(skipPastedDevToken)")
+        switch status {
+        case .authorized:
+            break
+        case .notDetermined:
+            let granted = await withCheckedContinuation { cont in
+                SKCloudServiceController.requestAuthorization { cont.resume(returning: $0) }
+            }
+            AppLog.info("AppleMusic", "刷新授权弹框结果=\(granted.rawValue)")
+            guard granted == .authorized else { return false }
+        case .denied, .restricted:
+            AppLog.warn("AppleMusic", "刷新 Music-User-Token 被授权状态挡住 状态=\(status.rawValue)（denied/restricted，需用户在系统设置允许）")
+            return false
+        @unknown default:
+            AppLog.warn("AppleMusic", "刷新 Music-User-Token 授权状态未知=\(status.rawValue)")
+            return false
+        }
+        let ok = await mintAndSaveUserToken(devToken: devToken)
+        AppLog.info("AppleMusic", "刷新 Music-User-Token 结果=\(ok) 网页token路=\(skipPastedDevToken)")
+        return ok
     }
 
     @MainActor func signOut() {

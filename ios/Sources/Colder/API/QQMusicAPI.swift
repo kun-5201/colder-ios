@@ -1647,7 +1647,18 @@ extension QQMusicAPIService {
                                      param: ["topId": Int(topId) ?? 0, "offset": 0, "num": 100])
         let tracks = cdArr(d, "songInfoList").compactMap { qqTrack($0, requireCover: false) }
         AppLog.info("排行榜", "QQ 榜单 \(topId) 歌曲 \(tracks.count) 首")
-        if tracks.isEmpty { throw colderError("QQ 榜单歌曲拉取失败") }
+        if tracks.isEmpty {
+            // MV榜（topId=201，2026-12-19 实测）：songInfoList 恒空，
+            // 条目在 data.song[] 且只有 vid、songId=0、无歌曲 mid，
+            // 是视频榜没有可播歌曲，不能拿 vid 当 sid 假装能播。
+            let mvRows = cdArr(cdDict(d, "data"), "song")
+            if mvRows.contains(where: { !cdStr($0, "vid").isEmpty }) {
+                AppLog.warn("排行榜", "QQ 榜单 \(topId) 是 MV 视频榜 条目=\(mvRows.count) 只有 vid 无歌曲 mid，如实提示")
+                throw colderError("QQ MV榜是视频榜，接口只给 MV、没有可播歌曲")
+            }
+            AppLog.warn("排行榜", "QQ 榜单 \(topId) 回包无歌曲 数据键=\(d.keys.sorted().joined(separator: ","))")
+            throw colderError("QQ 榜单歌曲拉取失败（接口返回空）")
+        }
         return tracks
     }
 }

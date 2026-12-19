@@ -14,7 +14,7 @@ struct PlatformIconView: View {
         switch platform {
         case .netease: return "PlatformNetease"
         case .qq: return "PlatformQQ"
-        case .kugou: return "PlatformKugou"
+        case .kugou, .kugouLite: return "PlatformKugou"
         case .qishui: return "PlatformQishui"
         case .bodian: return "PlatformBodian"
         case .apple: return nil

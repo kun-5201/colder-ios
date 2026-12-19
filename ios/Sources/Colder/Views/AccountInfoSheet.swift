@@ -12,6 +12,10 @@ struct AccountInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var membership = MembershipStore.shared
     @State private var confirmingLogout = false
+    /// 汽水网页登录补全（ticket 登录态不认榜单/歌单写操作，
+    /// 已登录也要能补网页 cookie，不能逼用户退出重登）。
+    @State private var showQishuiWebLogin = false
+    @State private var qishuiWebSupplemented = false
 
     private var account: AuthStore.Account? { state.auth.accounts[platform] }
 
@@ -86,6 +90,25 @@ struct AccountInfoSheet: View {
                         }
                     }
 
+                    if platform == .qishui {
+                        Section("网页登录补全") {
+                            HStack {
+                                Text("网页登录状态")
+                                Spacer()
+                                Text(qishuiWebSupplemented || QishuiAPIService.hasStoredWebSession
+                                     ? "已补全" : "未补全")
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text("扫码登录只能听歌和看我的歌单；排行榜、自建歌单详情、新建/删除歌单还要网页登录。补全后不用退出当前账号。")
+                                .font(.custom("Kun2017-Regular", size: 13))
+                                .foregroundStyle(.secondary)
+                            Button("网页登录汽水（补全）") {
+                                AppLog.info("登录-汽水", "账号信息页打开网页登录补全 已有网页cookie=\(QishuiAPIService.hasStoredWebSession)")
+                                showQishuiWebLogin = true
+                            }
+                        }
+                    }
+
                     Section {
                         Button("退出登录", role: .destructive) {
                             confirmingLogout = true
@@ -108,6 +131,13 @@ struct AccountInfoSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showQishuiWebLogin) {
+                QishuiWebLoginView(auth: state.auth) {
+                    qishuiWebSupplemented = true
+                    AppLog.info("登录-汽水", "账号信息页网页登录补全成功")
+                    membership.refresh(platform: .qishui, force: true)
                 }
             }
             .confirmationDialog("退出\(platform.displayName)登录？",

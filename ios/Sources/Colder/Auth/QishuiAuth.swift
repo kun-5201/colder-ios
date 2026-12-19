@@ -190,6 +190,15 @@ guard let cred = confirmedCredential else {
 throw AuthError.invalidResponse("扫码未完成")
 }
 var finalCred = cred
+// 扫码重登不能冲掉已补全的网页登录 cookie：新 ticket 凭证
+// web 字段为空时，把旧凭证的网页会话合并进来（榜单/歌单
+// 写操作靠它，丢了又要用户重补网页登录）。
+if let old = ColderKeychain.load(Credential.self, for: .qishui),
+(finalCred.webCookie ?? "").isEmpty, !(old.webCookie ?? "").isEmpty {
+finalCred.webSessionId = old.webSessionId
+finalCred.webCookie = old.webCookie
+AppLog.info("登录-汽水", "扫码登录保留已有网页登录 cookie（长度=\(old.webCookie?.count ?? 0)）")
+}
 // 先落盘凭证再补画像：已换到的 ticket/accessCode 不能因画像接口
 // 抖动整单丢失、逼用户重扫（Lizi 同口径）。画像失败用占位昵称，
 // 下次启动/续期时再补。
@@ -257,7 +266,9 @@ auth.logout(.qishui)
 func finishWebLogin(cookieHeader: String, sessionId: String, auth: AuthStore) async throws -> AuthStore.Account {
 AppLog.info("登录-汽水", "网页登录收集到 cookie（总长度=\(cookieHeader.count) sessionid长度=\(sessionId.count)），开始 /luna/pc/me 验资料")
 let user = try await Self.fetchWebProfile(cookieHeader: cookieHeader)
-var cred = ColderKeychain.load(Credential.self, for: .qishui) ?? Credential(
+let existing = ColderKeychain.load(Credential.self, for: .qishui)
+AppLog.info("登录-汽水", "网页登录合并凭证 已有ticket=\(!(existing?.ticket ?? "").isEmpty) 已有网页cookie=\(!(existing?.webCookie ?? "").isEmpty)（ticket 凭证保留、只更新网页会话）")
+var cred = existing ?? Credential(
 deviceId: Self.deviceId(), accessCode: "", openId: "",
 ticket: "", guardKey: "", guardCert: "", guardTsSign: "",
 expiresAt: Int(Date().timeIntervalSince1970 * 1000) + 365 * 24 * 3600 * 1000,
@@ -469,9 +480,15 @@ throw AuthError.invalidResponse("没有汽水登录凭证")
 }
 return try await Self.fetchWebProfile(cookieHeader: cookie)
 }
-// 有网页 session 时照 Coda 先走 PC 画像（session cookie），ticket 画像兜底
+// 有网页 session 时照 Coda 先走 PC 画像（session cookie）；
+// pc 画像失败（cookie 失效等）退 ticket 画像，不能让失效的
+// 网页 cookie 把本来能用的 ticket 登录态判死。
 if let cookie = cred.webCookie, !cookie.isEmpty {
+do {
 return try await Self.fetchWebProfile(cookieHeader: cookie)
+} catch {
+AppLog.warn("登录-汽水", "pc 画像失败退 ticket /me/info/：\(AppLog.scrub(error.localizedDescription))")
+}
 }
 let data: [String: Any]
 do {

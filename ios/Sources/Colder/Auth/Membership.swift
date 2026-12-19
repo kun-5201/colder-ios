@@ -171,7 +171,7 @@ final class MembershipStore: ObservableObject {
         switch platform {
         case .netease: return try await fetchNetease()
         case .qq: return try await fetchQQ()
-        case .kugou: return try await fetchKugou()
+        case .kugou, .kugouLite: return try await fetchKugou(platform: platform)
         case .qishui, .bodian, .apple, .lx: return .unknown()
         }
     }
@@ -301,19 +301,19 @@ final class MembershipStore: ObservableObject {
 
     /// 酷狗：kugouvip.kugou.com/v1/get_union_vip
     /// （busi_type=concept、product_type=svip），android 网关签名同 API 侧口径。
-    private nonisolated static func fetchKugou() async throws -> MembershipSnapshot {
+    private nonisolated static func fetchKugou(platform: Platform) async throws -> MembershipSnapshot {
         guard let cred: KugouAuth.Credential =
-                ColderKeychain.load(KugouAuth.Credential.self, for: .kugou),
+                ColderKeychain.load(KugouAuth.Credential.self, for: platform),
               !cred.token.isEmpty, !cred.userid.isEmpty else {
-            throw AuthError.invalidResponse("没有酷狗登录凭证")
+            throw AuthError.invalidResponse("没有\(platform.displayName)登录凭证")
         }
         // dfid 未注册时会员接口必拒 20017：先注册设备再查（注册走
         // detached 不被页面取消连带，见 KugouAPI.registerDevice）。
-        if KugouDevice.current().dfid == "-" {
-            AppLog.info("会员", "酷狗 dfid 未注册，先注册设备再查会员")
-            _ = await KugouAPIService().registerDeviceAfterLogin()
+        if KugouDevice.current(platform: platform).dfid == "-" {
+            AppLog.info("会员", "\(platform.displayName) dfid 未注册，先注册设备再查会员")
+            _ = await KugouAPIService(platform: platform).registerDeviceAfterLogin()
         }
-        let device = KugouDevice.current()
+        let device = KugouDevice.current(platform: platform)
         let clienttime = String(Int(Date().timeIntervalSince1970))
         var params: [String: String] = [
             "dfid": device.dfid,
@@ -335,7 +335,7 @@ final class MembershipStore: ObservableObject {
         var comps = URLComponents(string: "https://kugouvip.kugou.com/v1/get_union_vip")!
         comps.queryItems = params.keys.sorted().map { URLQueryItem(name: $0, value: params[$0]) }
         guard let url = comps.url else {
-            throw AuthError.invalidResponse("酷狗会员请求构造失败")
+            throw AuthError.invalidResponse("\(platform.displayName)会员请求构造失败")
         }
         var headers: [String: String] = [
             "dfid": device.dfid,
@@ -354,14 +354,14 @@ final class MembershipStore: ObservableObject {
         let errorCode = jsonInt(obj, "error_code", "errcode")
         if errorCode != 0 {
             throw AuthError.upstream(code: String(errorCode),
-                                     message: "酷狗会员接口失败（error_code \(errorCode)）")
+                                     message: "\(platform.displayName)会员接口失败（error_code \(errorCode)）")
         }
         if let status = obj["status"] as? NSNumber, status.intValue == 0 {
-            throw AuthError.upstream(code: "0", message: "酷狗会员接口失败（status 0）")
+            throw AuthError.upstream(code: "0", message: "\(platform.displayName)会员接口失败（status 0）")
         }
         let data = jsonDict(obj["data"])
         guard !data.isEmpty else {
-            throw AuthError.invalidResponse("酷狗会员回包缺 data")
+            throw AuthError.invalidResponse("\(platform.displayName)会员回包缺 data")
         }
         // 候选：data 本身 + busi_vip 数组逐项（等级字段可能在任一处）。
         var candidates: [[String: Any]] = [data]

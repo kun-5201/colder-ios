@@ -25,13 +25,18 @@ struct PlaylistsView: View {
     @State private var crudMessage: String?
     @State private var crudPlatform: Platform?
     @State private var crudBusy = false
+    /// 汽水新建/删除需网页登录：记下待重试操作，补登录成功后
+    /// 自动重做，不让用户重新输入歌单名/重新长按删除。
+    @State private var crudNeedsWebLogin = false
+    @State private var pendingCreateName: String?
+    @State private var pendingDeletePlaylist: Playlist?
     /// reload 串行化：进页 onAppear + task(id:) + 新建/删除后强制
     /// 刷新曾并发打同一平台，后到的把先到的顶成 cancelled 刷屏；
     /// 在跑时只记一笔待刷新，跑完再补一轮，不并发。
     @State private var reloadInFlight = false
     @State private var reloadPendingForce = false
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .kugouLite, .qishui, .bodian, .apple]
 
     private var myPlaylists: [Playlist] {
         var seen = Set<String>()
@@ -98,6 +103,12 @@ struct PlaylistsView: View {
                             .padding(.horizontal, 20)
                             .padding(.bottom, 4)
                     }
+                    if platform == .qishui, crudNeedsWebLogin {
+                        QishuiWebLoginPrompt(
+                            message: "汽水歌单操作需要网页登录补全，登录后会自动重试刚才的操作") {
+                            retryPendingCrud()
+                        }
+                    }
                     myPlaylistsSection
 
                     // 推荐歌单
@@ -149,7 +160,9 @@ struct PlaylistsView: View {
     }
 
     /// 能不能删：波点暂无删除接口；Apple 只有资料库歌单（lib:）
-    /// 能删，资料库歌曲/最近播放/目录歌单不能；酷狗/汽水「我喜欢」
+    /// 给入口（官方 API 实际不支持删、恒 401，点了刷新授权重试
+    /// 后如实提示去 Apple Music App 删），资料库歌曲/最近播放/
+    /// 目录歌单不给入口；酷狗/汽水「我喜欢」
     /// 是系统歌单不能删。不给假入口，点了必然失败的菜单不出现。
     private func canDelete(_ playlist: Playlist) -> Bool {
         switch playlist.platform {
@@ -157,7 +170,7 @@ struct PlaylistsView: View {
             return false
         case .apple:
             return playlist.sid.hasPrefix("lib:")
-        case .kugou:
+        case .kugou, .kugouLite:
             return !playlist.name.contains("我喜欢")
                 && !playlist.name.contains("默认收藏")
         case .qishui:
@@ -167,8 +180,24 @@ struct PlaylistsView: View {
         }
     }
 
-    private func createPlaylist() async {
-        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// 网页登录补全成功后自动重试被挡下的新建/删除。
+    private func retryPendingCrud() {
+        crudNeedsWebLogin = false
+        if let name = pendingCreateName {
+            pendingCreateName = nil
+            AppLog.info("歌单", "网页登录补全成功，自动重试新建歌单《\(name)》")
+            Task { await createPlaylist(nameOverride: name) }
+        } else if let playlist = pendingDeletePlaylist {
+            pendingDeletePlaylist = nil
+            AppLog.info("歌单", "网页登录补全成功，自动重试删除歌单《\(playlist.name)》")
+            Task { await deletePlaylist(playlist) }
+        } else {
+            Task { await reload(force: true) }
+        }
+    }
+
+    private func createPlaylist(nameOverride: String? = nil) async {
+        let name = (nameOverride ?? newName).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !crudBusy else { return }
         guard state.auth.isLoggedIn(platform) else {
             crudPlatform = platform; crudMessage = "先登录\(platform.displayName)再新建歌单，去“我”页登录"
@@ -179,10 +208,14 @@ struct PlaylistsView: View {
         do {
             try await state.platforms.createPlaylist(name: name, platform: platform)
             crudPlatform = platform; crudMessage = "已新建歌单《\(name)》"
+            crudNeedsWebLogin = false; pendingCreateName = nil
             await reload(force: true)
         } catch {
             crudPlatform = platform; crudMessage = error.localizedDescription
-            AppLog.warn("歌单", "新建失败 \(platform.displayName) \(error.localizedDescription)")
+            crudNeedsWebLogin = platform == .qishui
+                && QishuiAPIService.isWebLoginRequired(error)
+            pendingCreateName = crudNeedsWebLogin ? name : nil
+            AppLog.warn("歌单", "新建失败 \(platform.displayName) 需网页登录=\(crudNeedsWebLogin) \(error.localizedDescription)")
         }
     }
 
@@ -193,10 +226,14 @@ struct PlaylistsView: View {
         do {
             try await state.platforms.deletePlaylist(playlist)
             crudPlatform = playlist.platform; crudMessage = "已删除歌单《\(playlist.name)》"
+            crudNeedsWebLogin = false; pendingDeletePlaylist = nil
             await reload(force: true)
         } catch {
             crudPlatform = playlist.platform; crudMessage = error.localizedDescription
-            AppLog.warn("歌单", "删除失败 \(playlist.platform.displayName) \(error.localizedDescription)")
+            crudNeedsWebLogin = playlist.platform == .qishui
+                && QishuiAPIService.isWebLoginRequired(error)
+            pendingDeletePlaylist = crudNeedsWebLogin ? playlist : nil
+            AppLog.warn("歌单", "删除失败 \(playlist.platform.displayName) 需网页登录=\(crudNeedsWebLogin) \(error.localizedDescription)")
         }
     }
 
@@ -216,7 +253,14 @@ struct PlaylistsView: View {
         } else if isLoading && myPlaylists.isEmpty {
             loadingRow("正在加载我的歌单…")
         } else if myPlaylists.isEmpty, let myError {
-            errorRow(myError)
+            VStack(alignment: .leading, spacing: 0) {
+                errorRow(myError)
+                if platform == .qishui, myError.contains("需网页登录") {
+                    QishuiWebLoginPrompt(message: "补全网页登录后会自动重新加载我的歌单") {
+                        Task { await reload(force: true) }
+                    }
+                }
+            }
         } else if myPlaylists.isEmpty {
             hintRow(icon: "music.note.list", text: "暂无歌单")
         } else {
@@ -553,12 +597,21 @@ struct PlaylistDetailView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 20)
-                    Button { Task { await reload() } } label: {
-                        Text("点一下重试")
-                            .font(.custom("Kun2017-Regular", size: 15))
-                            .foregroundStyle(Color.accentColor)
+                    if playlist.platform == .qishui,
+                       (loadError ?? "").contains("需网页登录") {
+                        // 就地补登录，成功后自动重试本歌单详情。
+                        QishuiWebLoginPrompt(
+                            message: "自建/私有歌单需要网页登录补全，登录后会自动重新加载") {
+                            Task { await reload() }
+                        }
+                    } else {
+                        Button { Task { await reload() } } label: {
+                            Text("点一下重试")
+                                .font(.custom("Kun2017-Regular", size: 15))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
