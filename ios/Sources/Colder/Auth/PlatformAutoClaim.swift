@@ -67,12 +67,22 @@ final class PlatformAutoClaimStore: ObservableObject {
         }
     }
 
-    /// 打开官方 App（App Store 搜索页兜底，装了官方 App 可直接打开）。
+    /// 直达官方 App 看广告领会员（真实观看）；没装官方 App 时落 App Store。
+    /// 深挖结论（2026-12-19）：波点每日领/看广告、汽水看广告解锁都在
+    /// 官方 App 广告组件内（汽水 ExcitingVideoActivity），无网页活动页、
+    /// 无官方任务/领取接口可接；bodian-music-api 全端点无会员/任务，
+    /// qishui-api 全能力无福利/广告。只能直达官方 App。
     func openOfficialApp(_ platform: Platform) {
-        let term = platform == .bodian ? "波点音乐" : "汽水音乐"
-        let encoded = term.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? term
-        guard let url = URL(string: "itms-apps://itunes.apple.com/search?term=\(encoded)") else { return }
-        AppLog.info("自动领取", "打开\(platform.displayName)官方 App 入口（看广告真实观看领取）")
-        UIApplication.shared.open(url)
+        let scheme = platform == .bodian ? "bodian://" : "qishui://"
+        let store = platform == .bodian
+            ? "itms-apps://apps.apple.com/cn/app/id1541981555"
+            : "itms-apps://itunes.apple.com/search?term=%E6%B1%BD%E6%B0%B4%E9%9F%B3%E4%B9%90"
+        if let url = URL(string: scheme), UIApplication.shared.canOpenURL(url) {
+            AppLog.info("自动领取", "直达\(platform.displayName)官方 App（看广告真实观看领取）")
+            UIApplication.shared.open(url)
+        } else if let url = URL(string: store) {
+            AppLog.info("自动领取", "\(platform.displayName)官方 App 未装，打开 App Store")
+            UIApplication.shared.open(url)
+        }
     }
 }

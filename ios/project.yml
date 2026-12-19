@@ -71,6 +71,10 @@ targets:
         NSAppleMusicUsageDescription: colder 需要访问你的 Apple Music 资料库来整首播放、显示资料库歌单与官方歌词
         # 状态栏全删（用户 2026-12-11 定）：启动即隐藏，配合根视图
         # .statusBar(hidden: true)，首页/播放器/各 tab 都不显示。
+        # 自动领取区直达波点/汽水官方 App 看广告领会员（真实观看）。
+        LSApplicationQueriesSchemes:
+          - qishui
+          - bodian
         UIStatusBarHidden: true
         UIViewControllerBasedStatusBarAppearance: false
         # CarPlay 音频界面（v1.0.6）：声明支持 CarPlay + 模板场景。
