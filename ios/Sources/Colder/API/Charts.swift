@@ -118,6 +118,58 @@ enum Charts {
         return tracks
     }
 
+    /// 榜单卡封面=该榜第一名歌曲的专辑图（2026-12-19 用户定，
+    /// 酷狗点名、全平台同步）。QQ 目录 song.first.cover、Apple
+    /// songs/albums/playlists.first 本来就是第一名图，不走这里；
+    /// 酷狗目录是榜单图标、网易是榜单封面图、汽水无图，这三家
+    /// 后台逐榜取第一名专辑图换上，拿不到保留原封面/占位。
+    /// 返回 (第一名歌名, 专辑图)，任一为空即没拿到。
+    static func firstTrackCover(board: ChartBoard) async -> (String, URL?) {
+        switch board.platform {
+        case .kugou:
+            guard let html = try? await fetchText(
+                "https://www.kugou.com/yy/rank/home/1-\(board.sid).html?from=rank"),
+                  let m = matches(#"pc_temp_songname"[^>]*title="([^"]+)""#, in: html).first,
+                  m.count == 2 else { return ("", nil) }
+            let full = m[1].replacingOccurrences(of: "&amp;", with: "&")
+            let parts = full.components(separatedBy: " - ")
+            let artist = parts.first ?? ""
+            let title = parts.dropFirst().joined(separator: " - ")
+            guard !title.isEmpty else { return ("", nil) }
+            let found = await KugouAPIService().searchForChartCover("\(title) \(artist)")
+            let hit = bestMatch(found, title: title, artist: artist)
+            return (title, hit.flatMap { kugouCover240($0.coverURL) })
+        case .netease:
+            guard let url = URL(string: "https://music.163.com/api/playlist/detail?id=\(board.sid)"),
+                  let (data, resp) = try? await ColderHTTP.fetch(url: url, headers: [
+                      "Referer": "https://music.163.com/", "User-Agent": "Mozilla/5.0"], timeout: 15),
+                  resp.statusCode == 200, let obj = ColderHTTP.jsonObject(data),
+                  let first = cdArr(cdDict(obj, "result"), "tracks").first else {
+                return ("", nil)
+            }
+            let album = cdDict(first, "al").isEmpty ? cdDict(first, "album") : cdDict(first, "al")
+            var cover = cdFirstStr(album, "picUrl", "blurPicUrl")
+            if cover.hasPrefix("http://") { cover = "https://" + cover.dropFirst(7) }
+            return (cdStr(first, "name"), URL(string: cover))
+        case .qishui:
+            let tracks = (try? await QishuiAPIService().chartTracks(id: board.sid)) ?? []
+            return (tracks.first?.title ?? "", tracks.first?.coverURL)
+        case .qq, .apple, .bodian, .lx:
+            return ("", nil)
+        }
+    }
+
+    private static func norm(_ s: String) -> String {
+        s.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private static func bestMatch(_ found: [Track], title: String, artist: String) -> Track? {
+        let t = norm(title), a = norm(artist)
+        return found.first { norm($0.title) == t && norm($0.artist).contains(a) }
+            ?? found.first { norm($0.title) == t }
+            ?? found.first { norm($0.title).contains(t) && norm($0.artist).contains(a) }
+    }
+
     // MARK: 酷狗（网页榜单目录+榜单页，Coda 同路线；本地实测可达）
 
     private static func fetchText(_ url: String) async throws -> String {

@@ -115,6 +115,49 @@ struct ChartsView: View {
             AppLog.warn("排行榜", "\(platform.displayName) 榜单目录失败：\(loadError ?? "")")
         }
         isLoading = false
+        await enrichFirstCovers()
+    }
+
+    /// 榜单卡封面换第一名专辑图（2026-12-19 用户定）：文字与
+    /// 原封面先上屏，后台 4 并发逐榜取第一名图换上；QQ/Apple
+    /// 本来就是第一名图跳过，私人漫游卡不动。拿不到保留原样。
+    private func enrichFirstCovers() async {
+        let targets = boards.filter {
+            $0.sid != "roam" && [.kugou, .netease, .qishui].contains($0.platform)
+        }
+        guard !targets.isEmpty else { return }
+        let forPlatform = platform
+        var idx = 0, hits = 0
+        while idx < targets.count && !Task.isCancelled && platform == forPlatform {
+            let batch = Array(targets[idx..<min(idx + 4, targets.count)])
+            let results = await withTaskGroup(of: (String, String, URL?).self) { group in
+                for b in batch {
+                    group.addTask {
+                        let (title, cover) = await Charts.firstTrackCover(board: b)
+                        return (b.id, title, cover)
+                    }
+                }
+                var out: [(String, String, URL?)] = []
+                for await r in group { out.append(r) }
+                return out
+            }
+            if platform != forPlatform { return }
+            for (id, title, cover) in results {
+                guard let i = boards.firstIndex(where: { $0.id == id }) else { continue }
+                if let cover {
+                    boards[i].coverURL = cover
+                    hits += 1
+                    AppLog.info("排行榜", "\(boards[i].platform.displayName) 榜单 \(boards[i].name) 封面=第一名《\(title)》专辑图 已拿到")
+                } else {
+                    AppLog.warn("排行榜", "\(boards[i].platform.displayName) 榜单 \(boards[i].name) 第一名《\(title)》专辑图没拿到，保留原封面")
+                }
+            }
+            idx += 4
+        }
+        if platform == forPlatform && hits > 0 {
+            ListDiskCache.save("charts-\(platform.rawValue)", boards)
+        }
+        AppLog.info("排行榜", "\(forPlatform.displayName) 榜单第一名封面补图完成 \(hits)/\(targets.count)")
     }
 
     /// 私人漫游点击就播放：拉推荐流整列作队列直接播，不进列表页；
