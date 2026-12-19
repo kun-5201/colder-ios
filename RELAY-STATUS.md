@@ -81,3 +81,10 @@
 交付：commit f89b6858，CI 50501273196 success，IPA colder-1.0.71-b80.ipa 6,025,205B SHA256 4c034f5c…6b35a，包名app.sunrise9562.malachite5762，二进制含apply_free_vip/advert/free/config/receive/v2/incentive/done、无openOfficialApp/itms-apps；CNB colder-v1.0.71匿名整包大小/SHA一致；源Pages+raw双路1.0.71 CNB直链（源commit f921d0c4）。
 微信通知：源live后发，prepare failed会话过期，失败件state/failed-sends/reply-colder-1071.json，只补最新版。
 待真机验：波点点击/自动领取结果、汽水广告真播结算is_valid、长按菜单、关于页v1.0.71。静态/CI不是真机验证。
+
+## v1.0.72 (build81) 汽水网页登录补全修复（2026-12-19 23:41 用户日志+无法补全）
+日志证据：波点领取真机成功；汽水 apply_free_vip/广告反复报需网页登录；用户打开账号页网页登录补全两次，页面加载 sso/douyin/www.qishui 后无「网页 cookie 已变化」记录，校验从未触发。根因：补全只认 qishui 域 sessionid 且只拼 qishui 域 cookie，抖音域登录会话被丢；隐藏建会话只加载 www.qishui.com 宣传页不落 qishui session；无 session 时静默 return 日志无痕；自动领取区无补全入口，用户只能反复点领取。
+改：全域（qishui+douyin）cookie 去重捕获（同名优先 qishui 域）一起验 /luna/pc/me；隐藏建会话 www 与 api.qishui.com/luna/pc/me 双路轮换，session 变化/每约15秒/手动重新校验都触发；cookie 清单（名@域名）与补全每一步记日志；1000016/1000003 允许建会话后同串重验；自动领取区无网页会话或领取报需登录时直达补全入口，补全成功自动重试领取（账号页补全同样）；apply_free_vip/广告不再本地拦截，pc 请求一并带 ticket guard 兜底，1000003 映射需网页登录。cookie 验过落 Keychain，重启保留，扫码重登保留合并。
+交付：commit a86388c2，CI 50506876311 success，artifact 17317956334；IPA colder-1.0.72-b81.ipa 6,032,838B SHA256 2bf3bf99…a9ba，包名 app.sunrise9562.malachite5762、1.0.72 build81，二进制含补全清单/隐藏建会话/自动重试标记；CNB colder-v1.0.72 匿名整包大小/SHA 一致；源 Pages+raw 双路 1.0.72 CNB 直链（源 commit 6a0a75df）。
+微信通知：源 live 后发，prepare failed 会话过期，失败件 state/failed-sends/reply-colder-1072.json，只补最新版，需用户微信发消息刷新。
+待真机验：补全页扫码后自动完成、汽水免费会员领取、看广告、重启后不掉。静态/CI 不是真机验证。
