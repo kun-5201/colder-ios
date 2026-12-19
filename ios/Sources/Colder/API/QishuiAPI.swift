@@ -1241,6 +1241,42 @@ extension QishuiAPIService {
         return (status, toast)
     }
 
+    // MARK: 汽水广告解锁（Luna兜底广告真实观看，2026-12-19反编译）
+    // retrieve取素材→fallback/done/info领post_done_extra→colder内
+    // AVPlayer真播满launch_duration→done结算，服务端is_valid为准。
+    // 穿山甲主路奖励归汽水appId，第三方接不了；不伪造观看。
+    func qishuiAdMaterial() async throws -> (url: URL, seconds: Int, reqId: String, extra: String) {
+        guard hasWebSession else { throw colderError("汽水看广告需网页登录，先补全登录", code: Self.webLoginRequiredCode) }
+        let obj = try await qishuiPCGet(path: "/luna/advert/incentive/retrieve")
+        var videoURL = ""; var seconds = 30
+        func walk(_ v: Any) {
+            if let d = v as? [String: Any] {
+                if videoURL.isEmpty, let u = d["url"] as? String, u.hasSuffix(".mp4") { videoURL = u }
+                let ld = cdInt(d, "launch_duration"); if ld > 0 { seconds = ld }
+                for c in d.values { walk(c) }
+            } else if let a = v as? [Any] { for c in a { walk(c) } }
+        }
+        walk(obj)
+        guard let url = URL(string: videoURL) else { throw colderError("汽水广告素材为空，稍后再试") }
+        let reqId = UUID().uuidString
+        let info = try await qishuiPCGet(path: "/luna/advert/fallback/done/info", query: [("req_id", reqId)])
+        let extra = cdStr(info, "post_done_extra").isEmpty ? cdStr(cdDict(info, "data"), "post_done_extra") : cdStr(info, "post_done_extra")
+        AppLog.info("自动领取", "汽水广告素材 seconds=\(seconds) extra有=\(!extra.isEmpty)")
+        return (url, seconds, reqId, extra)
+    }
+
+    func qishuiAdDone(reqId: String, extra: String, seconds: Int) async throws -> (valid: Bool, toast: String) {
+        let obj = try await qishuiPC(path: "/luna/advert/incentive/done", body: [
+            "transaction_id": reqId, "task_from": 0, "compensate": false,
+            "launch_duration": seconds, "play_type": 0,
+            "post_done_extra": extra, "quests_type": 0, "tasks": [Any]()])
+        let data = cdDict(obj, "data")
+        let valid = (obj["is_valid"] as? Bool) ?? (data["is_valid"] as? Bool) ?? false
+        let toast = cdStr(obj, "toast").isEmpty ? cdStr(data, "toast") : cdStr(obj, "toast")
+        AppLog.info("自动领取", "汽水广告done is_valid=\(valid) toast=\(toast) 键=\(obj.keys.sorted().joined(separator: ",")) data键=\(data.keys.sorted().joined(separator: ","))")
+        return (valid, toast)
+    }
+
     func reportListening(track: Track, seconds: Int) async throws {
         guard isLoggedIn || hasWebSession else {
             throw colderError("汽水未登录，听歌时长不上报")

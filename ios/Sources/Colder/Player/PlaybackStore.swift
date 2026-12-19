@@ -689,6 +689,18 @@ final class PlaybackStore: ObservableObject {
         }
     }
 
+    /// 长按卡片「下一首播放」：插入当前队列下一首（队列空则直接播）。
+    func playNext(_ track: Track) {
+        if queue.isEmpty || currentTrack == nil {
+            play(track, queue: [track]); return
+        }
+        queue.removeAll { $0.id == track.id && queue.firstIndex(of: $0) != queueIndex }
+        let at = min(queueIndex + 1, queue.count)
+        queue.insert(track, at: at)
+        savePlaybackMemory(force: true)
+        AppLog.info("播放", "下一首播放已插入 《\(track.title)》 队列=\(queue.count)首 位置=\(at)")
+    }
+
     func playAt(index: Int) {
         guard queue.indices.contains(index) else { return }
         queueIndex = index

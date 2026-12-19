@@ -11,8 +11,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    MARKETING_VERSION: "1.0.70"
-    CURRENT_PROJECT_VERSION: "79"
+    MARKETING_VERSION: "1.0.71"
+    CURRENT_PROJECT_VERSION: "80"
 
 targets:
   Colder:
@@ -72,9 +72,6 @@ targets:
         # 状态栏全删（用户 2026-12-11 定）：启动即隐藏，配合根视图
         # .statusBar(hidden: true)，首页/播放器/各 tab 都不显示。
         # 自动领取区直达波点/汽水官方 App 看广告领会员（真实观看）。
-        LSApplicationQueriesSchemes:
-          - qishui
-          - bodian
         UIStatusBarHidden: true
         UIViewControllerBasedStatusBarAppearance: false
         # CarPlay 音频界面（v1.0.6）：声明支持 CarPlay + 模板场景。

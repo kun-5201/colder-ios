@@ -87,7 +87,7 @@ final class BodianAPIService: PlatformService {
     /// 响应 code 须为 200，否则 407 地域限制、11012 需登录、20018 不可播、
     /// 其他 invalid-response；HTTP 401 → auth-required。
     private func call(path: String, params: [(String, String)] = [], body: [String: Any]? = nil,
-                     signed: Bool = false, base: String = bdBase, method: String = "GET") async throws -> [String: Any] {
+                     signed: Bool = false, base: String = bdBase, method: String = "GET", allowNon200: Bool = false) async throws -> [String: Any] {
         guard path.hasPrefix("/"), !path.contains("..") else {
             throw colderError("非法波点路径")
         }
@@ -125,6 +125,7 @@ final class BodianAPIService: PlatformService {
         guard rawData.count <= Self.maxResponseBytes else { throw colderError("波点响应超过 8 MiB") }
         guard let obj = ColderHTTP.jsonObject(rawData) else { throw colderError("波点返回无法解析") }
         let code = cdInt(obj, "code")
+        if allowNon200 { return obj }
         guard code == 200 else {
             let msg = cdStr(obj, "msg").isEmpty ? cdStr(obj, "message") : cdStr(obj, "msg")
             switch code {
@@ -141,6 +142,53 @@ final class BodianAPIService: PlatformService {
                         signed: Bool = false, method: String = "GET") async throws -> [String: Any] {
         let obj = try await call(path: path, params: params, body: body, signed: signed, method: method)
         return cdDict(obj, "data")
+    }
+
+    // MARK: 福利会员领取（2026-12-19 反编译波点 6.0.8 找到）
+    // advert/free/config 免费状态；activity/v4/new_user/vip/receive/v2
+    // 新人90天每日登录领；popup/login/welfare + activity/welfare/receive
+    // 登录福利。看广告换VIP须官方App内TME广告SDK的verifyContent，
+    // colder接不了，按用户定删除该入口，不跳转官方。
+    func bodianFreeStatus() async throws -> (isFree: Bool, expire: String, msg: String) {
+        let obj = try await call(path: "/api/advert/free/config", signed: true, allowNon200: true)
+        let data = cdDict(obj, "data")
+        let free = cdDict(data, "freeInfo"); let ad = cdDict(data, "freeAdInfo")
+        let isFree = cdInt(free, "isFree") == 1 || cdInt(ad, "freeAdIsFree") == 1
+        let expire = cdStr(free, "freeExpireDate").isEmpty ? cdStr(ad, "freeAdExpireDate") : cdStr(free, "freeExpireDate")
+        AppLog.info("自动领取", "波点 advert/free/config code=\(cdInt(obj, "code")) isFree=\(isFree) expire=\(expire) 键=\(data.keys.sorted().joined(separator: ","))")
+        return (isFree, expire, cdStr(obj, "msg"))
+    }
+
+    func claimBodianWelfare() async throws -> String {
+        guard isLoggedIn else { throw colderError("波点未登录，登录后点领取") }
+        var notes: [String] = []
+        // 新人90天每日领
+        let r1 = try await call(path: "/api/activity/v4/new_user/vip/receive/v2", body: [:], signed: true, method: "POST", allowNon200: true)
+        notes.append("新人每日领 code=\(cdInt(r1, "code")) \(cdStr(r1, "msg"))")
+        AppLog.info("自动领取", "波点 receive/v2 code=\(cdInt(r1, "code")) msg=\(cdStr(r1, "msg")) 键=\(r1.keys.sorted().joined(separator: ","))")
+        // 登录福利弹窗取 welfareId 再领
+        let pop = try await call(path: "/api/popup/login/welfare", signed: true, allowNon200: true)
+        AppLog.info("自动领取", "波点 popup/login/welfare code=\(cdInt(pop, "code")) msg=\(cdStr(pop, "msg")) 键=\(cdDict(pop, "data").keys.sorted().joined(separator: ","))")
+        var welfareId = ""
+        func findId(_ v: Any) {
+            if !welfareId.isEmpty { return }
+            if let d = v as? [String: Any] {
+                for k in ["welfareId", "welfare_id", "id"] {
+                    let val = cdStrOrNum(d, k)
+                    if !val.isEmpty && val != "0" { welfareId = val; return }
+                }
+                for c in d.values { findId(c) }
+            } else if let a = v as? [Any] { for c in a { findId(c) } }
+        }
+        findId(cdDict(pop, "data"))
+        if !welfareId.isEmpty {
+            let r2 = try await call(path: "/api/activity/welfare/receive", body: ["welfareId": welfareId], signed: true, method: "POST", allowNon200: true)
+            notes.append("登录福利 code=\(cdInt(r2, "code")) \(cdStr(r2, "msg"))")
+            AppLog.info("自动领取", "波点 welfare/receive code=\(cdInt(r2, "code")) msg=\(cdStr(r2, "msg"))")
+        }
+        let st = try await bodianFreeStatus()
+        if st.isFree { return "波点福利会员已生效\(st.expire.isEmpty ? "" : "，到期 \(st.expire)")" }
+        return "波点领取结果：\(notes.joined(separator: "；"))"
     }
 
     // MARK: 归一化

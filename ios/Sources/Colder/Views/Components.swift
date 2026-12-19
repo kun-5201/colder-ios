@@ -70,6 +70,50 @@ struct CoverImageView: View {
     }
 }
 
+
+/// 长按卡片菜单（用户 2026-12-19 定）：下一首播放 + 加入歌单，
+/// 首页/发现/搜索/排行榜/歌单等全部歌曲卡片/行共用，全平台。
+struct TrackLongPressMenu: ViewModifier {
+    let track: Track
+    @State private var showAdd = false
+    @State private var message: String?
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                Button { ColderState.shared.player.playNext(track) } label: {
+                    Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+                Button { showAdd = true } label: {
+                    Label("加入歌单", systemImage: "text.badge.plus")
+                }
+            }
+            .sheet(isPresented: $showAdd) {
+                NavigationStack {
+                    List {
+                        if let message { Text(message).foregroundStyle(.secondary) }
+                        let mine = ColderState.shared.myPlaylists[track.platform] ?? []
+                        if mine.isEmpty { Text("暂无我的歌单，先登录该平台或去歌单页新建") }
+                        ForEach(mine) { pl in
+                            Button(pl.name) {
+                                Task { @MainActor in
+                                    do {
+                                        try await ColderState.shared.platforms.addTrack(track, to: pl)
+                                        message = "已加入《\(pl.name)》"
+                                    } catch { message = error.localizedDescription }
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("加入歌单")
+                    .task { await ColderState.shared.loadPlaylists(for: track.platform) }
+                }
+            }
+    }
+}
+extension View {
+    func trackLongPressMenu(_ track: Track) -> some View { modifier(TrackLongPressMenu(track: track)) }
+}
+
 // MARK: - 推荐卡片（首页网格用：方形封面 + 歌名 + 歌手，封面不压播放按钮）
 struct TrackCardView: View {
     let track: Track
@@ -94,6 +138,7 @@ struct TrackCardView: View {
                 .multilineTextAlignment(.center)
                 .padding(.top, 2)
         }
+        .trackLongPressMenu(track)
     }
 }
 
@@ -199,6 +244,7 @@ struct TrackRowView: View {
             }
         }
         .contentShape(Rectangle())
+        .trackLongPressMenu(track)
     }
 }
 

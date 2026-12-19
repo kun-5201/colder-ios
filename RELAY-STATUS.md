@@ -68,3 +68,10 @@
 交付：CI 50488124446 success，artifact 17309841871；IPA colder-1.0.69-b78.ipa 5,998,424B SHA256 ef0248c7…be39fe5，包名 app.sunrise9562.malachite5762、1.0.69 build78、LSApplicationQueriesSchemes=[qishui,bodian]，二进制含直达/未装/分账/当月记录标记；CNB colder-v1.0.69 匿名整包大小/SHA 一致；kun 源原地替换只显示 1.0.69（源 commit 22b68426），Pages+raw 双路实查均为 1.0.69 CNB 直链 size5998424（CDN 传播中曾短暂回旧版，最终双路一致）。
 微信通知：源双路 live 后发，daemon.log 12:44 UTC prepare failed（会话过期），失败件 state/failed-sends/reply-colder-1069.json，需用户微信发消息刷新后补发。
 待真机验：换号后立即自动领取（未领达标）、切回旧号不重复领、直达波点/汽水官方 App、领取加固。静态/CI 不是真机验证。
+
+## v1.0.70 (build79) 反编译汽水音乐找领取接口（2026-12-19 20:52 用户定）
+包：应用宝官方 com.luna.music 22.1.0 APK（125,943,236B，MD5 12ec1ea0…与应用宝公示一致，kun 机器下载 ~/workspace/qishui-decompile/）。21 个 dex 字符串+androguard 定位：RedeemApi.applyFreeVip() 无参数 → POST api.qishui.com/luna/commerce/v2/apply_free_vip；ApplyFreeVipStatus 0成功/1风控/2设备达上限/3今日已领取/13不在活动期，回包 apply_status+toast。无凭证实测：apply_free_vip 回 status_code=1000003 未登录；commerce_info 回 treasure 配置（含 listen_music ack_time）；advert/incentive/config 可达。广告解锁 advert/incentive/retrieve+done 仍须官方 App 真实观看，不伪造。
+改：QishuiAPIService.applyFreeVip() 走网页 cookie 同 pc 路；自动领取区汽水打开软件自动领取每日免费会员，当天按账号+日期记不重复、换号分账、失败30分钟冷却，状态文案如实显示；波点不变直达官方 App。
+交付：commit 64c10ec6，CI 50491568845 success，artifact 17311835214；IPA colder-1.0.70-b79.ipa 6,001,731B SHA256 534960b2…b9a3，包名 app.sunrise9562.malachite5762，二进制含 apply_free_vip 标记；CNB colder-v1.0.70 匿名整包大小/SHA 一致；kun 源原地替换只显示 1.0.70（源 commit 6c8d094f），Pages+raw 双路实查均为 1.0.70 CNB 直链 size6001731。
+微信通知：源双路 live 后排队发送，微信桥 daemon 当时不在运行、未送达，失败件 state/failed-sends/reply-colder-1070.json 保留，需用户微信发消息刷新会话后补发（只补最新版）。
+待真机验：装 1.0.70 打开软件汽水自动领取结果（日志「自动领取」apply_status）、今日已领取不重复、会员状态刷新。静态/CI 不是真机验证。

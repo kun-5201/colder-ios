@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 
 /// “我”页：账号区（5 个平台各一行：平台名、昵称或“未登录”、会员标签；
 /// 落雪自定义源不用登录，不进账号列表，只在下面“音源”区管理），
@@ -73,7 +74,7 @@ struct MeView: View {
                 } header: {
                     Text("自动领取")
                 } footer: {
-                    Text("一个开关管全部：打开软件自动做酷狗概念版听歌领会员（真实播放累计（任何平台播放都算）、达标自动领取）、网易云签到（每日经验+云贝），并检查波点/汽水会员状态；当天已领/已签不重复，未登录跳过。波点每日领会员/看广告、汽水看广告解锁在各自官方 App 内，colder 无可接官方接口，点按钮去官方 App 真实观看领取。")
+                    Text("一个开关管全部：打开软件自动领取，关时点每项按钮手动领取，全部在 colder 内完成不跳转官方。当天已领/已签不重复，未登录跳过。")
                 }
 
                 Section {
@@ -441,7 +442,7 @@ struct MeView: View {
 
     @ViewBuilder
     private var platformClaimRows: some View {
-        // 波点/汽水：官方领取与看广告在官方 App 内，如实显示+入口。
+        // 波点/汽水：colder内点击领取，不跳转官方。
         HStack(spacing: 12) {
             PlatformIconView(platform: .bodian, size: 28)
             VStack(alignment: .leading, spacing: 2) {
@@ -452,8 +453,8 @@ struct MeView: View {
             }
             Spacer()
         }
-        Button("去波点官方 App 领会员/看广告") {
-            platformClaim.openOfficialApp(.bodian)
+        Button("点击领取波点福利会员") {
+            platformClaim.claimBodian(reason: "点击领取")
         }
         HStack(spacing: 12) {
             PlatformIconView(platform: .qishui, size: 28)
@@ -465,11 +466,19 @@ struct MeView: View {
             }
             Spacer()
         }
-        Button("去汽水官方 App 看广告解锁") {
-            platformClaim.openOfficialApp(.qishui)
+        Button("点击领取汽水免费会员") {
+            platformClaim.claimQishuiTap()
         }
-        Button("刷新波点/汽水状态") {
-            platformClaim.refresh(reason: "手动刷新")
+        Button("点击看广告解锁汽水畅听") {
+            platformClaim.watchQishuiAd()
+        }
+        if let player = platformClaim.adPlayer {
+            VideoPlayer(player: player)
+                .frame(height: 220)
+            Text("广告播放中，还剩 \(platformClaim.adSecondsLeft) 秒，看完自动结算")
+                .font(.custom("Kun2017-Regular", size: 12))
+                .foregroundStyle(.secondary)
+            Button("取消观看（不领取）") { platformClaim.cancelQishuiAd() }
         }
     }
 
@@ -524,7 +533,7 @@ struct MeView: View {
     }
 }
 
-/// 关于页：只写 App 名，不写版本号、构建日期。
+/// 关于页：显示版本号（用户 2026-12-19 定），其他页面不加。
 private struct AboutView: View {
     var body: some View {
         VStack(spacing: 16) {
@@ -532,6 +541,9 @@ private struct AboutView: View {
             Text("colder")
                 .font(.custom("Kun2017-Regular", size: 44))
             Text("音乐")
+                .font(.custom("Kun2017-Regular", size: 15))
+                .foregroundStyle(.secondary)
+            Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
                 .font(.custom("Kun2017-Regular", size: 15))
                 .foregroundStyle(.secondary)
             Spacer()
