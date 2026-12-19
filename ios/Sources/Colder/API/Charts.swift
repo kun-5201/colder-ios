@@ -39,12 +39,8 @@ enum Charts {
         do {
             return [roamBoard(platform: platform)] + (try await chartBoardsOnly(platform: platform))
         } catch {
-            // 汽水需网页登录不能吞成「只留漫游卡」：抛给界面弹
-            // 就地补登录入口，登录后自动重试榜单目录。
-            if platform == .qishui, QishuiAPIService.isWebLoginRequired(error) {
-                AppLog.warn("排行榜", "汽水榜单目录需网页登录，抛给界面补登录：\((error as NSError).localizedDescription)")
-                throw error
-            }
+            // 汽水榜单目录内置不发请求、不弹网页登录；其余平台
+            // 目录失败只留漫游卡。
             AppLog.warn("排行榜", "\(platform.displayName) 榜单目录失败，只留漫游卡：\((error as NSError).localizedDescription)")
             return [roamBoard(platform: platform)]
         }
@@ -143,13 +139,14 @@ enum Charts {
                 "https://www.kugou.com/yy/rank/home/1-\(board.sid).html?from=rank"),
                   let m = matches(#"pc_temp_songname"[^>]*title="([^"]+)""#, in: html).first,
                   m.count == 2 else { return ("", nil) }
-            let full = m[1].replacingOccurrences(of: "&amp;", with: "&")
+            let full = decodeHTMLEntities(m[1])
             let parts = full.components(separatedBy: " - ")
             let artist = parts.first ?? ""
             let title = parts.dropFirst().joined(separator: " - ")
             guard !title.isEmpty else { return ("", nil) }
             let found = await KugouAPIService(platform: board.platform).searchForChartCover("\(title) \(artist)")
             let hit = bestMatch(found, title: title, artist: artist)
+            AppLog.info("排行榜", "酷狗榜单 \(board.name) 第一名《\(title)》-\(artist) 搜索命中\(found.count)条 匹配=\(hit != nil) 封面=\(hit?.coverURL != nil)")
             return (title, hit.flatMap { kugouCover240($0.coverURL) })
         case .netease:
             guard let url = URL(string: "https://music.163.com/api/playlist/detail?id=\(board.sid)"),
@@ -177,9 +174,40 @@ enum Charts {
 
     private static func bestMatch(_ found: [Track], title: String, artist: String) -> Track? {
         let t = norm(title), a = norm(artist)
-        return found.first { norm($0.title) == t && norm($0.artist).contains(a) }
+        guard !t.isEmpty else { return nil }
+        func titleHit(_ x: Track) -> Bool {
+            let xt = norm(x.title)
+            return !xt.isEmpty && (xt == t || xt.contains(t) || t.contains(xt))
+        }
+        func artistHit(_ x: Track) -> Bool {
+            let xa = norm(x.artist)
+            return a.isEmpty || (!xa.isEmpty && (xa.contains(a) || a.contains(xa)))
+        }
+        return found.first { norm($0.title) == t && artistHit($0) }
             ?? found.first { norm($0.title) == t }
-            ?? found.first { norm($0.title).contains(t) && norm($0.artist).contains(a) }
+            ?? found.first { titleHit($0) && artistHit($0) }
+            ?? found.first { titleHit($0) && $0.coverURL != nil }
+            ?? found.first { artistHit($0) && !a.isEmpty && $0.coverURL != nil }
+    }
+
+    /// HTML 实体解码（&#039; &#x27; &quot; &amp; 等）：酷狗榜单页
+    /// title 属性带实体，旧版只解 &amp;，歌名带 &#039; 搜索必不中。
+    static func decodeHTMLEntities(_ s: String) -> String {
+        var out = s
+        for (ent, ch) in [("&quot;", "\""), ("&apos;", "'"), ("&#039;", "'"),
+                          ("&#39;", "'"), ("&lt;", "<"), ("&gt;", ">"),
+                          ("&nbsp;", " "), ("&amp;", "&")] {
+            out = out.replacingOccurrences(of: ent, with: ch)
+        }
+        // 数值实体 &#123; / &#x1F600;
+        while let r = out.range(of: #"&#(x[0-9A-Fa-f]+|\d+);"#, options: .regularExpression) {
+            let body = String(out[r]).dropFirst(2).dropLast()
+            let value: UInt32? = body.hasPrefix("x")
+                ? UInt32(body.dropFirst(), radix: 16) : UInt32(body)
+            guard let value, let scalar = UnicodeScalar(value) else { break }
+            out.replaceSubrange(r, with: String(Character(scalar)))
+        }
+        return out
     }
 
     // MARK: 酷狗（网页榜单目录+榜单页，Coda 同路线；本地实测可达）
@@ -204,13 +232,13 @@ enum Charts {
         var seen = Set<String>()
         for m in matches(pattern, in: html) where m.count == 4 {
             guard seen.insert(m[2]).inserted else { continue }
-            boards.append(ChartBoard(sid: m[2], platform: platform, name: m[1], coverURL: Self.kugouHiResCover(m[3])))
+            boards.append(ChartBoard(sid: m[2], platform: platform, name: decodeHTMLEntities(m[1]), coverURL: Self.kugouHiResCover(m[3])))
         }
         if boards.isEmpty {
             let fallback = #"title="([^"]+)"[^>]*href="https://www\.kugou\.com/yy/rank/home/1-(\d+)\.html\?from=rank""#
             for m in matches(fallback, in: html) where m.count == 3 {
                 guard seen.insert(m[2]).inserted else { continue }
-                boards.append(ChartBoard(sid: m[2], platform: platform, name: m[1], coverURL: nil))
+                boards.append(ChartBoard(sid: m[2], platform: platform, name: decodeHTMLEntities(m[1]), coverURL: nil))
             }
         }
         AppLog.info("排行榜", "\(platform.displayName)榜单目录 \(boards.count) 个，封面已升 480 高清档")
@@ -232,7 +260,7 @@ enum Charts {
             let pattern = #"pc_temp_songname"[^>]*title="([^"]+)""#
             var pageCount = 0
             for m in matches(pattern, in: html) where m.count == 2 {
-                let full = m[1].replacingOccurrences(of: "&amp;", with: "&")
+                let full = decodeHTMLEntities(m[1])
                 let parts = full.components(separatedBy: " - ")
                 let artist = parts.first ?? ""
                 let title = parts.dropFirst().joined(separator: " - ")

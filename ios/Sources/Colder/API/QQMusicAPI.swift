@@ -1749,56 +1749,14 @@ extension QQMusicAPIService {
 
     func reportListening(track: Track, seconds: Int) async throws {
         guard isLoggedIn else { throw colderError("QQ 未登录，听歌时长不上报") }
-        // 最近播放上报。2026-12-13 真机 code=500003 subcode=
-        // 860100001：这是登录通道被拒（云盘同码，见 qqLoginType
-        // 注释），不是参数错误——旧版八路构造连试全灭只会刷请求。
-        // 构造按腾讯云物联网音乐服务文档的 reportRecentPlay 入参
-        // （ResourceId 资源 id + Type 资源类型，2=歌曲）优先，带
-        // 时长的变体兜底；任一路回 500003 立即熔断停试，日志记
-        // loginType 与 musickey 长度（不记值）供定位通道问题。
-        // 2026-12-14 日志无 QQ 上报记录是当晚播的都是酷狗曲目，
-        // 上报只按曲目平台触发，不是 QQ 上报没跑。
-        var songId = Int(track.sid) ?? 0
-        if songId == 0, let detail = await songDetail(mid: track.sid) {
-            songId = cdInt(detail, "id")
-        }
-        AppLog.info("QQ", "听歌时长上报开始 \(seconds)s songId已拿到=\(songId > 0) loginType=\(qqLoginType) musickey长度=\((credential["musickey"] ?? "").count) encryptUin=\((credential["encryptUin"] ?? "").isEmpty ? "缺失" : "有")")
-        let now = Int(Date().timeIntervalSince1970)
-        var documented: [String: Any] = ["ResourceId": songId, "Type": 2]
-        if let enc = credential["encryptUin"], !enc.isEmpty { documented["encryptUin"] = enc }
-        // 只试文档构造 × 双 comm（2026-12-19 日志：6 路全回
-        // 500003 通道被拒，参数变体救不了通道，只刷请求）。
-        _ = now
-        let params: [(String, [String: Any])] = [
-            ("ResourceId+Type", documented),
-        ]
-        var lastError: Error?
-        for (pname, param) in params {
-            for web in [false, true] {
-                let name = "\(pname)/\(web ? "网页" : "安卓")comm"
-                do {
-                    let data = web
-                        ? try await musicuWebAuth(module: "music.recentPlay.RecentPlay",
-                                                  method: "ReportRecentPlay", param: param,
-                                                  logFailure: false)
-                        : try await musicuAuth(module: "music.recentPlay.RecentPlay",
-                                               method: "ReportRecentPlay", param: param,
-                                               logFailure: false)
-                    AppLog.info("QQ", "听歌时长上报 \(seconds)s \(name) 成功 键=\(data.keys.sorted().joined(separator: ","))")
-                    return
-                } catch {
-                    lastError = error
-                    AppLog.debug("QQ", "听歌时长上报 \(name) 失败：\(error.localizedDescription)")
-                    // 500003 不再熔断停试（2026-12-16 日志 46 次：
-                    // 网页 comm 先试回 500003 就抛错，安卓 comm
-                    // 从未试过）。全构造×双 comm 试完，失败由
-                    // 待同步队列保留退避重试，秒数不丢。
-                }
-            }
-        }
-        throw lastError ?? colderError("QQ 听歌时长上报失败")
+        // 旧 musicu music.recentPlay/ReportRecentPlay 模块不存在，
+        // 双 comm 恒回 500003/860100001（真机日志），已删无效重试。
+        // 真通道是 imusic_tj（stat6.y.qq.com gzip XML + getSession
+        // uid/sid + vkey），本版未接通，如实标注不假装成功；
+        // 秒数留在待同步队列退避重试，不丢。
+        AppLog.info("QQ", "听歌时长上报通道未接通（imusic_tj 待接入，旧 musicu 模块不存在 500003 已删重试）\(seconds)s 保留待同步")
+        throw colderError("QQ听歌时长通道未接通（imusic_tj 待接入）")
     }
-
 
     func addTrack(_ track: Track, to playlist: Playlist) async throws {
         guard isLoggedIn else { throw colderError("QQ 未登录，先登录") }

@@ -419,6 +419,8 @@ final class QishuiAPIService: PlatformService {
             let flatAlbum = cdDict(track, "album")
             var flatCover = cdStr(track, "url_cover")
             if flatCover.isEmpty { flatCover = Self.qsPickCover(cdDict(track, "cover_url")) }
+            if flatCover.isEmpty { flatCover = Self.qsPickCover(cdDict(flatAlbum, "url_cover")) }
+            if flatCover.isEmpty { flatCover = Self.qsPickCover(cdDict(album, "url_cover")) }
             if flatCover.isEmpty { flatCover = Self.qsPickCover(cdDict(flatAlbum, "cover_url")) }
             if flatCover.isEmpty { flatCover = cdStr(flatAlbum, "url_cover") }
             if requireCover {
@@ -485,11 +487,19 @@ final class QishuiAPIService: PlatformService {
                                  body: [String: Any]?) async throws -> [String: Any] {
         noteWebSessionChange()
         var comps = URLComponents(string: "https://api.qishui.com" + path)
+        let deviceMs = Int(Date().timeIntervalSince1970 * 1000)
         comps?.queryItems = [
             URLQueryItem(name: "aid", value: "386088"),
             URLQueryItem(name: "app_name", value: "luna_pc"),
-            URLQueryItem(name: "device_platform", value: "windows"),
+            URLQueryItem(name: "region", value: "cn"),
+            URLQueryItem(name: "geo_region", value: "cn"),
+            URLQueryItem(name: "os_region", value: "cn"),
+            URLQueryItem(name: "device_id", value: String(deviceMs)),
+            URLQueryItem(name: "iid", value: String(deviceMs + 1)),
+            URLQueryItem(name: "version_name", value: "3.3.0"),
             URLQueryItem(name: "version_code", value: "30030000"),
+            URLQueryItem(name: "channel", value: "official"),
+            URLQueryItem(name: "device_platform", value: "windows"),
         ] + query.map { URLQueryItem(name: $0.0, value: $0.1) }
         let bodyData = body.flatMap { ColderHTTP.jsonData($0) }
         guard let url = comps?.url, body == nil || bodyData != nil else {
@@ -500,6 +510,9 @@ final class QishuiAPIService: PlatformService {
             "referer": "https://www.qishui.com/",
             "origin": "https://www.qishui.com",
             "accept": "application/json",
+            "x-luna-background-type": "foreground",
+            "x-luna-platform": "windows",
+            "x-luna-app-name": "luna_pc",
         ]
         if body != nil { headers["content-type"] = "application/json" }
         if hasWebSession { headers["cookie"] = webCookie }
@@ -1118,70 +1131,38 @@ final class QishuiAPIService: PlatformService {
     }
 }
 
-// MARK: - 排行榜（api.qishui.com/luna/pc/charts，Coda 同路径；
-// 响应结构未实测，通用解析 + 日志记键名，拉不到如实报错不编数据。
-// 旧版把此路径拼到 platform 基址走 client_token，恒回 HTML
-// 登录页（2026-12-19 日志）；现走 pc 路带网页 cookie，无 cookie
-// 回 1000016 → 专用码，界面弹补登录、登录后自动重试。）
+// MARK: - 排行榜（/luna/pc/charts 是详情前缀、须带榜单 ID，
+// 没有目录接口；旧版拿它当目录恒失败。目录改内置 4 榜不发请求，
+// cover 留 nil 靠第一名专辑图补；详情解析 chart.track_ranks。
+// 榜单不弹网页登录：目录不发请求，详情失败如实报错。）
 extension QishuiAPIService {
     func chartBoards() async throws -> [ChartBoard] {
-        let d = try await qishuiPCGet(path: "/luna/pc/charts")
-        AppLog.info("排行榜", "汽水 charts 键=\(d.keys.sorted().joined(separator: ",")) 网页cookie=\(hasWebSession ? "有" : "无")")
-        var rows: [[String: Any]] = []
-        for key in ["charts", "chart_list", "list", "items"] {
-            rows = cdArr(d, key)
-            if !rows.isEmpty { break }
-        }
-        let boards = rows.compactMap { it -> ChartBoard? in
-            let base = cdDict(it, "base_info")
-            let sid = cdFirstStr(it, "id", "chart_id").isEmpty
-                ? cdStrOrNum(base, "id") : cdFirstStr(it, "id", "chart_id")
-            let name = cdFirstStr(it, "name", "title").isEmpty
-                ? cdStr(base, "name") : cdFirstStr(it, "name", "title")
-            guard !sid.isEmpty, !name.isEmpty else { return nil }
-            var cover = cdFirstStr(it, "url_cover", "cover_url_str", "pic_url")
-            if cover.isEmpty {
-                for dict in [cdDict(it, "url_cover"), cdDict(it, "cover_url"),
-                             cdDict(it, "cover"), cdDict(cdDict(it, "display_info"), "url_cover")]
-                where !dict.isEmpty {
-                    cover = Self.qsPickCover(dict)
-                    if !cover.isEmpty { break }
-                }
-            }
-            return ChartBoard(sid: sid, platform: .qishui, name: name,
-                              coverURL: cover.hasPrefix("https://") ? URL(string: cover) : nil)
-        }
-        AppLog.info("排行榜", "汽水榜单目录 \(boards.count) 个 行数=\(rows.count)\(rows.first.map { " 行键=" + $0.keys.sorted().joined(separator: ",") } ?? "")")
-        if boards.isEmpty { throw colderError("汽水排行榜目录拉取失败（pc 接口未返回可解析榜单，键名已记日志）") }
+        let boards = [
+            ChartBoard(sid: "7036274230471712007", platform: .qishui, name: "热歌榜", coverURL: nil),
+            ChartBoard(sid: "7060812597884869927", platform: .qishui, name: "新歌榜", coverURL: nil),
+            ChartBoard(sid: "7061475546400005410", platform: .qishui, name: "欧美榜", coverURL: nil),
+            ChartBoard(sid: "7415959718721494311", platform: .qishui, name: "音乐人歌曲榜", coverURL: nil),
+        ]
+        AppLog.info("排行榜", "汽水榜单目录 内置\(boards.count)榜（无目录接口，不发请求）")
         return boards
     }
 
     func chartTracks(id: String) async throws -> [Track] {
-        // 详情路径形态未实测（目录行结构未知）：沿用旧版
-        // /luna/pc/charts/<id> 后缀形态、只换回 pc 基址+cookie，
-        // 回包键名记日志，真机据此校准，不编造 query 参数。
         let d = try await qishuiPCGet(path: "/luna/pc/charts/\(id)")
-        AppLog.info("排行榜", "汽水 chart \(id) 键=\(d.keys.sorted().joined(separator: ",")) 网页cookie=\(hasWebSession ? "有" : "无")")
-        var rows: [[String: Any]] = []
-        for key in ["tracks", "track_list", "media_resources", "media_entities",
-                    "media_list", "list", "items", "songs"] {
-            rows = cdArr(d, key)
-            if !rows.isEmpty { break }
-        }
+        AppLog.info("排行榜", "汽水 chart \(id) 键=\(d.keys.sorted().joined(separator: ",")) chart键=\(cdDict(d, "chart").keys.sorted().joined(separator: ",")) 网页cookie=\(hasWebSession ? "有" : "无")")
+        var rows = cdArr(cdDict(d, "chart"), "track_ranks")
+        if rows.isEmpty { rows = cdArr(d, "track_ranks") }
         if rows.isEmpty {
-            for key in ["chart", "playlist", "detail"] {
-                let inner = cdDict(d, key)
-                for rowKey in ["tracks", "media_resources", "media_entities", "media_list"] {
-                    rows = cdArr(inner, rowKey)
-                    if !rows.isEmpty { break }
-                }
+            for key in ["tracks", "track_list", "media_resources", "media_entities",
+                        "media_list", "list", "items", "songs"] {
+                rows = cdArr(d, key)
                 if !rows.isEmpty { break }
             }
         }
-        // 榜内歌曲不强制封面：pc 扁平 track 可能不带封面，
-        // 文字先上屏，不能整榜因无封面被丢光。
+        // track_ranks 每行 qishuiTrack（行内 track/track_entity
+        // 由它解包）；榜内不强制封面，文字先上屏。
         let tracks = rows.compactMap { qishuiTrack($0, requireCover: false) }
-        AppLog.info("排行榜", "汽水榜单 \(id) 歌曲 \(tracks.count) 首 行数=\(rows.count)\(rows.first.map { " 行键=" + $0.keys.sorted().joined(separator: ",") } ?? "")")
+        AppLog.info("排行榜", "汽水榜单 \(id) 歌曲 \(tracks.count) 首 行数=\(rows.count) 带封面=\(tracks.filter { $0.coverURL != nil }.count)\(rows.first.map { " 行键=" + $0.keys.sorted().joined(separator: ",") } ?? "")")
         if tracks.isEmpty { throw colderError("汽水榜单歌曲拉取失败（pc 接口未返回可解析歌曲，键名已记日志）") }
         return tracks
     }

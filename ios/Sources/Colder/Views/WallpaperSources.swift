@@ -973,7 +973,7 @@ extension WallpaperService {
                         at: CMTime(seconds: seconds, preferredTimescale: 600)).image
                     box.resume(.image(image))
                 } catch {
-                    box.resume(.failed(AppLog.scrub("\(error)")))
+                    box.resume(.failed("\(error)".contains("Cannot Decode") ? "Cannot Decode" : AppLog.scrub("\(error)")))
                 }
             }
             Task {
@@ -1070,7 +1070,7 @@ extension WallpaperService {
             }
             let remaining = deadline - Date().timeIntervalSince(started)
             guard remaining > 1 else { lastFailure = "总时限耗尽"; break }
-            let budget = max(2, remaining * attempt.2)
+            let budget = min(5, max(2, remaining * attempt.2)) // 单次尝试上限5s快速换条（旧8s拖时）
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             gen.maximumSize = CGSize(width: 3840, height: 3840)
@@ -1117,7 +1117,7 @@ extension WallpaperService {
             case .timeout:
                 lastFailure = "第\(index + 1)次尝试超时\(String(format: "%.0f", budget))s"
             }
-            AppLog.warn("壁纸", "抽帧尝试失败 第\(index + 1)/\(attempts.count)次 时间点=\(attempt.0)s 容差=\(attempt.1.map { "\($0)s" } ?? "无限") 耗时=\(String(format: "%.1f", elapsed))s 原因=\(lastFailure)")
+            AppLog.debug("壁纸", "抽帧尝试失败 第\(index + 1)/\(attempts.count)次 时间点=\(attempt.0)s 容差=\(attempt.1.map { "\($0)s" } ?? "无限") 耗时=\(String(format: "%.1f", elapsed))s 原因=\(lastFailure)")
             // 确定性失败换时间点也不会变：像素不足（原片就
             // 1080x1920）、Cannot Decode、落盘失败立刻停，
             // 不再同条重试 3 次拖十几秒（2026-12-19 日志）。

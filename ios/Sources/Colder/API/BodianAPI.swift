@@ -611,12 +611,12 @@ extension BodianAPIService {
 
     func reportListening(track: Track, seconds: Int) async throws {
         guard session != nil else { throw colderError("波点未登录，听歌时长不上报") }
-        // 播放上报走 bd-api 签名通道，带实际收听秒数；回码记日志核对。
-        let obj = try await call(path: "/api/play/report", params: [
-            ("rid", track.sid), ("playTime", String(seconds)),
-            ("duration", String(Int(track.duration))),
-        ], signed: true)
-        AppLog.info("波点", "听歌时长上报 \(seconds)s code=\(cdInt(obj, "code"))")
+        // 旧 /api/play/report 路径不存在恒 404（真机日志），已删。
+        // 真通道是 log.kuwo.cn/music.yl 管道串 XOR+Base64 整首结算
+        // + /api/playlist/history/add 最近播放，本版未接通，
+        // 如实标注不假装成功；秒数留在待同步队列退避重试，不丢。
+        AppLog.info("波点", "听歌时长上报通道未接通（log.kuwo.cn 结算待接入，旧 /api/play/report 404 已删）\(seconds)s 保留待同步")
+        throw colderError("波点听歌时长通道未接通（log.kuwo.cn 结算待接入）")
     }
 
     func setLiked(track: Track, liked: Bool) async throws {

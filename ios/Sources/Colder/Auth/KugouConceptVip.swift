@@ -5,14 +5,19 @@ import Combine
 //
 // 概念版只保留「我的」登录 + 获取会员，不再是独立内容平台。
 // 官方听歌领取路线（公开资料只学流程接口不抄代码）：
-// - 每日听歌达标领取：POST /youth/v1/recharge/receive_vip_listen_song
-//   （source_id=90137；文档口径 /youth/day/vip receive_day=当日）。
+// - 每日听歌达标领取：POST 网关 /youth/v1/recharge/receive_vip_listen_song
+//   参数全 query（source_id=90139、receive_day=当日，无 body），
+//   err 131001=今日已领成功态。
 // - 升级畅听：POST /youth/v1/listen_song/upgrade_vip_reward
-//   （kugouid + ad_type=1，须先领取）。
-// - 听歌时长/等级：/user/grade/info，服务端累计 d_sec 为基线，
-//   本地只上报真实播放增量 diff_sec，不伪造超出实际播放的时长。
-// - 到期：kugouvip /v1/get_union_vip（MembershipStore 同口径）；
-//   当月已领：/youth/month/vip/record。
+//   query kugouid+ad_type=1 无 body，须先领取。
+// - 听歌时长/等级：POST http://userinfo.user.kugou.com/v2/get_grade_info
+//   （query 只有 dfid，body 带 p RSA 无填充加密；上报先查询取
+//   d_sec 基线再带 diff_sec）。任何平台真实播放都算今日进度
+//   （PlaybackStore.flushListening 无平台过滤），本地只上报真实
+//   播放增量，不伪造超出实际播放的时长。
+// - 到期：kugouvip /v1/get_union_vip（MembershipStore 同口径），
+//   领取后概念版+酷狗双查到期看权益是否生效；
+//   当月已领：GET /youth/v1/activity/get_month_vip_record 数本月日期。
 // 历史公开规则为每日听歌 3 分钟领 1 天，现行门槛以官方回包为准，
 // 界面以 180 秒为达标参考、领取结果如实显示官方 status/err/msg。
 // 自动领取（2026-12-19 用户定）：开关默认开、可在会员区关；

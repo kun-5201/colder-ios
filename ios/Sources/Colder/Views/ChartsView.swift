@@ -122,8 +122,7 @@ struct ChartsView: View {
             ListDiskCache.save("charts-\(platform.rawValue)", boards)
         } catch {
             loadError = (error as NSError).localizedDescription
-            needsWebLogin = platform == .qishui
-                && QishuiAPIService.isWebLoginRequired(error)
+            needsWebLogin = false // 榜单不弹网页登录
             // 需网页登录时保留漫游卡（漫游不靠网页 cookie），
             // 上方补登录入口登录后自动重试目录。
             boards = needsWebLogin ? [Charts.roamBoard(platform: platform)] : []
@@ -364,8 +363,7 @@ struct ChartDetailView: View {
         } catch {
             tracks = []
             loadError = (error as NSError).localizedDescription
-            needsWebLogin = board.platform == .qishui
-                && QishuiAPIService.isWebLoginRequired(error)
+            needsWebLogin = false // 榜单不弹网页登录
             AppLog.warn("排行榜", "\(board.platform.displayName) 榜单 \(board.name) 歌曲失败 需网页登录=\(needsWebLogin)：\(loadError ?? "")")
         }
         isLoading = false

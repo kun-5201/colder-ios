@@ -171,6 +171,16 @@ final class KugouAPIService: PlatformService {
         return cipher.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// grade 接口 p：RSA 无填充、明文右补零到 128 字节（1024 位），
+    /// .rsaEncryptionRaw 加密后大写 hex（与 PKCS1 版 register_dev 不同）。
+    private func rsaRawRightPaddedHex(_ json: String) -> String? {
+        guard let key = Self.litePublicKey(),
+              var plain = json.data(using: .utf8), plain.count <= 128 else { return nil }
+        plain.append(Data(count: 128 - plain.count))
+        guard let cipher = SecKeyCreateEncryptedData(key, .rsaEncryptionRaw, plain as CFData, nil) as Data? else { return nil }
+        return cipher.map { String(format: "%02X", $0) }.joined()
+    }
+
     private static func aesEncryptJSON(_ json: String) -> (key: String, base64: String)? {
         let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
         var key = ""
@@ -234,7 +244,8 @@ final class KugouAPIService: PlatformService {
                          params: [String: String] = [:], body: JVal? = nil, bodyRaw: Data? = nil,
                          xRouter: String? = nil, encryptKey: Bool = false,
                          clearDefault: Bool = false, skipSignature: Bool = false,
-                         signatureSalt: String? = nil) async throws -> KGResponse {
+                         signatureSalt: String? = nil,
+                         extraHeaders: [String: String] = [:]) async throws -> KGResponse {
         let dev = device
         let clienttime = String(Int(Date().timeIntervalSince1970))
         var allParams: [String: String] = [:]
@@ -275,6 +286,13 @@ final class KugouAPIService: PlatformService {
         if let cookie = webCookieHeader, !cookie.isEmpty { headers["Cookie"] = cookie }
         if method.uppercased() != "GET", body != nil, headers["Content-Type"] == nil {
             headers["Content-Type"] = "application/json"
+        }
+        // extraHeaders 覆盖默认头（大小写不敏感先删旧键，避免同名双头）。
+        for (k, v) in extraHeaders {
+            for old in headers.keys where old.lowercased() == k.lowercased() {
+                headers.removeValue(forKey: old)
+            }
+            headers[k] = v
         }
         AppLog.debug("酷狗", "\(platformName) 网关请求 \(method) \(path) 登录态=\(login.token.isEmpty ? "未登录" : "已登录") 参数名=\(allParams.keys.sorted().joined(separator: ","))")
         AppLog.debug("酷狗", "网关 fetch 开始 \(path)")
@@ -2041,88 +2059,139 @@ extension KugouAPIService {
                                     keys: Self.conceptKeys(res.json))
     }
 
-    /// 服务端听歌累计/等级查询：GET /user/grade/info（d_sec 基线）。
+    // grade 上游是 userinfo.user.kugou.com/v2/get_grade_info，
+    // 不是 KuGouMusicApi 本地路由名 /user/grade/info（旧版误当上游
+    // 路径，恒打错）。query 只有 dfid，clearDefault+skipSignature，
+    // 业务字段全在 body；p=RSA 无填充右补零大写 hex，
+    // key=MD5("3116"+lite盐+"10597"+clienttime)。
+    private func conceptGradeRequest(diffSec: Int?, baselineDSec: Int) async throws -> KGResponse {
+        let clienttime = Int(Date().timeIntervalSince1970)
+        let userid = Int(login.userid) ?? 0
+        let plain: String
+        if let diffSec {
+            let md5 = ColderCrypto.md5Hex("\(baselineDSec)\(diffSec)00")
+            plain = Self.jsonString(.o([("token", .s(login.token)), ("md5", .s(md5))]))
+        } else {
+            plain = Self.jsonString(.o([("clienttime", .i(clienttime)), ("userid", .i(userid))]))
+        }
+        guard let p = rsaRawRightPaddedHex(plain) else {
+            throw colderError("概念版 grade 参数加密失败")
+        }
+        var pairs: [(String, JVal)] = [
+            ("mid", .s(device.mid)), ("type", .i(1)), ("uuid", .s("-")),
+            ("userid", .i(userid)),
+        ]
+        if let diffSec {
+            pairs += [("d_sec", .i(baselineDSec)), ("diff_sec", .i(diffSec)),
+                      ("y_type", .i(0)), ("m_type", .i(0))]
+        }
+        pairs += [("p", .s(p)), ("appid", .s("3116")), ("clientver", .s("10597")),
+                  ("clienttime", .i(clienttime)),
+                  ("key", .s(ColderCrypto.md5Hex("3116" + Self.androidLiteSalt + "10597" + String(clienttime))))]
+        let thash = String(format: "%07x", Int.random(in: 0...0xFFFFFFF))
+        return try await gateway(
+            path: "/v2/get_grade_info", baseURL: "http://userinfo.user.kugou.com",
+            method: "POST", params: ["dfid": device.dfid], body: .o(pairs),
+            clearDefault: true, skipSignature: true,
+            extraHeaders: [
+                "Content-Type": "text/plain;charset=ISO-8859-1",
+                "User-Agent": "Android15-1070-10597-201-0-get_user_grade_info-wifi",
+                "KG-THash": thash, "KG-Rec": "1", "KG-RC": "1",
+            ])
+    }
+
+    private func conceptGradeInfo(_ res: KGResponse) -> ConceptGradeInfo {
+        ConceptGradeInfo(
+            dSec: Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]),
+            level: Self.conceptFindInt(res.json, keys: ["p_grade", "level", "grade", "lv"]),
+            keys: Self.conceptKeys(res.json))
+    }
+
+    /// 服务端听歌累计/等级查询：POST userinfo /v2/get_grade_info。
     func conceptGradeQuery() async throws -> ConceptGradeInfo {
         guard platform == .kugouLite, isLoggedIn else {
             throw colderError("酷狗概念版未登录，听歌进度查不了")
         }
         if device.dfid == "-" { _ = await registerDevice() }
-        let res = try await gateway(path: "/user/grade/info", method: "GET")
+        let res = try await conceptGradeRequest(diffSec: nil, baselineDSec: 0)
         let status = Self.upstreamStatus(res.json)
         let err = Self.upstreamErrorCode(res.json)
-        AppLog.info("概念版会员", "接口=grade查询 http=\(res.httpStatus) status=\(status) err=\(err) d_sec=\(Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]).map(String.init) ?? "无") 回包键=\(Self.conceptKeys(res.json))")
+        AppLog.info("概念版会员", "接口=grade查询 http=\(res.httpStatus) status=\(status) err=\(err) d_sec=\(Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]).map(String.init) ?? "无") p_grade=\(Self.conceptFindInt(res.json, keys: ["p_grade"]).map(String.init) ?? "无") 回包键=\(Self.conceptKeys(res.json))")
         guard res.httpStatus == 200, status == 1 else {
             throw colderError("概念版听歌进度查询失败（http \(res.httpStatus) err \(err)）")
         }
-        return ConceptGradeInfo(
-            dSec: Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]),
-            level: Self.conceptFindInt(res.json, keys: ["level", "grade", "lv"]),
-            keys: Self.conceptKeys(res.json))
+        return conceptGradeInfo(res)
     }
 
-    /// 上报真实播放增量：POST /user/grade/info diff_sec；
-    /// 酷狗曲目另带 mixsongid 关联听歌任务并提交播放历史。
+    /// 上报真实播放增量：先查询取 d_sec 基线，再同接口带
+    /// d_sec/diff_sec 上报；酷狗曲目另做听歌打卡+播放历史关联。
     func conceptGradeReport(diffSec: Int, track: Track?) async throws -> ConceptGradeInfo {
         guard platform == .kugouLite, isLoggedIn else {
             throw colderError("酷狗概念版未登录，听歌时长不上报")
         }
         guard diffSec > 0 else { return try await conceptGradeQuery() }
         if device.dfid == "-" { _ = await registerDevice() }
-        var pairs: [(String, JVal)] = [
-            ("diff_sec", .i(diffSec)),
-            ("userid", .i(Int(login.userid) ?? 0)),
-            ("token", .s(login.token)),
-        ]
-        if let mix = Int(track?.extraId ?? ""), mix > 0 {
-            pairs.append(("mixsongid", .i(mix)))
-        }
-        let res = try await gateway(path: "/user/grade/info", method: "POST", body: .o(pairs))
+        let baseline = try await conceptGradeQuery().dSec ?? 0
+        let res = try await conceptGradeRequest(diffSec: diffSec, baselineDSec: baseline)
         let status = Self.upstreamStatus(res.json)
         let err = Self.upstreamErrorCode(res.json)
-        AppLog.info("概念版会员", "接口=grade上报 diff_sec=\(diffSec) http=\(res.httpStatus) status=\(status) err=\(err) d_sec=\(Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]).map(String.init) ?? "无") 回包键=\(Self.conceptKeys(res.json))")
+        AppLog.info("概念版会员", "接口=grade上报 基线d_sec=\(baseline) diff_sec=\(diffSec) http=\(res.httpStatus) status=\(status) err=\(err) d_sec=\(Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]).map(String.init) ?? "无") 回包键=\(Self.conceptKeys(res.json))")
         guard res.httpStatus == 200, status == 1, err == 0 else {
             throw colderError("概念版听歌时长上报失败（http \(res.httpStatus) err \(err)）")
         }
         if let track, track.platform == .kugou,
            let mix = Int(track.extraId ?? ""), mix > 0 {
-            // 听歌任务关联当前歌曲：播放历史 upload_songs，
-            // 失败只记日志不推翻时长上报结果。
+            // 听歌打卡（有酷狗 mixsongid 时）：err 130012=今日已领，
+            // 视为已打卡成功态，只记日志不推翻时长上报。
+            if let chk = try? await gateway(
+                path: "/youth/v2/report/listen_song", method: "POST",
+                params: ["clientver": "10566"],
+                body: .o([("mixsongid", .i(mix))])) {
+                var step = conceptStep("听歌打卡", chk)
+                if step.err == 130012 {
+                    step.ok = true
+                    AppLog.info("概念版会员", "接口=听歌打卡 err=130012 今日已领，视为已打卡")
+                }
+            }
+            // 播放历史 upload_songs：plat=3、userid 字符串。
             let song: JVal = .o([("mxid", .i(mix)), ("op", .i(1)),
                                  ("ot", .i(Int(Date().timeIntervalSince1970))),
                                  ("pc", .i(1))])
             if let hist = try? await gateway(
                 path: "/playhistory/v1/upload_songs", method: "POST",
-                body: .o([("userid", .i(Int(login.userid) ?? 0)),
+                body: .o([("plat", .i(3)),
+                          ("userid", .s(login.userid)),
                           ("token", .s(login.token)),
                           ("songs", .a([song]))])) {
                 _ = conceptStep("播放历史关联", hist)
             }
         }
-        return ConceptGradeInfo(
-            dSec: Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]),
-            level: Self.conceptFindInt(res.json, keys: ["level", "grade", "lv"]),
-            keys: Self.conceptKeys(res.json))
+        return conceptGradeInfo(res)
     }
 
-    /// 官方听歌领取：receive_vip_listen_song（source_id=90137，
-    /// receive_day=当日）→ upgrade_vip_reward（畅听升级）。
-    /// 每步结果如实返回，不因一步失败编造成功。
+    /// 官方听歌领取：参数全在 query、无 body、form-urlencoded 头。
+    /// receive source_id=90139，err 131001=今日已领（成功态）；
+    /// 升级 query kugouid+ad_type=1。每步如实返回。
     func conceptClaimListenVip(receiveDay: String) async -> [ConceptVipStepResult] {
         guard platform == .kugouLite, isLoggedIn else {
             return [ConceptVipStepResult(step: "领取", ok: false, http: 0,
                                          status: 0, err: 0, msg: "概念版未登录", keys: "无")]
         }
         if device.dfid == "-" { _ = await registerDevice() }
+        let form = ["Content-Type": "application/x-www-form-urlencoded"]
         var steps: [ConceptVipStepResult] = []
         do {
             let res = try await gateway(
                 path: "/youth/v1/recharge/receive_vip_listen_song", method: "POST",
-                params: ["receive_day": receiveDay],
-                body: .o([("source_id", .i(90137)),
-                          ("receive_day", .s(receiveDay)),
-                          ("userid", .i(Int(login.userid) ?? 0)),
-                          ("token", .s(login.token))]))
-            steps.append(conceptStep("听歌领取一天VIP", res))
+                params: ["source_id": "90139", "receive_day": receiveDay],
+                extraHeaders: form)
+            var step = conceptStep("听歌领取一天VIP", res)
+            if step.err == 131001 {
+                step.ok = true
+                step.msg = "今日已领取"
+                AppLog.info("概念版会员", "接口=听歌领取一天VIP err=131001 今日已领，视为成功态")
+            }
+            steps.append(step)
         } catch {
             AppLog.warn("概念版会员", "接口=听歌领取一天VIP 请求失败：\(AppLog.scrub(error.localizedDescription))")
             steps.append(ConceptVipStepResult(step: "听歌领取一天VIP", ok: false, http: 0,
@@ -2131,10 +2200,8 @@ extension KugouAPIService {
         do {
             let res = try await gateway(
                 path: "/youth/v1/listen_song/upgrade_vip_reward", method: "POST",
-                body: .o([("kugouid", .i(Int(login.userid) ?? 0)),
-                          ("ad_type", .i(1)),
-                          ("userid", .i(Int(login.userid) ?? 0)),
-                          ("token", .s(login.token))]))
+                params: ["kugouid": login.userid, "ad_type": "1"],
+                extraHeaders: form)
             steps.append(conceptStep("升级畅听VIP", res))
         } catch {
             AppLog.warn("概念版会员", "接口=升级畅听VIP 请求失败：\(AppLog.scrub(error.localizedDescription))")
@@ -2144,16 +2211,56 @@ extension KugouAPIService {
         return steps
     }
 
-    /// 当月已领取 VIP 天数：/youth/month/vip/record。
+    /// 当月已领取天数：GET /youth/v1/activity/get_month_vip_record
+    /// latest_limit=100，数本月（Asia/Shanghai）记录日期去重。
     func conceptMonthClaimedDays() async -> Int? {
         guard platform == .kugouLite, isLoggedIn else { return nil }
-        guard let res = try? await gateway(path: "/youth/month/vip/record", method: "GET") else {
+        guard let res = try? await gateway(
+            path: "/youth/v1/activity/get_month_vip_record", method: "GET",
+            params: ["latest_limit": "100"]) else {
             AppLog.warn("概念版会员", "接口=当月已领 请求失败")
             return nil
         }
-        let days = Self.conceptFindInt(res.json, keys: ["days", "day_count", "count", "total", "receive_days"])
-        AppLog.info("概念版会员", "接口=当月已领 http=\(res.httpStatus) status=\(Self.upstreamStatus(res.json)) err=\(Self.upstreamErrorCode(res.json)) 天数=\(days.map(String.init) ?? "无") 回包键=\(Self.conceptKeys(res.json))")
+        let days = Self.conceptMonthDays(res.json)
+        AppLog.info("概念版会员", "接口=当月已领 http=\(res.httpStatus) status=\(Self.upstreamStatus(res.json)) err=\(Self.upstreamErrorCode(res.json)) 本月天数=\(days.map(String.init) ?? "无") 回包键=\(Self.conceptKeys(res.json))")
         return days
+    }
+
+    private static func conceptMonthDays(_ obj: Any?) -> Int? {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        f.dateFormat = "yyyy-MM"
+        let month = f.string(from: Date())
+        var found = Set<String>()
+        var sawRecord = false
+        func walk(_ o: Any?) {
+            if let d = o as? [String: Any] {
+                for k in ["date", "day", "receive_day", "record_date", "create_time",
+                          "createtime", "time", "timestamp", "receive_time"] {
+                    guard let v = d[k] else { continue }
+                    if let s = v as? String, s.count >= 10 {
+                        let day = String(s.prefix(10))
+                        if day.hasPrefix(month) { found.insert(day); sawRecord = true }
+                    } else if let n = v as? NSNumber, n.doubleValue > 1_000_000_000 {
+                        var ts = n.doubleValue
+                        if ts > 10_000_000_000 { ts /= 1000 }
+                        let df = DateFormatter()
+                        df.calendar = f.calendar; df.locale = f.locale
+                        df.timeZone = f.timeZone; df.dateFormat = "yyyy-MM-dd"
+                        let day = df.string(from: Date(timeIntervalSince1970: ts))
+                        if day.hasPrefix(month) { found.insert(day); sawRecord = true }
+                    }
+                }
+                for v in d.values { walk(v) }
+            } else if let a = o as? [Any] {
+                for v in a { walk(v) }
+            }
+        }
+        walk(obj)
+        if sawRecord { return found.count }
+        return conceptFindInt(obj, keys: ["days", "day_count", "receive_days"])
     }
 
 }
