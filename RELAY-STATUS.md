@@ -53,3 +53,9 @@
 交付：commit 0fe3dc0b，CI 50474459339 success，artifact 17303923576，IPA colder-1.0.67-b76.ipa 5,986,331B SHA256 e1084ad7…90aa，包名app.sunrise9562.malachite5762、1.0.67 build76，二进制含自动领取/网易签到/歌单合并标记（ldid缺libplist改zsign ad-hoc签）；CNB colder-v1.0.67匿名整包大小/SHA一致；源Pages+raw双路1.0.67 CNB直链 size5986331（源commit 2a79d8a9）。
 微信通知：源live后发，prepare failed（会话过期），失败件 state/failed-sends/reply-colder-1067.json，需用户微信发消息刷新后补发。
 待真机验：打开软件自动签到/达标自动领取结果、自动领取开关、波点/汽水状态与官方入口、概念版歌单合并显示与点播。静态/CI不是真机验证。
+
+## v1.0.68 (build77) 日志修复（2026-12-19 18:27 用户日志 upload-655e5b99）
+根因：概念版grade 502是把开源项目本地路由名当酷狗上游路径，正确接口 get_grade_info 已核清改；当月已领400同理改 get_month_vip_record，领取参数位置一并修。汽水无榜单目录接口、/luna/pc/charts是详情前缀须带榜单ID，改内置官方4榜+详情解析。听歌时长任何平台真实播放都算（现有实现已全平台累计），界面写明。
+交付：IPA colder-1.0.68-b77.ipa 5,988,986B SHA256 14b01533…c803，包名app.sunrise9562.malachite5762；CNB colder-v1.0.68匿名整包大小/SHA一致（接手任务实下复核）；源Pages+raw双路1.0.68 CNB直链。
+微信通知：源live后发，prepare failed会话过期，失败件 state/failed-sends/reply-colder-1068.json，需用户微信发消息刷新后补发。
+待真机验：概念版进度查询/达标自动领取/当月已领、汽水排行榜出榜、任何平台听歌累计。静态/CI不是真机验证。

@@ -63,6 +63,8 @@ final class KugouConceptVipStore: ObservableObject {
     var autoClaimEnabled: Bool { AutoClaimStore.shared.enabled }
 
     private var ledgerDay = ""
+    /// 最近一首酷狗曲目的 mixsongid，领取前听歌打卡用（持久化）。
+    private var lastKugouMixsongid = 0
     private var reporting = false
     private var lastReportAt: Date?
     /// 自动领取失败冷却（防每次触发刷接口）；手动领取不受限。
@@ -93,6 +95,7 @@ final class KugouConceptVipStore: ObservableObject {
             unreportedSeconds = d.integer(forKey: "colder.conceptVip.unreported")
         }
         lastClaimDay = d.string(forKey: "colder.conceptVip.lastClaimDay") ?? ""
+        lastKugouMixsongid = d.integer(forKey: "colder.conceptVip.lastMixsongid")
         if let t = d.object(forKey: "colder.conceptVip.lastAutoAttemptAt") as? Double, t > 0 {
             lastAutoAttemptAt = Date(timeIntervalSince1970: t)
         }
@@ -105,6 +108,7 @@ final class KugouConceptVipStore: ObservableObject {
         d.set(todaySeconds, forKey: "colder.conceptVip.todaySeconds")
         d.set(unreportedSeconds, forKey: "colder.conceptVip.unreported")
         d.set(lastClaimDay, forKey: "colder.conceptVip.lastClaimDay")
+        d.set(lastKugouMixsongid, forKey: "colder.conceptVip.lastMixsongid")
         d.set(lastAutoAttemptAt?.timeIntervalSince1970 ?? 0,
               forKey: "colder.conceptVip.lastAutoAttemptAt")
     }
@@ -129,6 +133,9 @@ final class KugouConceptVipStore: ObservableObject {
     func noteActualListening(track: Track, seconds: Int) {
         guard seconds > 0 else { return }
         rollDayIfNeeded()
+        if track.platform == .kugou, let mix = Int(track.extraId ?? ""), mix > 0 {
+            lastKugouMixsongid = mix
+        }
         let before = todaySeconds
         todaySeconds += seconds
         unreportedSeconds += seconds
@@ -165,19 +172,28 @@ final class KugouConceptVipStore: ObservableObject {
         }
     }
 
+    /// 分片上报：单次 diff 过大（旧版积压 4928s 一次上报）可能被
+    /// 服务端拒，按 ≤1800s 分片逐片上报，成功一片扣一片，
+    /// 中途失败保留剩余，不整包回滚。
     private func report(diff: Int, track: Track?) async {
         let service = KugouAPIService(platform: .kugouLite)
-        do {
-            let info = try await service.conceptGradeReport(diffSec: diff, track: track)
-            unreportedSeconds = max(0, unreportedSeconds - diff)
-            lastReportAt = Date()
-            if let d = info.dSec { serverDSec = d }
-            if let l = info.level { gradeLevel = l }
-            saveLedger()
-            AppLog.info("概念版会员", "听歌时长上报成功 diff_sec=\(diff) 服务端d_sec=\(info.dSec.map(String.init) ?? "无") 等级=\(info.level.map(String.init) ?? "无") 今日实际=\(todaySeconds)s 未上报=\(unreportedSeconds)s 回包键=\(info.keys)")
-        } catch {
-            lastReportAt = Date()
-            AppLog.warn("概念版会员", "听歌时长上报失败 diff_sec=\(diff) 保留未上报=\(unreportedSeconds)s：\(AppLog.scrub(error.localizedDescription))")
+        var remaining = diff
+        while remaining > 0 {
+            let chunk = min(remaining, 1800)
+            do {
+                let info = try await service.conceptGradeReport(diffSec: chunk, track: track)
+                unreportedSeconds = max(0, unreportedSeconds - chunk)
+                remaining -= chunk
+                lastReportAt = Date()
+                if let d = info.dSec { serverDSec = d }
+                if let l = info.level { gradeLevel = l }
+                saveLedger()
+                AppLog.info("概念版会员", "听歌时长上报成功 diff_sec=\(chunk) 服务端d_sec=\(info.dSec.map(String.init) ?? "无") 等级=\(info.level.map(String.init) ?? "无") 今日实际=\(todaySeconds)s 未上报=\(unreportedSeconds)s 回包键=\(info.keys)")
+            } catch {
+                lastReportAt = Date()
+                AppLog.warn("概念版会员", "听歌时长上报失败 diff_sec=\(chunk) 保留未上报=\(unreportedSeconds)s：\(AppLog.scrub(error.localizedDescription))")
+                return
+            }
         }
     }
 
@@ -293,19 +309,29 @@ final class KugouConceptVipStore: ObservableObject {
         }
     }
 
-    /// 领取本体：先强制上报真实增量，再走官方听歌领取+升级，
-    /// 最后刷新概念版与现有酷狗会员（同账号是否受益如实看结果）。
+    /// 领取本体：先强制上报真实增量（分片），再听歌打卡，
+    /// 再走官方听歌领取+升级，最后刷新概念版与现有酷狗会员。
+    /// grade 上报失败不挡打卡/领取（2026-12-19 用户报领取失败：
+    /// 旧版打卡被 grade 502 连带挡住、source_id 还误写 90137）。
+    /// 成功判定只看领取步；失败文案显示官方 err/msg 真实原因。
     /// 调用方负责 busy 置位/复位。自动领取失败记冷却时间。
     private func performClaim(auto: Bool, reason: String) async {
         if unreportedSeconds > 0 {
             await report(diff: unreportedSeconds, track: nil)
         }
         let service = KugouAPIService(platform: .kugouLite)
+        if lastKugouMixsongid > 0 {
+            let chk = await service.conceptListenCheckin(mixsongid: lastKugouMixsongid)
+            AppLog.info("概念版会员", "领取前打卡 成功=\(chk.ok) http=\(chk.http) status=\(chk.status) err=\(chk.err) msg=\(chk.msg)")
+        } else {
+            AppLog.info("概念版会员", "领取前打卡跳过：暂无酷狗曲目 mixsongid，直接领取")
+        }
         let steps = await service.conceptClaimListenVip(receiveDay: Self.todayKey())
         for s in steps {
             AppLog.info("概念版会员", "领取步骤=\(s.step) 成功=\(s.ok) http=\(s.http) status=\(s.status) err=\(s.err) msg=\(s.msg) 回包键=\(s.keys)")
         }
-        let anyOK = steps.contains { $0.ok }
+        let receive = steps.first
+        let anyOK = receive?.ok == true
         if anyOK {
             lastClaimDay = Self.todayKey()
             lastAutoAttemptAt = nil
@@ -317,8 +343,8 @@ final class KugouConceptVipStore: ObservableObject {
                 lastAutoAttemptAt = Date()
                 saveLedger()
             }
-            let last = steps.last
-            message = "\(auto ? "自动领取" : "领取")未成功（\(last?.step ?? "无步骤") err=\(last?.err ?? 0)\(last?.msg.isEmpty == false ? "：\(last!.msg)" : "")）\(auto ? "，30 分钟后自动重试，也可手动领取" : "")，看日志「概念版会员」"
+            let detail = receive.map { "http=\($0.http) err=\($0.err)\($0.msg.isEmpty ? "" : "：\($0.msg)")" } ?? "无回包"
+            message = "\(auto ? "自动领取" : "领取")失败（\(detail)）\(auto ? "，30 分钟后自动重试，也可手动领取" : "")，看日志「概念版会员」"
         }
         if let days = await service.conceptMonthClaimedDays() {
             monthClaimedDays = days

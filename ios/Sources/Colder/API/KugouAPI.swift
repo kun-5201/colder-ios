@@ -2050,8 +2050,14 @@ extension KugouAPIService {
 
     private func conceptStep(_ step: String, _ res: KGResponse) -> ConceptVipStepResult {
         let status = Self.upstreamStatus(res.json)
-        let err = Self.upstreamErrorCode(res.json)
-        let msg = cdFirstStr(res.json ?? [:], "error_msg", "error", "msg", "message")
+        var err = Self.upstreamErrorCode(res.json)
+        if err == 0, let data = res.json?["data"] as? [String: Any] {
+            err = Self.upstreamErrorCode(data)
+        }
+        var msg = cdFirstStr(res.json ?? [:], "error_msg", "error", "msg", "message")
+        if msg.isEmpty, let data = res.json?["data"] as? [String: Any] {
+            msg = cdFirstStr(data, "error_msg", "error", "msg", "message")
+        }
         let ok = res.httpStatus == 200 && status == 1 && err == 0
         AppLog.info("概念版会员", "接口=\(step) http=\(res.httpStatus) status=\(status) err=\(err) msg=\(msg) 回包键=\(Self.conceptKeys(res.json))")
         return ConceptVipStepResult(step: step, ok: ok, http: res.httpStatus,
@@ -2169,22 +2175,57 @@ extension KugouAPIService {
         return conceptGradeInfo(res)
     }
 
+    /// 听歌打卡：POST /youth/v2/report/listen_song，body mixsongid。
+    /// 与 grade 时长上报解耦——grade 失败不能连带挡住打卡/领取
+    /// （2026-12-19 用户报领取失败，旧版打卡只在 grade 成功后
+    /// 且带酷狗曲目时才跑）。err 130012=今日已打卡，成功态。
+    func conceptListenCheckin(mixsongid: Int) async -> ConceptVipStepResult {
+        guard platform == .kugouLite, isLoggedIn, mixsongid > 0 else {
+            return ConceptVipStepResult(step: "听歌打卡", ok: false, http: 0,
+                                         status: 0, err: 0, msg: "无酷狗曲目可打卡", keys: "无")
+        }
+        if device.dfid == "-" { _ = await registerDevice() }
+        do {
+            let res = try await withRegisterRetry {
+                try await gateway(path: "/youth/v2/report/listen_song", method: "POST",
+                                  params: ["clientver": "10566"],
+                                  body: .o([("mixsongid", .i(mixsongid))]))
+            }
+            var step = conceptStep("听歌打卡", res)
+            if step.err == 130012 {
+                step.ok = true
+                step.msg = "今日已打卡"
+                AppLog.info("概念版会员", "接口=听歌打卡 err=130012 今日已打卡，视为成功态")
+            }
+            return step
+        } catch {
+            AppLog.warn("概念版会员", "接口=听歌打卡 请求失败：\(AppLog.scrub(error.localizedDescription))")
+            return ConceptVipStepResult(step: "听歌打卡", ok: false, http: 0,
+                                         status: 0, err: 0, msg: error.localizedDescription, keys: "无")
+        }
+    }
+
     /// 官方听歌领取：参数全在 query、无 body、form-urlencoded 头。
-    /// receive source_id=90139，err 131001=今日已领（成功态）；
-    /// 升级 query kugouid+ad_type=1。每步如实返回。
+    /// receive source_id=90139（上游现行值，旧版误写 90137 会被拒）、
+    /// receive_day=当日，err 131001=今日已领（成功态）；
+    /// 升级 query kugouid+ad_type=1，只在领取成功后跑。
+    /// 成功判定只看领取步，升级失败不推翻领取、升级成功不冒充领取。
     func conceptClaimListenVip(receiveDay: String) async -> [ConceptVipStepResult] {
         guard platform == .kugouLite, isLoggedIn else {
-            return [ConceptVipStepResult(step: "领取", ok: false, http: 0,
+            return [ConceptVipStepResult(step: "听歌领取一天VIP", ok: false, http: 0,
                                          status: 0, err: 0, msg: "概念版未登录", keys: "无")]
         }
         if device.dfid == "-" { _ = await registerDevice() }
+        AppLog.info("概念版会员", "领取准备 dfid已注册=\(device.dfid != "-") receive_day=\(receiveDay) source_id=90139")
         let form = ["Content-Type": "application/x-www-form-urlencoded"]
         var steps: [ConceptVipStepResult] = []
         do {
-            let res = try await gateway(
-                path: "/youth/v1/recharge/receive_vip_listen_song", method: "POST",
-                params: ["source_id": "90139", "receive_day": receiveDay],
-                extraHeaders: form)
+            let res = try await withRegisterRetry {
+                try await gateway(
+                    path: "/youth/v1/recharge/receive_vip_listen_song", method: "POST",
+                    params: ["source_id": "90139", "receive_day": receiveDay],
+                    extraHeaders: form)
+            }
             var step = conceptStep("听歌领取一天VIP", res)
             if step.err == 131001 {
                 step.ok = true
@@ -2197,11 +2238,14 @@ extension KugouAPIService {
             steps.append(ConceptVipStepResult(step: "听歌领取一天VIP", ok: false, http: 0,
                                               status: 0, err: 0, msg: error.localizedDescription, keys: "无"))
         }
+        guard steps.first?.ok == true else { return steps }
         do {
-            let res = try await gateway(
-                path: "/youth/v1/listen_song/upgrade_vip_reward", method: "POST",
-                params: ["kugouid": login.userid, "ad_type": "1"],
-                extraHeaders: form)
+            let res = try await withRegisterRetry {
+                try await gateway(
+                    path: "/youth/v1/listen_song/upgrade_vip_reward", method: "POST",
+                    params: ["kugouid": login.userid, "ad_type": "1"],
+                    extraHeaders: form)
+            }
             steps.append(conceptStep("升级畅听VIP", res))
         } catch {
             AppLog.warn("概念版会员", "接口=升级畅听VIP 请求失败：\(AppLog.scrub(error.localizedDescription))")
