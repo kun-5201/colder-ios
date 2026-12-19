@@ -516,6 +516,14 @@ final class QishuiAPIService: PlatformService {
         ]
         if body != nil { headers["content-type"] = "application/json" }
         if hasWebSession { headers["cookie"] = webCookie }
+        // ticket guard 一并带上：apply_free_vip/广告是安卓 App 接口，
+        // 官方 App 靠 passport 会话，colder 的 OAuth ticket 可能被认；
+        // 网页 cookie 缺失时不再本地拦截，先打了再按回包判定。
+        if let cred = session {
+            if let guardH = try? guardHeaders(credential: cred, path: path) {
+                for (k, v) in guardH { headers[k] = v }
+            }
+        }
         AppLog.debug("汽水", "pc \(method) \(path) 网页cookie=\(hasWebSession ? "有(长度\(webCookie.count))" : "无")")
         let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers,
                                                       method: method, body: bodyData, timeout: 25)
@@ -536,7 +544,7 @@ final class QishuiAPIService: PlatformService {
         guard resp.statusCode == 200, code == 0 else {
             // 1000016 = pc 路无/失效网页 cookie（真机无 cookie
             // 新建/删除恒回此码）：如实报需网页登录，不当普通失败。
-            if code == 1000016 {
+            if code == 1000016 || code == 1000003 {
                 throw colderError("汽水需网页登录（pc \(path) status_code=1000016，网页 cookie 缺失或已失效），请点「网页登录汽水」补全登录，登录后会自动重试",
                                   code: Self.webLoginRequiredCode)
             }
@@ -1228,10 +1236,7 @@ extension QishuiAPIService {
     /// 走网页 cookie 同 pc 路；这是官方每日免费会员领取，
     /// 不是广告解锁（advert/incentive 仍须官方 App 真实观看）。
     func applyFreeVip() async throws -> (status: Int, toast: String) {
-        guard hasWebSession else {
-            throw colderError("汽水领取免费会员需网页登录，请点「网页登录汽水」补全登录后自动领取",
-                              code: Self.webLoginRequiredCode)
-        }
+        AppLog.info("自动领取", "汽水 apply_free_vip 开始 网页cookie=\(hasWebSession ? "有(长度\(webCookie.count))" : "无") ticket=\(session != nil)")
         let obj = try await qishuiPC(path: "/luna/commerce/v2/apply_free_vip", body: [:])
         let data = cdDict(obj, "data")
         let status = cdInt(obj, "apply_status") != 0 || obj["apply_status"] != nil
@@ -1246,7 +1251,7 @@ extension QishuiAPIService {
     // AVPlayer真播满launch_duration→done结算，服务端is_valid为准。
     // 穿山甲主路奖励归汽水appId，第三方接不了；不伪造观看。
     func qishuiAdMaterial() async throws -> (url: URL, seconds: Int, reqId: String, extra: String) {
-        guard hasWebSession else { throw colderError("汽水看广告需网页登录，先补全登录", code: Self.webLoginRequiredCode) }
+        AppLog.info("自动领取", "汽水广告素材开始 网页cookie=\(hasWebSession ? "有(长度\(webCookie.count))" : "无") ticket=\(session != nil)")
         let obj = try await qishuiPCGet(path: "/luna/advert/incentive/retrieve")
         var videoURL = ""; var seconds = 30
         func walk(_ v: Any) {

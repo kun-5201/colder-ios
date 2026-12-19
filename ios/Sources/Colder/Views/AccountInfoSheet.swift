@@ -146,6 +146,7 @@ struct AccountInfoSheet: View {
                     qishuiWebSupplemented = true
                     AppLog.info("登录-汽水", "账号信息页网页登录补全成功")
                     membership.refresh(platform: .qishui, force: true)
+                    PlatformAutoClaimStore.shared.qishuiWebLoginCompleted()
                 }
             }
             .confirmationDialog("退出\(platform.displayName)登录？",

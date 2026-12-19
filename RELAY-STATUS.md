@@ -75,3 +75,9 @@
 交付：commit 64c10ec6，CI 50491568845 success，artifact 17311835214；IPA colder-1.0.70-b79.ipa 6,001,731B SHA256 534960b2…b9a3，包名 app.sunrise9562.malachite5762，二进制含 apply_free_vip 标记；CNB colder-v1.0.70 匿名整包大小/SHA 一致；kun 源原地替换只显示 1.0.70（源 commit 6c8d094f），Pages+raw 双路实查均为 1.0.70 CNB 直链 size6001731。
 微信通知：源双路 live 后排队发送，微信桥 daemon 当时不在运行、未送达，失败件 state/failed-sends/reply-colder-1070.json 保留，需用户微信发消息刷新会话后补发（只补最新版）。
 待真机验：装 1.0.70 打开软件汽水自动领取结果（日志「自动领取」apply_status）、今日已领取不重复、会员状态刷新。静态/CI 不是真机验证。
+
+## v1.0.71 (build80) 不跳转官方+点击领取+广告内嵌+长按卡片+关于页版本号（2026-12-19 22:31-22:44 用户定，只出一版）
+波点反编译6.0.8（应用宝官方包cn.wenyu.bodian，161,164,577B MD5与条目一致）：advert/free/config状态、activity/v4/new_user/vip/receive/v2新人90天每日领、popup/login/welfare+activity/welfare/receive登录福利已接colder内自动/点击领取；看广告换VIP须官方App内TME广告SDK verifyContent服务端校验，自接穿山甲/优量汇换不到波点VIP，入口已删除不跳转。汽水广告：穿山甲主路奖励归汽水appId第三方接不了；Luna兜底广告素材retrieve+fallback/done/info领post_done_extra，colder内AVPlayer真播满时长+done结算is_valid为准，已接点击看广告（真机实测待验，风控可能判无效）。删：去波点/汽水官方App按钮、openOfficialApp、itms-apps、LSApplicationQueriesSchemes。留：概念版/网易/波点福利/汽水免费会员点击领取+汽水广告内嵌。长按卡片（TrackCardView/TrackRowView共用）：下一首播放插入队列+加入歌单选单，全平台。关于页显示v版本号。
+交付：commit f89b6858，CI 50501273196 success，IPA colder-1.0.71-b80.ipa 6,025,205B SHA256 4c034f5c…6b35a，包名app.sunrise9562.malachite5762，二进制含apply_free_vip/advert/free/config/receive/v2/incentive/done、无openOfficialApp/itms-apps；CNB colder-v1.0.71匿名整包大小/SHA一致；源Pages+raw双路1.0.71 CNB直链（源commit f921d0c4）。
+微信通知：源live后发，prepare failed会话过期，失败件state/failed-sends/reply-colder-1071.json，只补最新版。
+待真机验：波点点击/自动领取结果、汽水广告真播结算is_valid、长按菜单、关于页v1.0.71。静态/CI不是真机验证。

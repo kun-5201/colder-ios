@@ -466,6 +466,11 @@ struct MeView: View {
             }
             Spacer()
         }
+        if platformClaim.qishuiNeedsWebLogin || !QishuiAPIService.hasStoredWebSession {
+            QishuiWebLoginPrompt(message: "汽水领取需先补全网页登录，登录后自动领取") {
+                platformClaim.qishuiWebLoginCompleted()
+            }
+        }
         Button("点击领取汽水免费会员") {
             platformClaim.claimQishuiTap()
         }

@@ -62,7 +62,10 @@ struct QishuiWebLoginView: View {
     /// 绝不把宣传页显示给用户（v1.0.8 真机：匿名 session 提前触发
     /// 跳 www.qishui.com，用户只看到宣传页无二维码）。
     @State private var bootstrapToken = 0
+    @State private var bootstrapURL = "https://www.qishui.com/"
     @State private var lastDouyinSessionHash: Int?
+    @State private var lastInventorySignature: String?
+    @State private var pollCount = 0
     @State private var lastFailureAt: Date?
     @State private var failureCount = 0
 
@@ -85,7 +88,7 @@ struct QishuiWebLoginView: View {
                 .overlay(alignment: .topLeading) {
                     if bootstrapToken > 0 {
                         QishuiWebView(reloadToken: bootstrapToken,
-                                      targetURL: "https://www.qishui.com/",
+                                      targetURL: bootstrapURL,
                                       allowQishui: true) { host in
                             AppLog.info("登录-汽水", "隐藏建汽水会话页面加载完成 host=\(host)")
                         }
@@ -102,7 +105,11 @@ struct QishuiWebLoginView: View {
                 }
                 Button("我已确认，重新校验") {
                     lastCheckedHash = nil
+                    lastFailureAt = nil
+                    failureCount = 0
                     errorText = nil
+                    bootstrap(force: true)
+                    AppLog.info("登录-汽水", "用户点重新校验：强制隐藏建汽水会话并重验 cookie")
                 }
                 .buttonStyle(.bordered)
                 .disabled(checking)
@@ -142,26 +149,67 @@ struct QishuiWebLoginView: View {
         }
     }
 
+    /// 隐藏建汽水会话：www.qishui.com 与 api.qishui.com/luna/pc/me
+    /// 两路轮换。真机日志（2026-12-19 23:40）旧版只加载宣传页，
+    /// qishui 域始终没出现 sessionid，校验从未触发、补全走不通；
+    /// pc/me 是资料校验同路，带抖音域 cookie 访问可让服务端在
+    /// qishui 域落会话 cookie。主页面始终停扫码页。
+    private func bootstrap(force: Bool = false) {
+        bootstrapURL = bootstrapToken % 2 == 0
+            ? "https://www.qishui.com/"
+            : "https://api.qishui.com/luna/pc/me?aid=386088&app_name=luna_pc"
+        bootstrapToken += 1
+        AppLog.info("登录-汽水", "隐藏建汽水会话 第\(bootstrapToken)次 路=\(bootstrapURL.contains("api.qishui") ? "api pc/me" : "www") force=\(force)")
+    }
+
     private func checkCookiesOnce() async {
         guard !checking && !finished else { return }
+        pollCount += 1
         let cookies = await Self.allCookies()
         let relevant = cookies.filter { QishuiWebSession.isQishuiDomain($0.domain) && !$0.value.isEmpty }
+        // cookie 清单日志（只记名@域名，变化才记）：旧版无 qishui
+        // sessionid 时静默 return，日志完全看不出卡在哪一步。
+        let inventory = relevant.map { "\($0.name)@\($0.domain.lowercased())" }.sorted()
+        let signature = inventory.joined(separator: ",")
+        if signature != lastInventorySignature {
+            lastInventorySignature = signature
+            AppLog.info("登录-汽水", "补全 cookie 清单 条数=\(relevant.count) [\(signature)]")
+        }
         let qishuiCookies = relevant.filter { $0.domain.lowercased().contains("qishui.com") }
-        let qishuiSession = qishuiCookies.first { $0.name == "sessionid" }
-            ?? qishuiCookies.first { $0.name == "sessionid_ss" }
         // 抖音 session 变化（匿名→登录确认）就隐藏重建汽水会话，
         // 不管汽水匿名 session 是否已存在；主页面始终停在扫码页。
         if let ds = relevant.first(where: { ($0.name == "sessionid" || $0.name == "sessionid_ss") && $0.domain.lowercased().contains("douyin.com") }) {
             let h = ds.value.hashValue
             if h != lastDouyinSessionHash {
                 lastDouyinSessionHash = h
-                bootstrapToken += 1
                 lastCheckedHash = nil
-                AppLog.info("登录-汽水", "抖音 session 变化，隐藏加载 qishui.com 建立汽水域会话（主页面停在扫码页，不显示宣传页）")
+                bootstrap()
+                AppLog.info("登录-汽水", "抖音 session 变化，隐藏加载建立汽水域会话（主页面停在扫码页，不显示宣传页）")
             }
         }
-        guard let session = qishuiSession else { return }
-        let header = qishuiCookies
+        // 每约 15 秒重试一次隐藏建会话：登录确认后 qishui 域
+        // session 可能迟到，只靠 session 变化触发会漏。
+        if pollCount % 5 == 0 { bootstrap() }
+        // 全域 cookie 一起验：旧版只拼 qishui 域，抖音域 sessionid/
+        // sessionid_ss 等关键 cookie 被丢，pc/me 恒 1000016。
+        // 同名去重优先 qishui 域、其次路径更长者。
+        var byName: [String: HTTPCookie] = [:]
+        for c in relevant {
+            if let old = byName[c.name] {
+                let oldQ = old.domain.lowercased().contains("qishui.com")
+                let newQ = c.domain.lowercased().contains("qishui.com")
+                if oldQ && !newQ { continue }
+                if oldQ == newQ && old.path.count >= c.path.count { continue }
+            }
+            byName[c.name] = c
+        }
+        guard let session = byName["sessionid"] ?? byName["sessionid_ss"] else {
+            if pollCount % 5 == 1 {
+                AppLog.info("登录-汽水", "补全等待中：尚无 sessionid（qishui条数=\(qishuiCookies.count) 总条数=\(relevant.count)），继续等扫码确认")
+            }
+            return
+        }
+        let header = byName.values
             .sorted { $0.name < $1.name }
             .map { "\($0.name)=\($0.value)" }
             .joined(separator: "; ")
@@ -171,28 +219,33 @@ struct QishuiWebLoginView: View {
             return
         }
         lastCheckedHash = hash
-        AppLog.info("登录-汽水", "网页 cookie 已变化 qishui条数=\(qishuiCookies.count) sessionid域名=\(session.domain) 总长度=\(header.count)，开始验资料")
+        AppLog.info("登录-汽水", "网页 cookie 已变化 总条数=\(byName.count) qishui条数=\(qishuiCookies.count) sessionid域名=\(session.domain) 总长度=\(header.count)，开始验资料")
         checking = true
-        statusText = "已检测到汽水登录会话，正在校验资料…"
+        statusText = "已检测到登录会话，正在校验资料…"
         defer { checking = false }
         do {
             _ = try await QishuiAuth().finishWebLogin(cookieHeader: header, sessionId: session.value, auth: auth)
             finished = true
             statusText = "登录成功"
             errorText = nil
+            AppLog.info("登录-汽水", "补全完成：cookie 已验过并落 Keychain，回调自动重试领取")
             onSuccess()
             dismiss()
         } catch let e as AuthError {
-            if case .upstream(let code, _) = e, code == "1000016" {
-                AppLog.info("登录-汽水", "网页会话尚未登录（业务码 1000016），继续等待扫码确认")
+            if case .upstream(let code, _) = e, code == "1000016" || code == "1000003" {
+                AppLog.info("登录-汽水", "网页会话尚未登录（业务码 \(code)），继续等待扫码确认并重试建会话")
                 statusText = "等待扫码确认…（确认后自动完成）"
                 errorText = nil
+                // 资料校验没过说明 qishui 域会话还没建好：
+                // 允许同串 cookie 在建会话后重验，不被哈希挡死。
+                lastCheckedHash = nil
+                bootstrap()
             } else {
                 failureCount += 1
                 lastFailureAt = Date()
                 AppLog.error("登录-汽水", "网页登录校验失败（第\(failureCount)次，30秒内不重复刷）：\(AppLog.scrub(e.localizedDescription))")
                 statusText = "校验未通过"
-                errorText = e.localizedDescription + "。请确认已在页面扫码并点确认，或返回用原生二维码登录。"
+                errorText = e.localizedDescription + "。请确认已在页面扫码并点确认，或点「我已确认，重新校验」。"
             }
         } catch {
             failureCount += 1

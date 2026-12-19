@@ -21,6 +21,7 @@ final class PlatformAutoClaimStore: ObservableObject {
 
     @Published private(set) var bodianMessage = ""
     @Published private(set) var qishuiMessage = ""
+    @Published private(set) var qishuiNeedsWebLogin = false
     @Published private(set) var busy = false
 
     private func loggedIn(_ platform: Platform) -> Bool {
@@ -87,6 +88,7 @@ final class PlatformAutoClaimStore: ObservableObject {
             defer { qishuiClaiming = false }
             do {
                 let r = try await QishuiAPIService().applyFreeVip()
+                qishuiNeedsWebLogin = false
                 switch r.status {
                 case 0:
                     UserDefaults.standard.set(true, forKey: doneKey)
@@ -108,6 +110,7 @@ final class PlatformAutoClaimStore: ObservableObject {
                 AppLog.info("自动领取", "汽水 apply_free_vip 结果 status=\(r.status) toast=\(r.toast)")
             } catch {
                 qishuiLastFailAt = Date()
+                if QishuiAPIService.isWebLoginRequired(error) { qishuiNeedsWebLogin = true }
                 qishuiMessage = "汽水免费会员自动领取失败：\(error.localizedDescription)"
                 AppLog.warn("自动领取", "汽水 apply_free_vip 失败：\(error.localizedDescription)")
             }
@@ -150,6 +153,13 @@ final class PlatformAutoClaimStore: ObservableObject {
         }
     }
 
+    /// 网页登录补全成功后自动重试领取（清冷却与需登录标记）。
+    func qishuiWebLoginCompleted() {
+        qishuiNeedsWebLogin = false
+        AppLog.info("自动领取", "汽水网页登录补全成功，自动重试免费会员领取")
+        claimQishuiTap()
+    }
+
     func claimQishuiTap() {
         qishuiLastFailAt = nil
         let uid = ColderCredentials.fields(for: .qishui)["userId"] ?? ""
@@ -187,6 +197,7 @@ final class PlatformAutoClaimStore: ObservableObject {
                 MembershipStore.shared.refresh(platform: .qishui, force: true)
             } catch {
                 adPlayer = nil; adSecondsLeft = 0
+                if QishuiAPIService.isWebLoginRequired(error) { qishuiNeedsWebLogin = true }
                 qishuiMessage = "汽水广告失败：\(error.localizedDescription)"
                 AppLog.warn("自动领取", "汽水广告失败：\(error.localizedDescription)")
             }
