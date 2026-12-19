@@ -2255,9 +2255,10 @@ extension KugouAPIService {
         return steps
     }
 
-    /// 当月已领取天数：GET /youth/v1/activity/get_month_vip_record
-    /// latest_limit=100，数本月（Asia/Shanghai）记录日期去重。
-    func conceptMonthClaimedDays() async -> Int? {
+    /// 当月已领取天数+今日是否已领：GET /youth/v1/activity/get_month_vip_record
+    /// latest_limit=100，数本月（Asia/Shanghai）记录日期去重；
+    /// 记录含今日日期=该账号今日已领（换号判领取状态以服务端为准）。
+    func conceptMonthClaimRecord() async -> (days: Int, claimedToday: Bool)? {
         guard platform == .kugouLite, isLoggedIn else { return nil }
         guard let res = try? await gateway(
             path: "/youth/v1/activity/get_month_vip_record", method: "GET",
@@ -2265,12 +2266,12 @@ extension KugouAPIService {
             AppLog.warn("概念版会员", "接口=当月已领 请求失败")
             return nil
         }
-        let days = Self.conceptMonthDays(res.json)
-        AppLog.info("概念版会员", "接口=当月已领 http=\(res.httpStatus) status=\(Self.upstreamStatus(res.json)) err=\(Self.upstreamErrorCode(res.json)) 本月天数=\(days.map(String.init) ?? "无") 回包键=\(Self.conceptKeys(res.json))")
-        return days
+        let record = Self.conceptMonthDays(res.json)
+        AppLog.info("概念版会员", "接口=当月已领 http=\(res.httpStatus) status=\(Self.upstreamStatus(res.json)) err=\(Self.upstreamErrorCode(res.json)) 本月天数=\(record.map { String($0.days) } ?? "无") 今日已领=\(record?.claimedToday ?? false) 回包键=\(Self.conceptKeys(res.json))")
+        return record
     }
 
-    private static func conceptMonthDays(_ obj: Any?) -> Int? {
+    private static func conceptMonthDays(_ obj: Any?) -> (days: Int, claimedToday: Bool)? {
         let f = DateFormatter()
         f.calendar = Calendar(identifier: .gregorian)
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -2303,8 +2304,16 @@ extension KugouAPIService {
             }
         }
         walk(obj)
-        if sawRecord { return found.count }
-        return conceptFindInt(obj, keys: ["days", "day_count", "receive_days"])
+        if sawRecord {
+            let df = DateFormatter()
+            df.calendar = f.calendar; df.locale = f.locale
+            df.timeZone = f.timeZone; df.dateFormat = "yyyy-MM-dd"
+            return (found.count, found.contains(df.string(from: Date())))
+        }
+        if let days = conceptFindInt(obj, keys: ["days", "day_count", "receive_days"]) {
+            return (days, false)
+        }
+        return nil
     }
 
 }

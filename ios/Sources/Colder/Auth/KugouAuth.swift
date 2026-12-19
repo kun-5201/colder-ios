@@ -265,6 +265,11 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
             vipLabel: Self.vipLabel(for: vipType)
         )
         auth.setAccount(account)
+        if platform == .kugouLite {
+            // 换号/新登录立即切自动领取分账并重新检查该账号
+            // 进度与领取状态，未领且达标自动领（不沿用旧账号标记）。
+            KugouConceptVipStore.shared.accountDidChange(reason: "概念版登录完成")
+        }
         confirmedData = nil
         confirmedSetCookies = []
         return account
@@ -281,6 +286,9 @@ final class KugouAuth: ObservableObject, QRLoginFlow {
         AppLog.info(logTag, "退出登录 平台=\(platform.displayName)（只清本地凭证）")
         ColderKeychain.delete(for: platform)
         auth.logout(platform)
+        if platform == .kugouLite {
+            KugouConceptVipStore.shared.accountDidChange(reason: "概念版退出登录")
+        }
     }
 
     // MARK: 画像 / Cookie（供总协调与 API 调用）
