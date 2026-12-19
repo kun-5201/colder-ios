@@ -2182,6 +2182,8 @@ final class PlaybackStore: ObservableObject {
         let total = UserDefaults.standard.integer(forKey: key) + seconds
         UserDefaults.standard.set(total, forKey: key)
         ListeningSyncStore.enqueue(track: track, seconds: seconds)
+        // 概念版听歌领会员：真实播放秒数同步累计今日进度并自动上报增量。
+        KugouConceptVipStore.shared.noteActualListening(track: track, seconds: seconds)
         AppLog.info("听歌时长", "\(track.platform.displayName)《\(track.title)》实际收听 \(seconds)s 入待同步队列，本地累计 \(total)s，待同步 \(ListeningSyncStore.pendingSeconds(track.platform))s")
         if let reporter = listeningReporter {
             ListeningSyncStore.drain(reporter: reporter)

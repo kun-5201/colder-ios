@@ -36,7 +36,7 @@ struct PlaylistsView: View {
     @State private var reloadInFlight = false
     @State private var reloadPendingForce = false
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .kugouLite, .qishui, .bodian, .apple]
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
 
     private var myPlaylists: [Playlist] {
         var seen = Set<String>()
@@ -128,7 +128,7 @@ struct PlaylistsView: View {
         .onAppear {
             if !didSyncPlatform {
                 didSyncPlatform = true
-                if state.currentPlatform != .lx {
+                if state.currentPlatform.isContentPlatform {
                     platform = state.currentPlatform
                 }
             }
@@ -170,7 +170,7 @@ struct PlaylistsView: View {
             return false
         case .apple:
             return playlist.sid.hasPrefix("lib:")
-        case .kugou, .kugouLite:
+        case .kugou:
             return !playlist.name.contains("我喜欢")
                 && !playlist.name.contains("默认收藏")
         case .qishui:

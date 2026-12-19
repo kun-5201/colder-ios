@@ -178,10 +178,10 @@ final class PlatformRegistry {
         // 当前平台排第一，其余按优先级依次跨平台匹配调取，
         // 优先逐字歌词；指定来源时该平台排第一。
         var order: [Platform] = LyricsSettings.priority.compactMap { raw in
-            Platform.allCases.first(where: { $0.rawValue == raw })
+            Platform.contentPlatforms.first(where: { $0.rawValue == raw })
         }
         let raw = LyricsSettings.sourceRaw
-        if raw != "follow", let specified = Platform.allCases.first(where: { $0.rawValue == raw }) {
+        if raw != "follow", let specified = Platform.contentPlatforms.first(where: { $0.rawValue == raw }) {
             order.removeAll { $0 == specified }
             order.insert(specified, at: 0)
         } else if LyricsSettings.currentFirst {

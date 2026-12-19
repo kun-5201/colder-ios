@@ -73,6 +73,13 @@ struct AccountInfoSheet: View {
                         .disabled(membership.checking.contains(platform))
                     }
 
+                    if platform == .kugouLite {
+                        Section("听歌领取会员") {
+                            Text("概念版只保留登录和听歌领会员，今日进度与领取在「我的」页酷狗概念版会员区。")
+                                .font(.custom("Kun2017-Regular", size: 13))
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
                     Section("听歌时长同步") {
                         HStack {
                             Text("colder 累计收听")
@@ -90,6 +97,7 @@ struct AccountInfoSheet: View {
                         }
                     }
 
+                    }
                     if platform == .qishui {
                         Section("网页登录补全") {
                             HStack {

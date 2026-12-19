@@ -19,7 +19,8 @@ enum Charts {
         switch platform {
         case .netease: name = "私人漫游"
         case .qq: name = "私人漫游"
-        case .kugou, .kugouLite: name = "猜你喜欢"
+        case .kugou: name = "猜你喜欢"
+        case .kugouLite: name = "猜你喜欢"
         case .qishui: name = "算法推荐"
         case .bodian: name = "为你推荐"
         case .apple: name = "为你推荐"
@@ -73,8 +74,10 @@ enum Charts {
             return boards
         case .qq:
             return try await QQMusicAPIService().chartBoards()
-        case .kugou, .kugouLite:
+        case .kugou:
             return try await kugouBoards(platform: platform)
+        case .kugouLite:
+            throw colderError("酷狗概念版只保留登录领会员，没有排行榜")
         case .qishui:
             return try await QishuiAPIService().chartBoards()
         case .apple:
@@ -96,8 +99,10 @@ enum Charts {
             return try await NeteaseAPIService().playlistTracks(pl)
         case .qq:
             return try await QQMusicAPIService().chartTracks(topId: board.sid)
-        case .kugou, .kugouLite:
+        case .kugou:
             return try await kugouTracks(rankId: board.sid, cover: board.coverURL, platform: board.platform)
+        case .kugouLite:
+            throw colderError("酷狗概念版只保留登录领会员，没有排行榜")
         case .qishui:
             return try await QishuiAPIService().chartTracks(id: board.sid)
         case .apple:
@@ -113,7 +118,8 @@ enum Charts {
         switch platform {
         case .netease: tracks = try await NeteaseAPIService().personalFM()
         case .qq: tracks = try await QQMusicAPIService().roamTracks()
-        case .kugou, .kugouLite: tracks = try await KugouAPIService(platform: platform).roamTracks()
+        case .kugou: tracks = try await KugouAPIService(platform: platform).roamTracks()
+        case .kugouLite: throw colderError("酷狗概念版只保留登录领会员，没有漫游")
         case .qishui: tracks = try await QishuiAPIService().recommend()
         case .bodian: tracks = try await BodianAPIService().recommend()
         case .apple: tracks = try await AppleMusicAPIService().recommend()
@@ -132,7 +138,7 @@ enum Charts {
     /// 返回 (第一名歌名, 专辑图)，任一为空即没拿到。
     static func firstTrackCover(board: ChartBoard) async -> (String, URL?) {
         switch board.platform {
-        case .kugou, .kugouLite:
+        case .kugou:
             guard let html = try? await fetchText(
                 "https://www.kugou.com/yy/rank/home/1-\(board.sid).html?from=rank"),
                   let m = matches(#"pc_temp_songname"[^>]*title="([^"]+)""#, in: html).first,
@@ -160,7 +166,7 @@ enum Charts {
         case .qishui:
             let tracks = (try? await QishuiAPIService().chartTracks(id: board.sid)) ?? []
             return (tracks.first?.title ?? "", tracks.first?.coverURL)
-        case .qq, .apple, .bodian, .lx:
+        case .qq, .apple, .bodian, .lx, .kugouLite:
             return ("", nil)
         }
     }
@@ -176,11 +182,9 @@ enum Charts {
             ?? found.first { norm($0.title).contains(t) && norm($0.artist).contains(a) }
     }
 
-    // MARK: 酷狗/酷狗概念版（网页榜单目录+榜单页，Coda 同路线；本地实测可达）
-    // 概念版无独立榜单目录接口（公开资料未见概念版专属 rank 目录），
-    // 与酷狗共用同一官方网页榜单目录/榜单页，榜单数据本身相同；
-    // 区别在点歌取链/漫游走概念版账号。界面平台名标「酷狗概念版」，
-    // 不冒充独立榜单数据。封面同口径：第一名专辑图（firstTrackCover）。
+    // MARK: 酷狗（网页榜单目录+榜单页，Coda 同路线；本地实测可达）
+    // 概念版 2026-12-19 起只保留登录领会员，不再有榜单/漫游。
+    // 封面同口径：第一名专辑图（firstTrackCover）。
 
     private static func fetchText(_ url: String) async throws -> String {
         let (data, http) = try await ColderHTTP.fetch(

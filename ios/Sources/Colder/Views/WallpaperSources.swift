@@ -461,7 +461,7 @@ extension WallpaperService {
               let data = try? Data(contentsOf: file),
               let entries = try? JSONDecoder().decode([ExtPoolEntry].self, from: data),
               !entries.isEmpty else { return nil }
-        let platforms = Platform.allCases.filter { $0 != .lx }
+        let platforms = Platform.contentPlatforms
         return entries.enumerated().compactMap { i, e in
             guard let url = URL(string: e.url) else { return nil }
             return WallpaperVideo(url: url, posterURL: e.poster.flatMap { URL(string: $0) },
@@ -543,7 +543,7 @@ extension WallpaperService {
     }
 
     nonisolated static func fetchMoePool() async -> [WallpaperVideo] {
-        let platforms = Platform.allCases.filter { $0 != .lx }
+        let platforms = Platform.contentPlatforms
         // 4K 页 + 2K 页各抽随机页，详情并发解析原文件直链。
         var posts: [(String, Int, Int)] = []
         for (res, w, h) in [("3840x2160", 3840, 2160), ("2560x1440", 2560, 1440)] {
@@ -605,7 +605,7 @@ extension WallpaperService {
     }
 
     nonisolated static func fetchMLWPool() async -> [WallpaperVideo] {
-        let platforms = Platform.allCases.filter { $0 != .lx }
+        let platforms = Platform.contentPlatforms
         // 先拿类目表找 4K/2K 类目 id（slug 含 3840/2560）。
         guard let catText = await extFetchText(
             "https://mylivewallpapers.com/wp-json/wp/v2/categories?per_page=100&_fields=id,slug,count",
@@ -1190,7 +1190,7 @@ extension WallpaperService {
 
     private nonisolated static func portraitVideos(
         from manifest: PortraitManifest) -> [WallpaperVideo] {
-        let platforms = Platform.allCases.filter { $0 != .lx }
+        let platforms = Platform.contentPlatforms
         let catNames = ["anime", "people", "landscape"]
         var seenFiles = Set<String>()
         let uniqueItems = manifest.items.filter { seenFiles.insert($0.file).inserted }
@@ -1419,7 +1419,7 @@ extension WallpaperService {
 
     private nonisolated static func splashVideos(
         from manifest: SplashManifest) -> [WallpaperVideo] {
-        let platforms = Platform.allCases.filter { $0 != .lx }
+        let platforms = Platform.contentPlatforms
         var seenFiles = Set<String>()
         let uniqueItems = manifest.items.filter { seenFiles.insert($0.file).inserted }
         return uniqueItems.enumerated().compactMap { i, it in

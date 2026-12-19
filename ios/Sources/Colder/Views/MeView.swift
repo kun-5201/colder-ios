@@ -11,6 +11,7 @@ import SwiftUI
 struct MeView: View {
     @EnvironmentObject private var state: ColderState
     @ObservedObject private var membership = MembershipStore.shared
+    @ObservedObject private var conceptVip = KugouConceptVipStore.shared
     @State private var loginPlatform: Platform?
     /// 已登录点账号行打开账号信息页（不出二维码）；未登录/失效才走 loginPlatform 扫码。
     @State private var accountPlatform: Platform?
@@ -30,9 +31,7 @@ struct MeView: View {
     @State private var playbackMemory = PlaybackMemorySettings.enabled
 
     /// 账号登录六平台（落雪不用登录，不算进平台数；Apple Music 走系统授权）。
-    private var loginPlatforms: [Platform] {
-        Platform.allCases.filter { $0 != .lx }
-    }
+    private var loginPlatforms: [Platform] { Platform.accountPlatforms }
 
     private var loggedInCount: Int {
         loginPlatforms.filter { state.auth.accounts[$0] != nil }.count
@@ -62,7 +61,15 @@ struct MeView: View {
                 }
 
                 Section {
-                    // 网盘保留有接口的网易/酷狗/酷狗概念版/QQ（QQ 云盘 GetCloudSongList）；
+                    conceptVipRows
+                } header: {
+                    Text("酷狗概念版会员")
+                } footer: {
+                    Text("概念版只保留登录和听歌领会员，不再是独立平台。真实播放才累计今日时长，达标后走官方听歌领取；权益绑账号，概念版与酷狗 token 不通用，同账号时现有酷狗是否受益以领取后会员到期刷新为准。")
+                }
+
+                Section {
+                    // 网盘保留有接口的网易/酷狗/QQ（概念版只登录领会员，不进网盘）；
                     // 汽水/波点没有接口，入口删除不显示（用户 2026-12-12 定）。
                     ForEach(loginPlatforms.filter { CloudDiskResolver.supports($0) }) { platform in
                         NavigationLink {
@@ -74,7 +81,7 @@ struct MeView: View {
                 } header: {
                     Text("网盘")
                 } footer: {
-                    Text("网易/酷狗/酷狗概念版/QQ 登录后可看云盘里的歌并播放；官方取链失败时也会先到云盘里找这首歌。")
+                    Text("网易/酷狗/QQ 登录后可看云盘里的歌并播放；官方取链失败时也会先到云盘里找这首歌。")
                 }
 
                 Section {
@@ -292,6 +299,7 @@ struct MeView: View {
             // 进“我的”页刷新会员等级（已登录平台各查一次）。
             lastAccounts = state.auth.accounts
             membership.refresh(auth: state.auth)
+            conceptVip.refresh()
         }
         .onChange(of: state.auth.accounts) { accounts in
             // 登录成功（账号新增或换号）后自动查一次；登出清掉旧标签。
@@ -322,6 +330,78 @@ struct MeView: View {
             AppLog.info("登录", "点账号行 平台=\(platform.displayName) 登录态=未登录 走向=二维码")
             loginPlatform = platform
         }
+    }
+
+    @ViewBuilder
+    private var conceptVipRows: some View {
+        let loggedIn = state.auth.isLoggedIn(.kugouLite)
+        let stale = state.auth.stalePlatforms.contains(.kugouLite)
+        HStack(spacing: 12) {
+            PlatformIconView(platform: .kugouLite, size: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("听歌领取会员")
+                Text(loggedIn ? "已登录，真实播放累计今日时长"
+                     : stale ? "登录已过期，点上方酷狗概念版重新扫码"
+                     : "未登录，点上方酷狗概念版扫码登录")
+                    .font(.custom("Kun2017-Regular", size: 12))
+                    .foregroundStyle(stale ? Color.orange : Color.secondary)
+            }
+            Spacer()
+            if conceptVip.busy { ProgressView() }
+        }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("今日听歌 \(conceptVip.todaySeconds / 60) 分 \(conceptVip.todaySeconds % 60) 秒 / \(KugouConceptVipStore.targetSeconds / 60) 分钟")
+                Spacer()
+                Text(conceptVip.claimedToday ? "今日已领取"
+                     : conceptVip.reachedTarget ? "已达标" : "未达标")
+                    .foregroundStyle(conceptVip.reachedTarget ? Color.green : Color.secondary)
+            }
+            ProgressView(value: Double(min(conceptVip.todaySeconds, KugouConceptVipStore.targetSeconds)),
+                         total: Double(KugouConceptVipStore.targetSeconds))
+            if let d = conceptVip.serverDSec {
+                Text("服务端累计听歌 \(d) 秒\(conceptVip.gradeLevel.map { " · 等级 Lv.\($0)" } ?? "")")
+                    .font(.custom("Kun2017-Regular", size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            if let days = conceptVip.monthClaimedDays {
+                Text("本月已领取 \(days) 天")
+                    .font(.custom("Kun2017-Regular", size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            if let snap = membership.snapshots[.kugouLite] {
+                Text("概念版会员：\(snap.label)\(snap.expiry.map { " · 到期 \(Self.conceptDateText($0))" } ?? "")")
+                    .font(.custom("Kun2017-Regular", size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            if let snap = membership.snapshots[.kugou] {
+                Text("现有酷狗会员：\(snap.label)\(snap.expiry.map { " · 到期 \(Self.conceptDateText($0))" } ?? "")")
+                    .font(.custom("Kun2017-Regular", size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            if !conceptVip.message.isEmpty {
+                Text(conceptVip.message)
+                    .font(.custom("Kun2017-Regular", size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        HStack(spacing: 12) {
+            Button("刷新进度") { conceptVip.refresh() }
+                .disabled(conceptVip.busy || !loggedIn)
+            Spacer()
+            Button(conceptVip.claimedToday ? "今日已领取" : "达标领取会员") {
+                conceptVip.claim()
+            }
+            .disabled(conceptVip.busy || !loggedIn || !conceptVip.reachedTarget || conceptVip.claimedToday)
+        }
+    }
+
+    private static func conceptDateText(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.string(from: date)
     }
 
     private func cloudRow(_ platform: Platform) -> some View {

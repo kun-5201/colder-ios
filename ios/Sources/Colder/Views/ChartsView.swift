@@ -19,7 +19,7 @@ struct ChartsView: View {
     /// 汽水榜单目录需网页登录：就地弹补登录入口，登录后自动重试。
     @State private var needsWebLogin = false
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .kugouLite, .qishui, .bodian, .apple]
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
     // 列数按可用宽度自适应（SongCardGrid 共用逻辑）：私人漫游卡
     // 与榜单卡同尺寸、恒排第一个，iPad 加列数不撑大。
 
@@ -138,7 +138,7 @@ struct ChartsView: View {
     /// 本来就是第一名图跳过，私人漫游卡不动。拿不到保留原样。
     private func enrichFirstCovers() async {
         let targets = boards.filter {
-            $0.sid != "roam" && [.kugou, .kugouLite, .netease, .qishui].contains($0.platform)
+            $0.sid != "roam" && [.kugou, .netease, .qishui].contains($0.platform)
         }
         guard !targets.isEmpty else { return }
         let forPlatform = platform
@@ -359,7 +359,7 @@ struct ChartDetailView: View {
                 ListDiskCache.save("chart-\(board.platform.rawValue)-\(board.sid)", tracks)
             }
             isLoading = false
-            if (board.platform == .kugou || board.platform == .kugouLite) && board.sid != "roam" { await enrichKugouCovers() }
+            if board.platform == .kugou && board.sid != "roam" { await enrichKugouCovers() }
             return
         } catch {
             tracks = []

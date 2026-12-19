@@ -34,3 +34,9 @@
 交付：commit 8ecb8a31，CI 50429954457 success，IPA colder-1.0.64-b73.ipa 5,810,351B SHA256 b1f05db9…e89d7b，包名app.sunrise9562.malachite5762，CNB colder-v1.0.64匿名整包一致，源Pages+raw双路1.0.64。
 微信通知：源live后发，两次 prepare failed，失败件 state/failed-sends/reply-colder-1064.json，需用户微信发消息刷新会话后补发。
 待真机验：切歌壁纸逐张换新不重复、人物优先、顶部卡片/开幕换图、日志袋剩余递减。静态/CI不是真机验证。
+
+## v1.0.65 (build74) 排行榜第一名封面+酷狗概念版+日志问题（2026-12-19 15:05-15:12 用户定，只出一版）
+改：排行榜卡封面=第一名专辑图（酷狗原榜单图标/网易原榜单图/汽水原无图后台逐榜补图，QQ/Apple本已是第一名图，波点无榜单，漫游卡不动）；新增酷狗概念版平台全功能+扫码登录（账号/凭证/设备与酷狗隔离；榜单目录与酷狗共用官方网页目录、账号密码登录与token自动续期未接如实说明）；汽水就地补网页登录+自动重试、pc路径基址修正；酷狗删歌单签名族一致两族试、取链补album参数+status2权益文案；Apple写接口401刷新授权重试（官方不支持删资料库歌单如实提示）；LX源更新镜像+退避、Cannot Open换源2轮、QQ上报指数退避、抽帧持久冷却、QQ MV榜如实提示、汽水player_info缓存跨实例。
+交付：commit d99dadf3，CI 50458845248 success，IPA colder-1.0.65-b74.ipa 5,899,189B SHA256 b6e214f0…b0990，包名app.sunrise9562.malachite5762，CNB colder-v1.0.65匿名整包一致，源Pages+raw双路1.0.65。
+微信通知：源live后发，prepare failed（会话过期），失败件 state/failed-sends/reply-colder-1065.json，需用户微信发消息刷新后补发。
+待真机验：概念版扫码登录与全功能、排行榜第一名封面、汽水补登录、酷狗删歌单、Apple删除提示、播放换源。静态/CI不是真机验证。

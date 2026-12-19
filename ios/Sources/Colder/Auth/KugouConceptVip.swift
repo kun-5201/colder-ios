@@ -1,0 +1,232 @@
+import Foundation
+import Combine
+
+// MARK: - 酷狗概念版听歌领会员（2026-12-19 用户定）
+//
+// 概念版只保留「我的」登录 + 获取会员，不再是独立内容平台。
+// 官方听歌领取路线（公开资料只学流程接口不抄代码）：
+// - 每日听歌达标领取：POST /youth/v1/recharge/receive_vip_listen_song
+//   （source_id=90137；文档口径 /youth/day/vip receive_day=当日）。
+// - 升级畅听：POST /youth/v1/listen_song/upgrade_vip_reward
+//   （kugouid + ad_type=1，须先领取）。
+// - 听歌时长/等级：/user/grade/info，服务端累计 d_sec 为基线，
+//   本地只上报真实播放增量 diff_sec，不伪造超出实际播放的时长。
+// - 到期：kugouvip /v1/get_union_vip（MembershipStore 同口径）；
+//   当月已领：/youth/month/vip/record。
+// 历史公开规则为每日听歌 3 分钟领 1 天，现行门槛以官方回包为准，
+// 界面以 180 秒为达标参考、领取结果如实显示官方 status/err/msg。
+// 权益绑账号：概念版 token 与酷狗不通用；同账号时现有酷狗是否
+// 受益以真机领取后酷狗会员查询/取链为准，不同账号不互通。
+// 日志分类「概念版会员」：只记进度/达标/领取结果字段，不记凭证。
+
+struct ConceptVipStepResult {
+    var step: String
+    var ok: Bool
+    var http: Int
+    var status: Int
+    var err: Int
+    var msg: String
+    var keys: String
+}
+
+struct ConceptGradeInfo {
+    var dSec: Int?
+    var level: Int?
+    var keys: String
+}
+
+@MainActor
+final class KugouConceptVipStore: ObservableObject {
+    static let shared = KugouConceptVipStore()
+    private init() { loadLedger() }
+
+    /// 达标参考秒数（历史公开规则 3 分钟；现行以官方回包为准）。
+    static let targetSeconds = 180
+
+    @Published private(set) var todaySeconds = 0
+    @Published private(set) var unreportedSeconds = 0
+    @Published private(set) var serverDSec: Int?
+    @Published private(set) var gradeLevel: Int?
+    @Published private(set) var monthClaimedDays: Int?
+    @Published private(set) var message = ""
+    @Published private(set) var busy = false
+    @Published private(set) var lastClaimDay = ""
+
+    private var ledgerDay = ""
+    private var reporting = false
+    private var lastReportAt: Date?
+
+    var reachedTarget: Bool { todaySeconds >= Self.targetSeconds }
+    var claimedToday: Bool { lastClaimDay == Self.todayKey() }
+
+    static func todayKey(_ date: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
+    }
+
+    private func loadLedger() {
+        let d = UserDefaults.standard
+        ledgerDay = d.string(forKey: "colder.conceptVip.day") ?? Self.todayKey()
+        if ledgerDay != Self.todayKey() {
+            ledgerDay = Self.todayKey()
+            todaySeconds = 0
+            unreportedSeconds = 0
+        } else {
+            todaySeconds = d.integer(forKey: "colder.conceptVip.todaySeconds")
+            unreportedSeconds = d.integer(forKey: "colder.conceptVip.unreported")
+        }
+        lastClaimDay = d.string(forKey: "colder.conceptVip.lastClaimDay") ?? ""
+        saveLedger()
+    }
+
+    private func saveLedger() {
+        let d = UserDefaults.standard
+        d.set(ledgerDay, forKey: "colder.conceptVip.day")
+        d.set(todaySeconds, forKey: "colder.conceptVip.todaySeconds")
+        d.set(unreportedSeconds, forKey: "colder.conceptVip.unreported")
+        d.set(lastClaimDay, forKey: "colder.conceptVip.lastClaimDay")
+    }
+
+    private func rollDayIfNeeded() {
+        let today = Self.todayKey()
+        guard ledgerDay != today else { return }
+        AppLog.info("概念版会员", "跨天重置今日听歌进度 \(ledgerDay)->\(today) 昨日实际=\(todaySeconds)s 未上报=\(unreportedSeconds)s（不跨天补报）")
+        ledgerDay = today
+        todaySeconds = 0
+        unreportedSeconds = 0
+        saveLedger()
+    }
+
+    private var isLoggedIn: Bool {
+        !(ColderCredentials.fields(for: .kugouLite)["token"] ?? "").isEmpty
+    }
+
+    /// 真实播放累计：PlaybackStore 每段实际收听结算时调。
+    /// 只累计实际秒数；概念版未登录也记本地进度，登录后上报增量。
+    func noteActualListening(track: Track, seconds: Int) {
+        guard seconds > 0 else { return }
+        rollDayIfNeeded()
+        let before = todaySeconds
+        todaySeconds += seconds
+        unreportedSeconds += seconds
+        saveLedger()
+        AppLog.info("概念版会员", "今日听歌进度 \(before)s->\(todaySeconds)s 目标参考=\(Self.targetSeconds)s 达标=\(reachedTarget) 未上报=\(unreportedSeconds)s 来源平台=\(track.platform.displayName)《\(track.title)》")
+        if before < Self.targetSeconds, reachedTarget {
+            AppLog.info("概念版会员", "今日听歌已达标参考 \(todaySeconds)s，可领取会员")
+            message = "今日听歌已达 \(todaySeconds / 60) 分钟，可领取会员"
+        }
+        reportIfNeeded(track: track)
+    }
+
+    /// 自动上报真实增量（节流 60 秒/攒满 60 秒；领取前强制上报）。
+    func reportIfNeeded(track: Track? = nil, force: Bool = false) {
+        guard isLoggedIn, unreportedSeconds > 0, !reporting else { return }
+        if !force {
+            guard unreportedSeconds >= 60 else { return }
+            if let last = lastReportAt, Date().timeIntervalSince(last) < 60 { return }
+        }
+        reporting = true
+        let diff = unreportedSeconds
+        Task { @MainActor in
+            defer { reporting = false }
+            await report(diff: diff, track: track)
+        }
+    }
+
+    private func report(diff: Int, track: Track?) async {
+        let service = KugouAPIService(platform: .kugouLite)
+        do {
+            let info = try await service.conceptGradeReport(diffSec: diff, track: track)
+            unreportedSeconds = max(0, unreportedSeconds - diff)
+            lastReportAt = Date()
+            if let d = info.dSec { serverDSec = d }
+            if let l = info.level { gradeLevel = l }
+            saveLedger()
+            AppLog.info("概念版会员", "听歌时长上报成功 diff_sec=\(diff) 服务端d_sec=\(info.dSec.map(String.init) ?? "无") 等级=\(info.level.map(String.init) ?? "无") 今日实际=\(todaySeconds)s 未上报=\(unreportedSeconds)s 回包键=\(info.keys)")
+        } catch {
+            lastReportAt = Date()
+            AppLog.warn("概念版会员", "听歌时长上报失败 diff_sec=\(diff) 保留未上报=\(unreportedSeconds)s：\(AppLog.scrub(error.localizedDescription))")
+        }
+    }
+
+    /// 刷新：服务端 d_sec/等级 + 当月已领天数 + 会员到期（MembershipStore）。
+    func refresh() {
+        rollDayIfNeeded()
+        guard isLoggedIn else {
+            message = "先扫码登录酷狗概念版，再听歌领取会员"
+            AppLog.info("概念版会员", "刷新跳过：概念版未登录 今日实际=\(todaySeconds)s")
+            return
+        }
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            let service = KugouAPIService(platform: .kugouLite)
+            do {
+                let info = try await service.conceptGradeQuery()
+                if let d = info.dSec { serverDSec = d }
+                if let l = info.level { gradeLevel = l }
+                AppLog.info("概念版会员", "进度刷新 服务端d_sec=\(info.dSec.map(String.init) ?? "无") 等级=\(info.level.map(String.init) ?? "无") 今日实际=\(todaySeconds)s 达标=\(reachedTarget) 回包键=\(info.keys)")
+            } catch {
+                AppLog.warn("概念版会员", "进度刷新失败 今日实际=\(todaySeconds)s：\(AppLog.scrub(error.localizedDescription))")
+            }
+            if let days = await service.conceptMonthClaimedDays() {
+                monthClaimedDays = days
+            }
+            MembershipStore.shared.refresh(platform: .kugouLite, force: true)
+            MembershipStore.shared.refresh(platform: .kugou, force: true)
+            reportIfNeeded(force: true)
+        }
+    }
+
+    /// 达标领取：先强制上报真实增量，再走官方听歌领取+升级，
+    /// 最后刷新概念版与现有酷狗会员（同账号是否受益如实看结果）。
+    func claim() {
+        rollDayIfNeeded()
+        guard isLoggedIn else {
+            message = "概念版未登录或已过期，点上方酷狗概念版重新扫码"
+            AppLog.warn("概念版会员", "领取跳过：概念版未登录")
+            return
+        }
+        guard reachedTarget else {
+            message = "今日已听 \(todaySeconds / 60) 分 \(todaySeconds % 60) 秒，听满 \(Self.targetSeconds / 60) 分钟后领取"
+            AppLog.info("概念版会员", "领取未达标 今日实际=\(todaySeconds)s 目标参考=\(Self.targetSeconds)s")
+            return
+        }
+        guard !busy else { return }
+        busy = true
+        message = "正在上报听歌时长并领取…"
+        Task { @MainActor in
+            defer { busy = false }
+            if unreportedSeconds > 0 {
+                await report(diff: unreportedSeconds, track: nil)
+            }
+            let service = KugouAPIService(platform: .kugouLite)
+            let steps = await service.conceptClaimListenVip(receiveDay: Self.todayKey())
+            for s in steps {
+                AppLog.info("概念版会员", "领取步骤=\(s.step) 成功=\(s.ok) http=\(s.http) status=\(s.status) err=\(s.err) msg=\(s.msg) 回包键=\(s.keys)")
+            }
+            let anyOK = steps.contains { $0.ok }
+            if anyOK {
+                lastClaimDay = Self.todayKey()
+                saveLedger()
+                message = "领取请求已成功，正在刷新会员到期时间"
+            } else {
+                let last = steps.last
+                message = "领取未成功（\(last?.step ?? "无步骤") err=\(last?.err ?? 0)\(last?.msg.isEmpty == false ? "：\(last!.msg)" : "")），看日志「概念版会员」"
+            }
+            if let days = await service.conceptMonthClaimedDays() {
+                monthClaimedDays = days
+            }
+            // 同账号权益验证：概念版与现有酷狗各查一次到期，
+            // 不编造互通结论，界面/日志以两次查询结果为准。
+            MembershipStore.shared.refresh(platform: .kugouLite, force: true)
+            MembershipStore.shared.refresh(platform: .kugou, force: true)
+            AppLog.info("概念版会员", "领取流程结束 成功=\(anyOK) 今日实际=\(todaySeconds)s 当月已领=\(monthClaimedDays.map(String.init) ?? "未知") 已触发概念版+酷狗会员刷新")
+        }
+    }
+}

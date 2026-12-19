@@ -789,7 +789,7 @@ private struct PlayerContentView: View {
                     Toggle("歌词显示", isOn: $lyricsOn)
                     Picker("歌词来源", selection: $lyricSource) {
                         Text("跟随当前平台").tag("follow")
-                        ForEach(Platform.allCases.filter { $0 != .lx }) { pf in
+                        ForEach(Platform.contentPlatforms) { pf in
                             Text(pf.displayName).tag(pf.rawValue)
                         }
                     }

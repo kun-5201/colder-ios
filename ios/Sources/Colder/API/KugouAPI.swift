@@ -2,21 +2,16 @@ import Foundation
 import CommonCrypto
 import Security
 
-// MARK: - 酷狗音乐 / 酷狗概念版（两条并列路线，共用本实现）
+// MARK: - 酷狗音乐（概念版只保留登录+听歌领会员，共用本实现）
 //
-// 2026-12-19 用户定：酷狗概念版与现有酷狗并列成独立平台
-// （Platform.kugouLite，界面标「酷狗概念版」），登录入口在
-// 「我的」tab 与现有平台并列。查公开资料（MakcRe/KuGouMusicApi，
-// 只学流程接口不抄代码）确认：概念版=lite 口径 appid 3116 /
-// clientver 11440、Android-lite 签名盐与 signKey 盐，搜索/取链/
-// 歌单/云盘/歌词/评论/喜欢走同一套网关端点；与标准版的本质
-// 差异是 appid/签名族与 token 不通用（不同版本 token 不能混用）。
-// 现有酷狗路线本来就走这套 lite 口径（真机已验），故最小侵入
-// 接法：本服务按 platform 参数化，酷狗/概念版各一份实例，
-// 凭证（Keychain account=平台 rawValue）、设备身份（guid/dfid）、
-// 列表缓存、云盘族缓存全部按平台隔离，互不串号；端点与签名
-// 不动，现有酷狗行为不变。概念版登录扫码（appid=3116 取码）
-// 见 Auth/KugouAuth.swift，待真机扫码验。
+// 2026-12-19 用户定：酷狗概念版撤独立平台，只保留「我的」登录
+// 入口 + 官方听歌领取会员（见 Auth/KugouConceptVip.swift）。
+// 查公开资料（MakcRe/KuGouMusicApi，只学流程接口不抄代码）
+// 确认：概念版=lite 口径 appid 3116 / clientver 11440、
+// Android-lite 签名盐与 signKey 盐；与标准版 token 不通用。
+// 本服务按 platform 参数化：内容功能只注册酷狗一份，概念版
+// 实例只供登录后设备注册/会员/听歌领取；凭证（Keychain
+// account=平台 rawValue）、设备身份全部按平台隔离。
 //
 // 路由（Lizi FoliaKugou.swift 校验过的通道，只学流程；这里按接口重写）：
 // - 网关 https://gateway.kugou.com，概念版（lite）appid 3116 / clientver
@@ -2007,5 +2002,159 @@ extension KugouAPIService {
         }
         throw colderError("\(platformName)喜欢同步失败（err \(lastErr)）")
     }
+    // MARK: - 概念版听歌领会员（只供 .kugouLite 登录后调用）
+
+    private static func conceptFindInt(_ obj: Any?, keys: [String]) -> Int? {
+        if let d = obj as? [String: Any] {
+            for k in keys where d[k] != nil {
+                let v = cdNum(d[k])
+                if v != 0 || (d[k] as? NSNumber)?.intValue == 0 { return v }
+            }
+            for v in d.values {
+                if let found = conceptFindInt(v, keys: keys) { return found }
+            }
+        } else if let a = obj as? [Any] {
+            for v in a {
+                if let found = conceptFindInt(v, keys: keys) { return found }
+            }
+        }
+        return nil
+    }
+
+    private static func conceptKeys(_ json: [String: Any]?) -> String {
+        guard let json else { return "无" }
+        var keys = Set(json.keys)
+        if let data = json["data"] as? [String: Any] {
+            keys.formUnion(data.keys.map { "data.\($0)" })
+        }
+        return keys.sorted().joined(separator: ",")
+    }
+
+    private func conceptStep(_ step: String, _ res: KGResponse) -> ConceptVipStepResult {
+        let status = Self.upstreamStatus(res.json)
+        let err = Self.upstreamErrorCode(res.json)
+        let msg = cdFirstStr(res.json ?? [:], "error_msg", "error", "msg", "message")
+        let ok = res.httpStatus == 200 && status == 1 && err == 0
+        AppLog.info("概念版会员", "接口=\(step) http=\(res.httpStatus) status=\(status) err=\(err) msg=\(msg) 回包键=\(Self.conceptKeys(res.json))")
+        return ConceptVipStepResult(step: step, ok: ok, http: res.httpStatus,
+                                    status: status, err: err, msg: msg,
+                                    keys: Self.conceptKeys(res.json))
+    }
+
+    /// 服务端听歌累计/等级查询：GET /user/grade/info（d_sec 基线）。
+    func conceptGradeQuery() async throws -> ConceptGradeInfo {
+        guard platform == .kugouLite, isLoggedIn else {
+            throw colderError("酷狗概念版未登录，听歌进度查不了")
+        }
+        if device.dfid == "-" { _ = await registerDevice() }
+        let res = try await gateway(path: "/user/grade/info", method: "GET")
+        let status = Self.upstreamStatus(res.json)
+        let err = Self.upstreamErrorCode(res.json)
+        AppLog.info("概念版会员", "接口=grade查询 http=\(res.httpStatus) status=\(status) err=\(err) d_sec=\(Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]).map(String.init) ?? "无") 回包键=\(Self.conceptKeys(res.json))")
+        guard res.httpStatus == 200, status == 1 else {
+            throw colderError("概念版听歌进度查询失败（http \(res.httpStatus) err \(err)）")
+        }
+        return ConceptGradeInfo(
+            dSec: Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]),
+            level: Self.conceptFindInt(res.json, keys: ["level", "grade", "lv"]),
+            keys: Self.conceptKeys(res.json))
+    }
+
+    /// 上报真实播放增量：POST /user/grade/info diff_sec；
+    /// 酷狗曲目另带 mixsongid 关联听歌任务并提交播放历史。
+    func conceptGradeReport(diffSec: Int, track: Track?) async throws -> ConceptGradeInfo {
+        guard platform == .kugouLite, isLoggedIn else {
+            throw colderError("酷狗概念版未登录，听歌时长不上报")
+        }
+        guard diffSec > 0 else { return try await conceptGradeQuery() }
+        if device.dfid == "-" { _ = await registerDevice() }
+        var pairs: [(String, JVal)] = [
+            ("diff_sec", .i(diffSec)),
+            ("userid", .i(Int(login.userid) ?? 0)),
+            ("token", .s(login.token)),
+        ]
+        if let mix = Int(track?.extraId ?? ""), mix > 0 {
+            pairs.append(("mixsongid", .i(mix)))
+        }
+        let res = try await gateway(path: "/user/grade/info", method: "POST", body: .o(pairs))
+        let status = Self.upstreamStatus(res.json)
+        let err = Self.upstreamErrorCode(res.json)
+        AppLog.info("概念版会员", "接口=grade上报 diff_sec=\(diffSec) http=\(res.httpStatus) status=\(status) err=\(err) d_sec=\(Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]).map(String.init) ?? "无") 回包键=\(Self.conceptKeys(res.json))")
+        guard res.httpStatus == 200, status == 1, err == 0 else {
+            throw colderError("概念版听歌时长上报失败（http \(res.httpStatus) err \(err)）")
+        }
+        if let track, track.platform == .kugou,
+           let mix = Int(track.extraId ?? ""), mix > 0 {
+            // 听歌任务关联当前歌曲：播放历史 upload_songs，
+            // 失败只记日志不推翻时长上报结果。
+            let song: JVal = .o([("mxid", .i(mix)), ("op", .i(1)),
+                                 ("ot", .i(Int(Date().timeIntervalSince1970))),
+                                 ("pc", .i(1))])
+            if let hist = try? await gateway(
+                path: "/playhistory/v1/upload_songs", method: "POST",
+                body: .o([("userid", .i(Int(login.userid) ?? 0)),
+                          ("token", .s(login.token)),
+                          ("songs", .a([song]))])) {
+                _ = conceptStep("播放历史关联", hist)
+            }
+        }
+        return ConceptGradeInfo(
+            dSec: Self.conceptFindInt(res.json, keys: ["d_sec", "dSec"]),
+            level: Self.conceptFindInt(res.json, keys: ["level", "grade", "lv"]),
+            keys: Self.conceptKeys(res.json))
+    }
+
+    /// 官方听歌领取：receive_vip_listen_song（source_id=90137，
+    /// receive_day=当日）→ upgrade_vip_reward（畅听升级）。
+    /// 每步结果如实返回，不因一步失败编造成功。
+    func conceptClaimListenVip(receiveDay: String) async -> [ConceptVipStepResult] {
+        guard platform == .kugouLite, isLoggedIn else {
+            return [ConceptVipStepResult(step: "领取", ok: false, http: 0,
+                                         status: 0, err: 0, msg: "概念版未登录", keys: "无")]
+        }
+        if device.dfid == "-" { _ = await registerDevice() }
+        var steps: [ConceptVipStepResult] = []
+        do {
+            let res = try await gateway(
+                path: "/youth/v1/recharge/receive_vip_listen_song", method: "POST",
+                params: ["receive_day": receiveDay],
+                body: .o([("source_id", .i(90137)),
+                          ("receive_day", .s(receiveDay)),
+                          ("userid", .i(Int(login.userid) ?? 0)),
+                          ("token", .s(login.token))]))
+            steps.append(conceptStep("听歌领取一天VIP", res))
+        } catch {
+            AppLog.warn("概念版会员", "接口=听歌领取一天VIP 请求失败：\(AppLog.scrub(error.localizedDescription))")
+            steps.append(ConceptVipStepResult(step: "听歌领取一天VIP", ok: false, http: 0,
+                                              status: 0, err: 0, msg: error.localizedDescription, keys: "无"))
+        }
+        do {
+            let res = try await gateway(
+                path: "/youth/v1/listen_song/upgrade_vip_reward", method: "POST",
+                body: .o([("kugouid", .i(Int(login.userid) ?? 0)),
+                          ("ad_type", .i(1)),
+                          ("userid", .i(Int(login.userid) ?? 0)),
+                          ("token", .s(login.token))]))
+            steps.append(conceptStep("升级畅听VIP", res))
+        } catch {
+            AppLog.warn("概念版会员", "接口=升级畅听VIP 请求失败：\(AppLog.scrub(error.localizedDescription))")
+            steps.append(ConceptVipStepResult(step: "升级畅听VIP", ok: false, http: 0,
+                                              status: 0, err: 0, msg: error.localizedDescription, keys: "无"))
+        }
+        return steps
+    }
+
+    /// 当月已领取 VIP 天数：/youth/month/vip/record。
+    func conceptMonthClaimedDays() async -> Int? {
+        guard platform == .kugouLite, isLoggedIn else { return nil }
+        guard let res = try? await gateway(path: "/youth/month/vip/record", method: "GET") else {
+            AppLog.warn("概念版会员", "接口=当月已领 请求失败")
+            return nil
+        }
+        let days = Self.conceptFindInt(res.json, keys: ["days", "day_count", "count", "total", "receive_days"])
+        AppLog.info("概念版会员", "接口=当月已领 http=\(res.httpStatus) status=\(Self.upstreamStatus(res.json)) err=\(Self.upstreamErrorCode(res.json)) 天数=\(days.map(String.init) ?? "无") 回包键=\(Self.conceptKeys(res.json))")
+        return days
+    }
+
 }
 

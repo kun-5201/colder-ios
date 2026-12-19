@@ -65,7 +65,7 @@ final class ColderState: ObservableObject {
         player.cloudStreamResolver = { track in try await CloudDiskResolver.resolve(track: track) }
         // 播放记忆恢复（接线后、界面起来前）：暂停待播，
         // 当前平台同步到上次歌曲平台，首页壁纸卡片点播放续播。
-        if let restored = player.restorePlaybackMemoryIfNeeded(), restored != .lx {
+        if let restored = player.restorePlaybackMemoryIfNeeded(), restored.isContentPlatform {
             currentPlatform = restored
             searchPlatform = restored
         }
@@ -75,7 +75,8 @@ final class ColderState: ObservableObject {
         Task { await NeteaseAuth.startRenewalLoop() }
         if let data = UserDefaults.standard.data(forKey: historyKey),
            let saved = try? JSONDecoder().decode([Track].self, from: data) {
-            history = saved
+            // 概念版已撤内容平台，旧历史里的概念版曲目不再显示。
+            history = saved.filter { $0.platform != .kugouLite }
         }
         player.onTrackChanged = { [weak self] in
             Task { @MainActor in
@@ -89,6 +90,7 @@ final class ColderState: ObservableObject {
 
     /// 切平台（壁纸横幅手动滑动时调）：推荐跟着换
     func selectPlatform(_ platform: Platform) {
+        guard platform.isContentPlatform else { return }
         currentPlatform = platform
         Task { await loadRecommendations(for: platform) }
     }

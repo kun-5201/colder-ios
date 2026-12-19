@@ -22,6 +22,14 @@ enum Platform: String, CaseIterable, Identifiable, Codable {
 
     /// 未登录游客也能拉推荐/搜歌的平台
     var guestAllowed: Bool { true }
+
+    /// 内容平台（推荐/搜索/排行榜/歌单/漫游/云盘/喜欢/评论）：
+    /// 酷狗概念版 2026-12-19 用户定只保留「我的」登录+听歌领会员，
+    /// 不再作为独立平台出现；枚举保留只为凭证/设备隔离与旧数据解码。
+    static let contentPlatforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
+    var isContentPlatform: Bool { Self.contentPlatforms.contains(self) }
+    /// 账号平台（「我的」登录列表，含只登录领会员的概念版）。
+    static let accountPlatforms: [Platform] = [.netease, .qq, .kugou, .kugouLite, .qishui, .bodian, .apple]
 }
 
 // MARK: - 歌曲
@@ -99,7 +107,7 @@ enum LyricsSettings {
     static var priority: [String] {
         get {
             let saved = UserDefaults.standard.stringArray(forKey: "colder.lyrics.priority") ?? []
-            let all = Platform.allCases.filter { $0 != .lx }.map { $0.rawValue }
+            let all = Platform.contentPlatforms.map { $0.rawValue }
             return saved.filter { all.contains($0) } + all.filter { !saved.contains($0) }
         }
         set { UserDefaults.standard.set(newValue, forKey: "colder.lyrics.priority") }

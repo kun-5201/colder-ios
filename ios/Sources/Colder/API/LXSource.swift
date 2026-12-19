@@ -103,7 +103,7 @@ enum LXResolver {
     /// colder 平台 -> LX 的 source 名。Apple Music 在 LX 生态里没有源 id，
     /// 不编假映射；Spotify 同样没有。
     static let sourceMap: [Platform: String] = [
-        .netease: "wy", .qq: "tx", .kugou: "kg", .kugouLite: "kg", .qishui: "qs", .bodian: "bd",
+        .netease: "wy", .qq: "tx", .kugou: "kg", .qishui: "qs", .bodian: "bd",
     ]
 
     static let lxSourceForPlatform: [String: Platform] = [

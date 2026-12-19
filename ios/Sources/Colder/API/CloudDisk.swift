@@ -32,7 +32,7 @@ enum CloudDiskResolver {
     // MARK: 平台与登录态
 
     static func supports(_ platform: Platform) -> Bool {
-        platform == .netease || platform == .kugou || platform == .kugouLite || platform == .qq
+        platform == .netease || platform == .kugou || platform == .qq
     }
 
     /// 登录态只看凭证在不在（与各服务取链同款判断）；凭证值不外泄、不进日志。
@@ -108,7 +108,7 @@ enum CloudDiskResolver {
         let entry: CacheEntry
         switch platform {
         case .netease: entry = try await loadNetease()
-        case .kugou, .kugouLite: entry = try await loadKugou(platform: platform)
+        case .kugou: entry = try await loadKugou(platform: platform)
         case .qq: entry = try await loadQQ()
         default: throw colderError("\(platform.displayName)没有可用的网盘接口")
         }
