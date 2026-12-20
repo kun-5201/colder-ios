@@ -25,10 +25,10 @@ struct StagePageView: View {
     @State private var hudTask: Task<Void, Never>?
     @State private var isDraggingProgress = false
     @State private var dragProgress: Double = 0
-    /// 控制器背景静态图（v1.0.74 视频全删）：打开齿轮控制器/
-    /// 选舞台面板时全屏垫 CNB 静态池图，切歌/旋转换新一张
-    /// 不重复；拿不到保持舞台画面。舞台歌词特效本身保留。
-    @State private var controllerWallpaper: WallpaperImage?
+    /// 控制器壁纸（用户定：控制器里面的壁纸调取哲风壁纸）：
+    /// 打开齿轮控制器/选舞台面板时全屏垫哲风动态壁纸（静音），
+    /// 切歌/旋转换新一条不重复；哲风失败才兜底（日志如实记）。
+    @State private var controllerWallpaper: WallpaperVideo?
     @State private var usedControllerWallpapers: Set<URL> = []
 
     private func closePanels() {
@@ -78,14 +78,25 @@ struct StagePageView: View {
 
                 if showPicker || showSettings {
                     if let controllerWallpaper {
-                        // 静态图全屏填满无模糊边（无视频背景）。
-                        CachedCoverImage(url: controllerWallpaper.url, maxPixel: 1280,
-                                         logResult: true, fitWhole: false)
-                            .id(controllerWallpaper.url)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .clipped()
-                            .ignoresSafeArea()
-                            .allowsHitTesting(false)
+                        // 全屏填满无模糊边：海报与视频都填满。
+                        if let posterURL = controllerWallpaper.posterURL {
+                            CachedCoverImage(url: posterURL, maxPixel: 1280,
+                                             fitWhole: false)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                                .ignoresSafeArea()
+                                .allowsHitTesting(false)
+                        }
+                        LoopingVideoView(url: controllerWallpaper.url, onFailed: {
+                            AppLog.warn("壁纸", "控制器哲风壁纸播放失败，换下一条")
+                            usedControllerWallpapers.insert(controllerWallpaper.url)
+                            loadControllerWallpaper(landscape: isLandscape, surfaceAspect: Double(geo.size.width / max(geo.size.height, 1)))
+                        }, fillCard: true)
+                        .id(controllerWallpaper.url)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
                         Color.black.opacity(0.45).ignoresSafeArea()
                             .allowsHitTesting(false)
                     }
@@ -148,7 +159,8 @@ struct StagePageView: View {
         .onChange(of: showSettings) { _ in wakeHUD() }
     }
 
-    /// 打开控制器/切歌/旋转时换一张新的静态图（CNB 静态池）。
+    /// 打开控制器/切歌/旋转时换一条新的哲风壁纸（按设备型号
+    /// 屏幕像素与横竖屏适配选规格，静音不引入第二个音频）。
     private func loadControllerWallpaper(landscape: Bool, surfaceAspect: Double) {
         Task { @MainActor in
             let picked = await WallpaperService.shared.fetchControllerWallpaper(
@@ -158,9 +170,9 @@ struct StagePageView: View {
                 usedControllerWallpapers.insert(picked.url)
                 if usedControllerWallpapers.count > 24 { usedControllerWallpapers = [picked.url] }
                 controllerWallpaper = picked
-                AppLog.info("壁纸", "舞台控制器静态图已换 来源=CNB静态池 像素=\(picked.width)x\(picked.height) 横屏=\(landscape)")
+                AppLog.info("壁纸", "控制器壁纸已换 来源=\(picked.url.host ?? "-") 分辨率=\(picked.width)x\(picked.height) 横屏=\(landscape)")
             } else {
-                AppLog.warn("壁纸", "舞台控制器静态图拿不到，保持舞台画面")
+                AppLog.warn("壁纸", "控制器壁纸哲风与兜底都拿不到，保持舞台画面")
             }
         }
     }

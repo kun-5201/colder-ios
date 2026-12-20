@@ -3,7 +3,7 @@ import Foundation
 
 /// 全局状态：当前平台、推荐、搜索、历史、壁纸。
 /// 首页壁纸横幅是平台切换器：手动滑一张换一个平台，推荐跟着换；
-/// 歌播完一张、或手动上一首/下一首切歌，壁纸换一张新静态图（player.onTrackChanged 接这里）。
+/// 歌播完一张、或手动上一首/下一首切歌，壁纸换一个新视频（player.onTrackChanged 接这里）。
 @MainActor
 final class ColderState: ObservableObject {
     /// 全局单例：手机界面与 CarPlay 模板共用同一份状态/播放系统，
@@ -23,7 +23,7 @@ final class ColderState: ObservableObject {
     @Published var recommendedPlaylists: [Platform: [Playlist]] = [:]
     @Published var myPlaylists: [Platform: [Playlist]] = [:]
     @Published var wallpaperIndex = UserDefaults.standard.integer(forKey: "colder.wallpaperIndex.v2")
-    @Published var wallpapers: [WallpaperImage] = []
+    @Published var wallpapers: [WallpaperVideo] = []
     @Published var showPlayer = false
     /// 开幕动画是否显示（启动 true，约 2.5 秒或点按后淡出）。
     @Published var showSplash = true
@@ -80,7 +80,7 @@ final class ColderState: ObservableObject {
         }
         player.onTrackChanged = { [weak self] in
             Task { @MainActor in
-                // 切歌换静态图：歌播完、或手动上一首/下一首切歌，都走这里
+                // 切歌换壁纸：歌播完、或手动上一首/下一首切歌，都走这里
                 self?.wallpaperIndex += 1
                 UserDefaults.standard.set(self?.wallpaperIndex ?? 0,
                                           forKey: "colder.wallpaperIndex.v2")
@@ -318,7 +318,7 @@ final class ColderState: ObservableObject {
         player.play(track, queue: q, roam: roam)
     }
 
-    /// 进播放器页：只有点顶部静态壁纸才调（卡片点一下只播歌，不进播放器页）
+    /// 进播放器页：只有点顶部动态壁纸才调（卡片点一下只播歌，不进播放器页）
     func openPlayer() {
         showPlayer = true
     }

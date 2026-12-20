@@ -23,7 +23,7 @@ struct MiniPlayerBar: View {
                 }
                 Spacer()
                 // 上一首 / 播放暂停 / 下一首（切歌走 engine 原有逻辑，
-                // 静态壁纸跟着换）。
+                // 动态壁纸跟着换）。
                 Button { state.player.previous() } label: {
                     Image(systemName: "backward.fill")
                         .font(.custom("Kun2017-Regular", size: 16))

@@ -248,18 +248,23 @@ extension PlatformService {
 
 }
 
-// MARK: - 静态壁纸图（v1.0.74：视频全删，只用静态图）
-struct WallpaperImage: Identifiable, Hashable {
+// MARK: - 壁纸视频（动态壁纸）
+struct WallpaperVideo: Identifiable, Hashable {
     var id: String { url.absoluteString }
     var url: URL
-    /// 静态图地址（与 url 相同，显示端统一取 url）。
+    /// 壁纸封面图（视频加载中/失败时垫底，横幅永不黑屏）。
     var posterURL: URL? = nil
+    /// 站方小预览片（Looksets data-preview，约 960x540/几十到一百多 KB）：
+    /// 首页横幅只有 362x190pt，播预览片秒起；原片 2K/4K 只供播放器抽帧。
+    var previewURL: URL? = nil
     var title: String
-    /// 该图属于哪个平台的壁纸页（手动滑一张换一个平台时跟着切）
+    /// 该视频属于哪个平台的壁纸页（手动滑一张换一个平台时跟着切）
     var platform: Platform
-    /// 原图宽/高，0=未知。
+    /// 原图宽/高（列表 rw/rh），0=未知。按比例选池用。
     var width: Int = 0
     var height: Int = 0
-    /// K 档（4=4K 级、3=2K 级）。
+    /// K 档（列表 rlevel：4=4K 原图、3=2K 级、2=1080、1=720 级）。
     var rlevel: Int = 0
+    /// 条目 id。
+    var wtId: String = ""
 }
