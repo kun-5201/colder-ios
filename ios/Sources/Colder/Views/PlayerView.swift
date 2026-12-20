@@ -14,6 +14,7 @@ struct PlayerView: View {
 }
 
 private struct PlayerContentView: View {
+    @ObservedObject private var state = ColderState.shared
     @ObservedObject var engine: PlaybackStore
     let platforms: PlatformRegistry
     @Environment(\.dismiss) private var dismiss

@@ -696,7 +696,7 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         return Int(toInt32(result) & 0x7FFF_FFFF)
     }
 
-    static func hash5381(_ value: String) -> Int {
+    nonisolated static func hash5381(_ value: String) -> Int {
         var result: Double = 5381
         for unit in value.utf16 {
             result += Double(toInt32Shift(result)) + Double(unit)
@@ -704,16 +704,16 @@ final class QQAuth: ObservableObject, QRLoginFlow {
         return Int(toInt32(result) & 0x7FFF_FFFF)
     }
 
-    private static func toInt32Shift(_ value: Double) -> Int32 {
+    nonisolated private static func toInt32Shift(_ value: Double) -> Int32 {
         Int32(bitPattern: toUInt32(value) &* 32)
     }
 
-    private static func toInt32(_ value: Double) -> Int32 {
+    nonisolated private static func toInt32(_ value: Double) -> Int32 {
         Int32(bitPattern: toUInt32(value))
     }
 
     /// JS ToUint32：对 NaN/无穷取 0，其余取模 2^32
-    private static func toUInt32(_ value: Double) -> UInt32 {
+    nonisolated private static func toUInt32(_ value: Double) -> UInt32 {
         guard value.isFinite else { return 0 }
         let mod = value.truncatingRemainder(dividingBy: 4294967296)
         let positive = mod < 0 ? mod + 4294967296 : mod
