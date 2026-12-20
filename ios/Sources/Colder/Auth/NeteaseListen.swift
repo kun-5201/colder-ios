@@ -14,6 +14,11 @@ enum NeteaseListen {
         /// 每日秒数（日期串 -> 秒），报告里有每日明细才有。
         var daily: [String: Int] = [:]
         var rawKeys: String = ""
+        /// 官方曲风/年代/语言占比（名称, 百分比0-100；无百分比为 -1）
+        var styles: [(String, Double)] = []
+        var ages: [(String, Double)] = []
+        var languages: [(String, Double)] = []
+        var achievementTitle: String = ""
     }
 
     static func fetchTotal() async -> Int? {
@@ -34,7 +39,17 @@ enum NeteaseListen {
                                                             "totalDuration", "listenTime", "totalTime"])
         report.nightRatio = findRatio(obj)
         report.daily = findDaily(obj)
-        AppLog.info("听歌足迹", "网易报告 type=\(type) code=\(jsonInt(obj, "code")) 周期秒=\(report.periodSeconds.map(String.init) ?? "无") 夜猫子=\(report.nightRatio.map { String(format: "%.3f", $0) } ?? "无") 每日条数=\(report.daily.count) 键=\(report.rawKeys)")
+        let data = jsonDict(obj["data"])
+        let dist = jsonDict(data["listenTimeDistributionBlock"])
+        report.achievementTitle = jsonStr(dist, "achievementTitle")
+        if report.nightRatio == nil { report.nightRatio = nightFromBlocks(data) }
+        report.styles = blockPercents(jsonDict(data["topStyleBlock"]),
+                                     nameKeys: ["genreName", "styleName", "name", "title"])
+        report.ages = blockPercents(jsonDict(data["topAgeBlock"]),
+                                    nameKeys: ["age", "ageName", "name", "title", "text"])
+        report.languages = blockPercents(jsonDict(data["topLanguageBlock"]),
+                                         nameKeys: ["languageName", "language", "name", "title"])
+        AppLog.info("听歌足迹", "网易报告 type=\(type) code=\(jsonInt(obj, "code")) 周期秒=\(report.periodSeconds.map(String.init) ?? "无") 夜猫子=\(report.nightRatio.map { String(format: "%.3f", $0) } ?? "无") 每日条数=\(report.daily.count) 称号=\(report.achievementTitle) 曲风=\(report.styles.count) 年代=\(report.ages.count) 语言=\(report.languages.count) 键=\(report.rawKeys)")
         return report
     }
 
@@ -147,6 +162,109 @@ enum NeteaseListen {
             }
         }
         walk(obj)
+        // durationDetails 可能是纯数字数组（按周期起始日顺序）
+        if out.isEmpty {
+            let data = jsonDict(obj["data"])
+            let dist = jsonDict(data["listenTimeDistributionBlock"])
+            if let arr = dist["durationDetails"] as? [Any] {
+                let startMs = (data["startTime"] as? NSNumber)?.doubleValue ?? 0
+                if startMs > 0 {
+                    let start = Date(timeIntervalSince1970: startMs > 1e12 ? startMs / 1000 : startMs)
+                    let cal = Calendar.current
+                    for (i, item) in arr.enumerated() {
+                        var sec: Int?
+                        if let n = item as? NSNumber { sec = convert(key: "duration", value: n.doubleValue) }
+                        else if let d = item as? [String: Any] {
+                            sec = findSeconds(d, preferred: ["duration", "playDuration", "listenDuration", "value"])
+                        }
+                        if let sec, let day = cal.date(byAdding: .day, value: i, to: start) {
+                            out[ListeningSyncStore.dayString(day)] = sec
+                        }
+                    }
+                }
+            }
+        }
         return out
+    }
+
+    /// 夜猫子占比：时段分布 circleTimePeriodDurations 里夜间时段
+    /// 时长/总时长；或 block 文案里「xx%时间晚上听歌」。
+    private static func nightFromBlocks(_ data: [String: Any]) -> Double? {
+        var texts: [String] = []
+        func collect(_ any: Any) {
+            if let d = any as? [String: Any] { for v in d.values { collect(v) } }
+            else if let a = any as? [Any] { for v in a { collect(v) } }
+            else if let t = any as? String { texts.append(t) }
+        }
+        collect(jsonDict(data["listenTimeDistributionBlock"]))
+        collect(jsonDict(data["listenTimeBlock"]))
+        for t in texts where t.contains("晚上") || t.contains("夜") {
+            if let r = t.range(of: #"([0-9]+(?:\.[0-9]+)?)\s*%"#, options: .regularExpression),
+               let v = Double(t[r].dropLast().trimmingCharacters(in: .whitespaces)) {
+                return v / 100
+            }
+        }
+        // circleTimePeriodDurations: [{period/timePeriod, duration}] 或字典
+        let circle = jsonDict(data["listenTimeBlock"])["circleTimePeriodDurations"]
+        var night = 0.0, total = 0.0
+        func scan(_ any: Any, _ keyHint: String) {
+            if let d = any as? [String: Any] {
+                let label = jsonStr(d, "period", "timePeriod", "name", "title", "type") + keyHint
+                let dur = findSeconds(d, preferred: ["duration", "playDuration", "listenDuration"]).map(Double.init) ?? 0
+                if dur > 0 {
+                    total += dur
+                    let l = label.lowercased()
+                    if label.contains("夜") || label.contains("晚") || l.contains("night") { night += dur }
+                }
+                for (k, v) in d where !(v is NSNumber) { scan(v, k) }
+            } else if let a = any as? [Any] {
+                for v in a { scan(v, keyHint) }
+            }
+        }
+        if let circle { scan(circle, "") }
+        if total > 0, night > 0 { return night / total }
+        return nil
+    }
+
+    /// top*Block 占比：递归找含名称字段的条目，百分比取
+    /// percent/ratio/rate/proportion 字段或文案里的 xx%。
+    private static func blockPercents(_ block: [String: Any],
+                                      nameKeys: [String]) -> [(String, Double)] {
+        var out: [(String, Double)] = []
+        var seen = Set<String>()
+        func percent(in d: [String: Any]) -> Double {
+            for k in ["percent", "percentage", "ratio", "rate", "proportion", "share"] {
+                if let n = d[k] as? NSNumber {
+                    return n.doubleValue <= 1 ? n.doubleValue * 100 : n.doubleValue
+                }
+            }
+            for v in d.values {
+                if let t = v as? String,
+                   let r = t.range(of: #"([0-9]+(?:\.[0-9]+)?)\s*%"#, options: .regularExpression),
+                   let n = Double(t[r].dropLast().trimmingCharacters(in: .whitespaces)) {
+                    return n
+                }
+            }
+            return -1
+        }
+        func walk(_ any: Any) {
+            if let d = any as? [String: Any] {
+                let name = jsonStr(d, nameKeys[0], nameKeys.count > 1 ? nameKeys[1] : nameKeys[0],
+                                   nameKeys.count > 2 ? nameKeys[2] : nameKeys[0],
+                                   nameKeys.count > 3 ? nameKeys[3] : nameKeys[0],
+                                   nameKeys.count > 4 ? nameKeys[4] : nameKeys[0])
+                let pct = percent(in: d)
+                if !name.isEmpty, pct >= 0, !seen.contains(name),
+                   !name.contains("%"), name.count <= 20 {
+                    seen.insert(name)
+                    out.append((name, pct))
+                }
+                for v in d.values { walk(v) }
+            } else if let a = any as? [Any] {
+                for v in a { walk(v) }
+            }
+        }
+        walk(block)
+        return Array(out.sorted { $0.1 > $1.1 }.prefix(5))
     }
 }
