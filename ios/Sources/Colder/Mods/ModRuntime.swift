@@ -247,7 +247,7 @@ final class ModRuntime: NSObject, ObservableObject {
             }
             let json = String(data: (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8),
                               encoding: .utf8) ?? "{}"
-            wv?.evaluateJavaScript("window.__colderNetResult && window.__colderNetResult(\(json))")
+            _ = try? await wv?.evaluateJavaScript("window.__colderNetResult && window.__colderNetResult(\(json))")
         }
     }
 }

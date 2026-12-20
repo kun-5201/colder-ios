@@ -79,7 +79,7 @@ final class ModStore: ObservableObject {
         didSet { UserDefaults.standard.set(stageModId, forKey: "colder.mod.stageId") }
     }
 
-    static var rootDir: URL {
+    nonisolated static var rootDir: URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("mods", isDirectory: true)
     }
