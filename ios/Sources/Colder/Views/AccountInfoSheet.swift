@@ -50,6 +50,14 @@ struct AccountInfoSheet: View {
                             Text(badge.text)
                                 .foregroundStyle(badge.isMember ? Color.red : Color.secondary)
                         }
+                        if let level = membership.snapshots[platform]?.level, level > 0 {
+                            HStack {
+                                Text("平台等级")
+                                Spacer()
+                                Text("Lv.\(level)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         if let expiry = membership.snapshots[platform]?.expiry,
                            membership.snapshots[platform]?.isMember == true {
                             HStack {
@@ -113,6 +121,20 @@ struct AccountInfoSheet: View {
                             Button("网页登录汽水（补全）") {
                                 AppLog.info("登录-汽水", "账号信息页打开网页登录补全 已有网页cookie=\(QishuiAPIService.hasStoredWebSession)")
                                 showQishuiWebLogin = true
+                            }
+                        }
+                    }
+
+                    Section {
+                        NavigationLink {
+                            ListeningStatsView(platform: platform)
+                        } label: {
+                            HStack {
+                                Text("听歌足迹")
+                                Spacer()
+                                Text(ListeningSyncStore.formatDuration(
+                                    ListeningSyncStore.totalSeconds(platform)))
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }

@@ -2115,8 +2115,10 @@ extension KugouAPIService {
 
     /// 服务端听歌累计/等级查询：POST userinfo /v2/get_grade_info。
     func conceptGradeQuery() async throws -> ConceptGradeInfo {
-        guard platform == .kugouLite, isLoggedIn else {
-            throw colderError("酷狗概念版未登录，听歌进度查不了")
+        // 概念版听歌进度 + 酷狗/概念版平台等级（p_grade）共用；
+        // 主号走同一 get_grade_info，查不到由调用方如实不显示。
+        guard platform == .kugouLite || platform == .kugou, isLoggedIn else {
+            throw colderError("酷狗未登录，听歌进度查不了")
         }
         if device.dfid == "-" { _ = await registerDevice() }
         let res = try await conceptGradeRequest(diffSec: nil, baselineDSec: 0)

@@ -1,11 +1,16 @@
 import SwiftUI
 
-/// “我的”页（用户 2026-12-20 定）：只留三项——我的下载、
-/// 日志、关于；版本号显示在关于行右侧外面，不用点进去。
-/// 其余入口全删（账号/自动领取/网盘/音源/播放/定时/歌词/
-/// 缓存等不再显示）。自动领取逻辑保留后台自动执行
-/// （打开软件/播放达标触发），无入口、无开关。
+/// “我的”页：我的下载、日志、关于（版本号在关于行右侧外面，
+/// 不用点进去）+ 账号列表。账号行恢复显示（用户 2026-12-20
+/// 09:40 附账号截图定「vip 后面显示平台等级」）：每行平台名、
+/// VIP/非会员徽章、徽章后平台等级（Lv.x，官方接口真实值，
+/// 拿不到不显示）、昵称；点已登录行进账号信息页，未登录扫码。
 struct MeView: View {
+    @EnvironmentObject private var state: ColderState
+    @ObservedObject private var membership = MembershipStore.shared
+    @State private var accountSheet: Platform?
+    @State private var loginSheet: Platform?
+
     var body: some View {
         NavigationStack {
             List {
@@ -47,10 +52,91 @@ struct MeView: View {
                         }
                     }
                 }
+
+                Section {
+                    NavigationLink {
+                        ListeningStatsView(platform: nil)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "chart.bar")
+                                .foregroundStyle(.red)
+                            Text("听歌足迹")
+                            Spacer()
+                            Text(ListeningSyncStore.formatDuration(
+                                Platform.accountPlatforms.reduce(0) {
+                                    $0 + ListeningSyncStore.totalSeconds($1)
+                                }))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Section {
+                    ForEach(Platform.accountPlatforms) { platform in
+                        accountRow(platform)
+                    }
+                } header: {
+                    Text("账号 · 已登录 \(state.auth.accounts.count) / \(Platform.accountPlatforms.count) 个平台")
+                } footer: {
+                    Text("点一行登录该平台账号；已登录的点开看账号信息。徽章后是平台等级，拿不到的平台不显示。")
+                }
             }
             .navigationTitle("我的")
+            .onAppear { membership.refresh(auth: state.auth) }
+            .sheet(item: $accountSheet) { platform in
+                AccountInfoSheet(platform: platform)
+            }
+            .sheet(item: $loginSheet) { platform in
+                LoginSheet(platform: platform)
+            }
         }
         .withMiniPlayerBar()
+    }
+
+    private func accountRow(_ platform: Platform) -> some View {
+        let account = state.auth.accounts[platform]
+        return Button {
+            if account != nil {
+                accountSheet = platform
+            } else {
+                loginSheet = platform
+            }
+        } label: {
+            HStack(spacing: 12) {
+                PlatformIconView(platform: platform, size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(platform.displayName)
+                        .foregroundStyle(.primary)
+                    // 等级旁听歌时长：colder 内该平台真实累计总时长
+                    Text("总听歌 \(ListeningSyncStore.formatDuration(ListeningSyncStore.totalSeconds(platform)))")
+                        .font(.custom("Kun2017-Regular", size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let account {
+                    // VIP 徽章 + 徽章后平台等级（badge 文案已含 Lv.x）
+                    let badge = membership.badge(for: platform, fallback: account.vipLabel)
+                    Text(badge.text)
+                        .font(.custom("Kun2017-Regular", size: 12))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(badge.isMember
+                                           ? Color.red.opacity(0.12)
+                                           : Color.secondary.opacity(0.12)))
+                        .foregroundStyle(badge.isMember ? Color.red : Color.secondary)
+                    Text(account.nickname)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(state.auth.stalePlatforms.contains(platform) ? "登录已过期" : "未登录")
+                        .foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.custom("Kun2017-Regular", size: 12))
+                    .foregroundStyle(.tertiary)
+            }
+        }
     }
 }
 

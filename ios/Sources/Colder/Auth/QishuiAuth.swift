@@ -348,11 +348,14 @@ let avatar = avatarURL(info["medium_avatar_url"]).isEmpty
 ? (avatarURL(info["avatar_url"]).isEmpty ? avatarURL(info["avatar"]) : avatarURL(info["avatar_url"]))
 : avatarURL(info["medium_avatar_url"])
 AppLog.info("登录-汽水", "/luna/pc/me 校验成功 昵称=\(jsonStr(info, "nickname", "name")) vip=\(vip)")
+let level = jsonInt(info, "level", "lv", "user_level", "growth_level")
+AppLog.info("登录-汽水", "/luna/pc/me 平台等级 level=\(level) info键=\(info.keys.sorted().joined(separator: ","))")
 return UserInfo(
 id: jsonStr(info, "id", "user_id", "userid", "uid"),
 nickname: jsonStr(info, "nickname", "name"),
 avatar: avatar,
-isVip: vip
+isVip: vip,
+level: level > 0 ? level : nil
 )
 }
 
@@ -479,6 +482,8 @@ var id: String
 var nickname: String
 var avatar: String
 var isVip: Bool
+/// 平台等级（画像里的等级字段，有才有；没有 nil 不编）
+var level: Int? = nil
 }
 
 func getUser(credential: Credential? = nil) async throws -> UserInfo {
@@ -523,11 +528,14 @@ throw AuthError.invalidResponse("汽水用户信息缺 id")
 AppLog.info("登录-汽水", "画像成功 昵称=\(jsonStr(info, "nickname")) vip=\(jsonBool(info, "is_vip") == true)")
 let avatar = Self.avatarURL(info["medium_avatar_url"]).isEmpty
 ? Self.avatarURL(info["avatar_url"]): Self.avatarURL(info["medium_avatar_url"])
+let level = jsonInt(info, "level", "lv", "user_level", "growth_level")
+AppLog.info("登录-汽水", "/me/info/ 平台等级 level=\(level) my_info键=\(info.keys.sorted().joined(separator: ","))")
 return UserInfo(
 id: jsonStr(info, "id"),
 nickname: jsonStr(info, "nickname"),
 avatar: avatar,
-isVip: jsonBool(info, "is_vip") == true
+isVip: jsonBool(info, "is_vip") == true,
+level: level > 0 ? level : nil
 )
 }
 

@@ -75,6 +75,10 @@ struct CoverImageView: View {
 /// 首页/发现/搜索/排行榜/歌单等全部歌曲卡片/行共用，全平台。
 struct TrackLongPressMenu: ViewModifier {
     let track: Track
+    // 必须观察 ColderState：弹窗打开时 myPlaylists 可能为空，
+    // loadPlaylists 拉到后靠 @Published 刷新列表（此前只读
+    // shared 快照不观察，拉到了也不显示「暂无我的歌单」）。
+    @ObservedObject private var state = ColderState.shared
     @State private var showAdd = false
     @State private var message: String?
     func body(content: Content) -> some View {
@@ -91,7 +95,7 @@ struct TrackLongPressMenu: ViewModifier {
                 NavigationStack {
                     List {
                         if let message { Text(message).foregroundStyle(.secondary) }
-                        let mine = ColderState.shared.myPlaylists[track.platform] ?? []
+                        let mine = state.myPlaylists[track.platform] ?? []
                         if mine.isEmpty { Text("暂无我的歌单，先登录该平台或去歌单页新建") }
                         ForEach(mine) { pl in
                             Button(pl.name) {
@@ -105,7 +109,7 @@ struct TrackLongPressMenu: ViewModifier {
                         }
                     }
                     .navigationTitle("加入歌单")
-                    .task { await ColderState.shared.loadPlaylists(for: track.platform) }
+                    .task { await state.loadPlaylists(for: track.platform) }
                 }
             }
     }

@@ -101,3 +101,9 @@
 已改代码（本地，未推GitHub/未上源，推送曾启动已停、CI无新run）：①删自动领取区汽水免费会员/看广告行与点击/自动触发，删applyFreeVip/qishuiAdMaterial/qishuiAdDone/qishuiApp代码路径，网页补全保留（歌单/评论等仍需）文案不再承诺领取；②版本号1.0.74 build83，关于行右侧外面显示v1.0.74（读Bundle自动跟随，关于页内保留）；③搜索历史只记真正提交（键盘搜索/点历史/点热门），防抖自动搜不记、语音碎片不进，存量碎片（前缀链）+去重进页清理，热门/历史区可滚动底部留140，导航栏明确可见标题不被返回按钮压；④我的页底部加120留白段，关于行不被迷你播放器挡。
 IPA找包（kun侧非TG渠道）：iOS包名com.soda.music（非com.luna.music）、App Store id1605585211、国区现版22.1.0、447.5MB。decrypt.stream无国区（details/lookup均App not found，抖音国区同样），decrypt.day 403，armconverter无，archive.org无，88ipa只有1.5.0旧版。TG公开频道找到砸壳包：t.me/TrollStoreKios/9431 汽水音乐_20.0.0[🅡星].ipa 197.5MB全量全权限砸壳（另iosrxwy有13.1.0秒过激励版）；TG网页下载走云浏览器env2（主agent派），拿到包后拆：查Frameworks有无metasec类原生签名、strings查apply_free_vip/advert/incentive与X-Argus族/ticket-guard，判定能接恢复入口或按删除路线出v1.0.74上源+微信。
 待：IPA到手拆签名结论→定版→CI→CNB→源双路→微信。静态不是真机验证。
+
+## v1.0.74 (build83) 定版交付（2026-12-20 08:13-08:29 用户定，只出一包）
+合并：①删汽水/波点领取广告入口、版本号关于行右侧、搜索历史去重清碎片（本地已有改动完整保留，SearchView/BodianAPI 未动）；②动态视频壁纸全删改静态图：首页顶部/开幕/播放页背景/舞台控制器背景全用 CNB 竖屏静态池 3340 张（人物优先 3:2:1 交织、洗牌袋逐张不重复、填满无模糊边），滑切换平台/切歌换图保留；删 LoopingVideoView/PlayerLayerView/WallpaperProxyLoader/抽帧/视频池清单与预取/Looksets/MoeWalls/MyLiveWallpapers/哲风动态与原图代码及 HaoCookieView，静态图本地 file:// 直读保留，日志只记静态图来源/结果；舞台歌词特效保留只删视频背景。③我的页只留我的下载/日志/关于（版本号关于行右侧外面），其余入口全删；自动领取入口删、逻辑保留后台自动恒开（打开软件/播放达标触发，无开关无手动）。
+交付：源码 commit a2f0719b，CI 50558833180 success，artifact 17338546790；IPA colder-1.0.74-b83.ipa 5,663,111B SHA256 50a1a827…a37b17，包名 app.sunrise9562.malachite5762、1.0.74 build83、arm64，包内无视频文件，二进制含静态壁纸池/开幕静态图/搜索历史清理/后台自动执行标记，无 looksets/moewalls/mylivewallpapers/haowallpaper/apply_free_vip；CNB colder-v1.0.74 匿名整包下载大小/SHA 一致；kun 源只改 colder 一条（源 commit d4e1da88，deadman 未动），Pages+raw 双路 1.0.74，7 应用链接抽样 206 且总长与源 size 一致。
+微信通知：源双路 live 后发，prepare failed 会话过期，失败件 state/failed-sends/reply-colder-1074.json，只补最新版，需用户微信发消息刷新。
+待真机验：首页顶部/开幕/播放页/舞台静态图填满显示、滑切换平台与切歌换图不重复、我的页只三项且关于行右侧 v1.0.74、自动领取后台日志、搜索历史。静态/CI 不是真机验证，勿当已修。

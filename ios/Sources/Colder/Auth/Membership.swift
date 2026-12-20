@@ -27,16 +27,21 @@ struct MembershipSnapshot {
     var isMember: Bool?
     /// 到期日（接口给了才有；非会员时是最近一次过期日，仅供日志）。
     var expiry: Date?
+    /// 平台账号等级（网易 Lv/QQ/酷狗 grade/汽水等官方接口真实值；
+    /// 拿不到为 nil，界面不显示，绝不编。Apple/波点无等级恒 nil）。
+    var level: Int?
+    /// 官方今日听歌秒数（酷狗/概念版 get_grade_info d_sec；其他平台 nil）。
+    var todaySeconds: Int?
     var checkedAt: Date
 
     static func unknown() -> MembershipSnapshot {
-        MembershipSnapshot(label: "未知", isMember: nil, expiry: nil, checkedAt: Date())
+        MembershipSnapshot(label: "未知", isMember: nil, expiry: nil, level: nil, todaySeconds: nil, checkedAt: Date())
     }
     static func nonMember(expiry: Date? = nil) -> MembershipSnapshot {
-        MembershipSnapshot(label: "非会员", isMember: false, expiry: expiry, checkedAt: Date())
+        MembershipSnapshot(label: "非会员", isMember: false, expiry: expiry, level: nil, todaySeconds: nil, checkedAt: Date())
     }
     static func member(_ label: String, expiry: Date? = nil) -> MembershipSnapshot {
-        MembershipSnapshot(label: label, isMember: true, expiry: expiry, checkedAt: Date())
+        MembershipSnapshot(label: label, isMember: true, expiry: expiry, level: nil, todaySeconds: nil, checkedAt: Date())
     }
 }
 
@@ -91,7 +96,10 @@ final class MembershipStore: ObservableObject {
     /// 只在还没查到结果时垫底显示，查到后一律以查询结果为准。
     func badge(for platform: Platform, fallback: String?) -> (text: String, isMember: Bool) {
         if let snap = snapshots[platform] {
-            let text = failed.contains(platform) ? "\(snap.label)·待更新" : snap.label
+            // 用户 2026-12-20 定：VIP 徽章后面显示平台等级。
+            var text = snap.label
+            if let level = snap.level, level > 0 { text += " Lv.\(level)" }
+            if failed.contains(platform) { text += "·待更新" }
             return (text, snap.isMember == true)
         }
         if checking.contains(platform) {
@@ -128,11 +136,12 @@ final class MembershipStore: ObservableObject {
                 let valid = await AppleMusicAuth.shared.verifySubscription(force: true)
                 snapshot = valid ? .member("订阅有效")
                     : MembershipSnapshot(label: "订阅未确认", isMember: nil,
-                                         expiry: nil, checkedAt: Date())
+                                         expiry: nil, level: nil, todaySeconds: nil, checkedAt: Date())
             } else if platform == .qishui {
                 // 汽水画像走现有 getUser（guard 头签名都在那边），只读 is_vip。
                 let user = try await QishuiAuth().getUser()
                 snapshot = user.isVip ? .member("VIP") : .nonMember()
+                snapshot.level = user.level
             } else {
                 snapshot = try await Self.fetch(platform)
             }
@@ -140,7 +149,7 @@ final class MembershipStore: ObservableObject {
             guard generations[platform, default: 0] == generation else { return }
             snapshots[platform] = snapshot
             failed.remove(platform)
-            AppLog.info("会员", "\(platform.displayName) 等级=\(snapshot.label) 到期=\(Self.expiryText(snapshot.expiry))")
+            AppLog.info("会员", "\(platform.displayName) 会员=\(snapshot.label) 平台等级=\(snapshot.level.map(String.init) ?? "无") 到期=\(Self.expiryText(snapshot.expiry))")
         } catch {
             finishCheck(platform, generation: generation)
             guard generations[platform, default: 0] == generation else { return }
@@ -185,6 +194,7 @@ final class MembershipStore: ObservableObject {
             throw AuthError.invalidResponse("没有网易登录凭证")
         }
         let csrf = cred.cookies["__csrf"] ?? ""
+        let level = await Self.fetchNeteaseLevel(cookies: cred.cookies, csrf: csrf)
         guard let enc = NetEaseCrypto.weapi(["csrf_token": csrf]),
               let url = URL(string: "https://music.163.com/weapi/music-vip-membership/client/vip/info") else {
             throw AuthError.invalidResponse("网易会员请求构造失败")
@@ -219,7 +229,9 @@ final class MembershipStore: ObservableObject {
             sawTierField = true
             if let expiry = parseExpiry(sub["expireTime"]) {
                 if expiry > Date() {
-                    return .member(tier.label, expiry: expiry)
+                    var snap = MembershipSnapshot.member(tier.label, expiry: expiry)
+                    snap.level = level
+                    return snap
                 }
                 if latestPastExpiry == nil || expiry > latestPastExpiry! {
                     latestPastExpiry = expiry
@@ -228,8 +240,39 @@ final class MembershipStore: ObservableObject {
         }
         // 三档字段全缺 = 回包形状不对，记未知不当非会员；
         // 字段在但都不在期 = 明确非会员（过期同理）。
-        guard sawTierField else { return .unknown() }
-        return .nonMember(expiry: latestPastExpiry)
+        guard sawTierField else {
+            var snap = MembershipSnapshot.unknown(); snap.level = level; return snap
+        }
+        var snap = MembershipSnapshot.nonMember(expiry: latestPastExpiry)
+        snap.level = level
+        return snap
+    }
+
+    /// 网易账号等级：account/get 取 uid → weapi /v1/user/detail/{uid}
+    /// 顶层 level（官方用户详情字段）。失败回 nil 不挡会员判定。
+    private nonisolated static func fetchNeteaseLevel(cookies: [String: String], csrf: String) async -> Int? {
+        func weapi(_ path: String, _ payload: [String: Any]) async -> [String: Any]? {
+            var p = payload; p["csrf_token"] = csrf
+            guard let enc = NetEaseCrypto.weapi(p),
+                  let url = URL(string: "https://music.163.com/weapi" + path) else { return nil }
+            let headers = ["Content-Type": "application/x-www-form-urlencoded",
+                           "Referer": "https://music.163.com", "Origin": "https://music.163.com",
+                           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                           "Cookie": AuthHTTP.cookieHeader(cookies)]
+            let body = AuthHTTP.formBody([("params", enc.params), ("encSecKey", enc.encSecKey), ("csrf_token", csrf)])
+            return try? await AuthHTTP.json(url: url, method: "POST", headers: headers, body: body).0
+        }
+        guard let acct = await weapi("/w/nuser/account/get", [:]) else { return nil }
+        var profile = jsonDict(acct["profile"])
+        if profile.isEmpty { profile = jsonDict(jsonDict(acct["data"])["profile"]) }
+        let uid = jsonStr(profile, "userId")
+        guard !uid.isEmpty, let detail = await weapi("/v1/user/detail/\(uid)", [:]) else {
+            AppLog.info("会员", "网易平台等级未拿到 uid=\(uid.isEmpty ? "无" : "有")")
+            return nil
+        }
+        let level = jsonInt(detail, "level")
+        AppLog.info("会员", "网易平台等级 level=\(level) detail键=\(detail.keys.sorted().joined(separator: ","))")
+        return level > 0 ? level : nil
     }
 
     /// QQ：musicu VipLogin.VipLoginInter.vip_login_base，
@@ -265,6 +308,7 @@ final class MembershipStore: ObservableObject {
         guard !data.isEmpty else {
             throw AuthError.invalidResponse("QQ 会员回包缺 data")
         }
+        let level = await Self.fetchQQLevel(cred: cred)
         // 标志在 data.identity 里（个别回包平铺在 data），两处合并、identity 优先。
         var merged = data
         for (k, v) in jsonDict(data["identity"]) { merged[k] = v }
@@ -292,11 +336,49 @@ final class MembershipStore: ObservableObject {
                 }
                 continue
             }
-            return .member(tier.label, expiry: expiry)
+            var snap = MembershipSnapshot.member(tier.label, expiry: expiry)
+            snap.level = level
+            return snap
         }
         // 标志字段全缺 = 未知；字段在但全 0 / 全过期 = 非会员。
-        guard sawFlagField else { return .unknown() }
-        return .nonMember(expiry: latestPastExpiry)
+        guard sawFlagField else {
+            var snap = MembershipSnapshot.unknown(); snap.level = level; return snap
+        }
+        var snap = MembershipSnapshot.nonMember(expiry: latestPastExpiry)
+        snap.level = level
+        return snap
+    }
+
+    /// QQ 音乐等级：个人主页接口 creator 里的等级字段（有才显示，
+    /// 没有回 nil 不编；回包键记日志供真机核对字段名）。
+    private nonisolated static func fetchQQLevel(cred: QQAuth.Credential) async -> Int? {
+        let gtk = QQAuth.hash5381(cred.cookies["p_skey"] ?? cred.cookies["skey"] ?? "")
+        var comps = URLComponents(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg")!
+        comps.queryItems = [
+            URLQueryItem(name: "g_tk", value: String(gtk)),
+            URLQueryItem(name: "cid", value: "205360838"),
+            URLQueryItem(name: "userid", value: cred.musicid),
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "inCharset", value: "utf-8"),
+            URLQueryItem(name: "outCharset", value: "utf-8"),
+            URLQueryItem(name: "notice", value: "0"),
+            URLQueryItem(name: "platform", value: "yqq.json"),
+            URLQueryItem(name: "needNewCode", value: "0"),
+        ]
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+                     forHTTPHeaderField: "User-Agent")
+        req.setValue(AuthHTTP.cookieHeader(cred.cookies), forHTTPHeaderField: "Cookie")
+        guard let (data, _) = try? await AuthHTTP.session.data(for: req),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            AppLog.info("会员", "QQ平台等级未拿到（主页接口失败）")
+            return nil
+        }
+        let creator = jsonDict(jsonDict(obj["data"])["creator"])
+        let level = jsonInt(creator, "level", "lv", "userLevel", "musicLevel", "growthLevel")
+        AppLog.info("会员", "QQ平台等级 level=\(level) creator键=\(creator.keys.sorted().joined(separator: ","))")
+        return level > 0 ? level : nil
     }
 
     /// 酷狗：kugouvip.kugou.com/v1/get_union_vip
@@ -411,12 +493,25 @@ final class MembershipStore: ObservableObject {
                 best = (ranked.rank, ranked.label, expiry)
             }
         }
+        // 平台等级走 get_grade_info 的 p_grade（概念版同接口；
+        // 酷狗主号同账号 grade，失败回 nil 不挡会员判定）。
+        let grade = try? await KugouAPIService(platform: platform).conceptGradeQuery()
+        let level = grade?.level
+        let today = grade?.dSec
         if let best {
-            return .member(best.label, expiry: best.expiry)
+            var snap = MembershipSnapshot.member(best.label, expiry: best.expiry)
+            snap.level = level ?? nil
+            snap.todaySeconds = today ?? nil
+            return snap
         }
         // 等级字段全缺 = 未知；字段在但无在期等级（0 / 全过期）= 非会员。
-        guard sawField else { return .unknown() }
-        return .nonMember(expiry: latestPastExpiry)
+        guard sawField else {
+            var snap = MembershipSnapshot.unknown(); snap.level = level ?? nil; snap.todaySeconds = today ?? nil; return snap
+        }
+        var snap = MembershipSnapshot.nonMember(expiry: latestPastExpiry)
+        snap.level = level ?? nil
+        snap.todaySeconds = today ?? nil
+        return snap
     }
 
     // MARK: 到期日解析

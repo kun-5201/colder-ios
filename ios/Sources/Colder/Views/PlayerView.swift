@@ -175,7 +175,7 @@ private struct PlayerContentView: View {
                             }
                         }
                     }
-                    let mine = track.map { ColderState.shared.myPlaylists[$0.platform] ?? [] } ?? []
+                    let mine = track.map { state.myPlaylists[$0.platform] ?? [] } ?? []
                     if mine.isEmpty {
                         Text("暂无我的歌单，先去歌单页新建或登录后刷新")
                     }
@@ -200,7 +200,7 @@ private struct PlayerContentView: View {
                 }
                 .navigationTitle("加入歌单")
             }
-            .task { if let track { await ColderState.shared.loadPlaylists(for: track.platform) } }
+            .task { if let track { await state.loadPlaylists(for: track.platform) } }
         }
         .fullScreenCover(isPresented: $showStagePage) {
             StagePageView(engine: engine, bridge: bridge, stageEnabled: $stageEnabled)

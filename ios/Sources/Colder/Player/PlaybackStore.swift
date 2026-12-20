@@ -40,6 +40,99 @@ enum ListeningSyncStore {
     }
     private static let pendingKey = "colder.listening.pending.v1"
     static func totalKey(_ p: Platform) -> String { "colder.listening.total.\(p.rawValue)" }
+    static func totalSeconds(_ p: Platform) -> Int {
+        UserDefaults.standard.integer(forKey: totalKey(p))
+    }
+    // 每日听歌账本（听歌足迹周/月/年统计）：platform -> yyyy-MM-dd -> 秒。
+    // 自 v1.0.75 起真实播放结算时记录；此前只有累计总数、无每日明细，
+    // 统计页如实说明，不回填编造。
+    private static let dailyKey = "colder.listening.daily.v1"
+    static func recordDaily(_ p: Platform, seconds: Int) {
+        guard seconds > 0 else { return }
+        var all = dailyAll()
+        let day = dayString(Date())
+        var per = all[p.rawValue] ?? [:]
+        per[day, default: 0] += seconds
+        if per.count > 400 {
+            for k in per.keys.sorted().prefix(per.count - 400) { per[k] = nil }
+        }
+        all[p.rawValue] = per
+        if let data = try? JSONEncoder().encode(all) {
+            UserDefaults.standard.set(data, forKey: dailyKey)
+        }
+    }
+    static func dailyAll() -> [String: [String: Int]] {
+        guard let data = UserDefaults.standard.data(forKey: dailyKey),
+              let v = try? JSONDecoder().decode([String: [String: Int]].self, from: data)
+        else { return [:] }
+        return v
+    }
+    static func daily(_ p: Platform) -> [String: Int] { dailyAll()[p.rawValue] ?? [:] }
+    static func dayString(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
+    }
+    /// 时长文案：X小时Y分 / Y分 / Z秒（足迹页与账号行共用）。
+    static func formatDuration(_ seconds: Int) -> String {
+        if seconds >= 3600 { return "\(seconds / 3600)小时\((seconds % 3600) / 60)分" }
+        if seconds >= 60 { return "\(seconds / 60)分" }
+        return "\(seconds)秒"
+    }
+}
+
+/// 播放历史账本（听歌足迹单曲/音乐人 TOP、唱片墙）：自 v1.0.75 起
+/// 真实播放结算时记录，重启保留。曲风/年代/语言歌曲模型无此字段，
+/// 足迹页如实标注暂无真实数据，不编。
+enum PlayHistoryStore {
+    struct Entry: Codable, Identifiable {
+        var id: String { "\(platform):\(sid):\(day)" }
+        var platform: String
+        var sid: String
+        var title: String
+        var artist: String
+        var album: String
+        var cover: String?
+        var day: String
+        var seconds: Int
+        var plays: Int
+    }
+    private static let key = "colder.playHistory.v1"
+    static func all() -> [Entry] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let v = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
+        return v
+    }
+    static func record(track: Track, seconds: Int, countPlay: Bool) {
+        guard seconds > 0 else { return }
+        var list = all()
+        let day = ListeningSyncStore.dayString(Date())
+        if let i = list.firstIndex(where: {
+            $0.platform == track.platform.rawValue && $0.sid == track.sid && $0.day == day
+        }) {
+            list[i].seconds += seconds
+            if countPlay { list[i].plays += 1 }
+            if list[i].cover == nil { list[i].cover = track.coverURL?.absoluteString }
+        } else {
+            list.append(Entry(platform: track.platform.rawValue, sid: track.sid,
+                              title: track.title, artist: track.artist, album: track.album,
+                              cover: track.coverURL?.absoluteString, day: day,
+                              seconds: seconds, plays: countPlay ? 1 : 0))
+        }
+        if list.count > 3000 { list = Array(list.suffix(3000)) }
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+    /// 周期内条目（platform nil=全部整合）。
+    static func entries(platform: Platform?, fromDay: String, toDay: String) -> [Entry] {
+        all().filter {
+            $0.day >= fromDay && $0.day <= toDay
+                && (platform == nil || $0.platform == platform!.rawValue)
+        }
+    }
+}
     static func syncedKey(_ p: Platform) -> String { "colder.listening.synced.\(p.rawValue)" }
     static func statusKey(_ p: Platform) -> String { "colder.listening.status.\(p.rawValue)" }
     private static func retryKey(_ p: Platform) -> String { "colder.listening.nextRetry.\(p.rawValue)" }
@@ -283,6 +376,8 @@ final class PlaybackStore: ObservableObject {
 
     private var listenedTrack: Track?
     private var listenedSeconds: Double = 0
+    private var listenedTotalForTrack: Double = 0
+    private var playCountedForTrack = false
     private var lastTickTime: Double?
 
     /// 把一个 PlatformRegistry 接进来（总协调在 ColderState.init 里调一次）：
@@ -2164,6 +2259,7 @@ final class PlaybackStore: ObservableObject {
             if listenedTrack?.id != track.id {
                 if listenedTrack != nil { flushListening() }
                 listenedTrack = track; listenedSeconds = 0; lastTickTime = nil
+                listenedTotalForTrack = 0; playCountedForTrack = false
             }
             if let last = lastTickTime {
                 let delta = seconds - last
@@ -2190,9 +2286,15 @@ final class PlaybackStore: ObservableObject {
             listenedTrack = nil; listenedSeconds = 0; lastTickTime = nil
         }
         guard seconds > 0 else { return }
+        listenedTotalForTrack += Double(seconds)
+        // 听满 30 秒记一次播放（足迹单曲 TOP 次数口径）
+        let countPlay = !playCountedForTrack && listenedTotalForTrack >= 30
+        if countPlay { playCountedForTrack = true }
+        PlayHistoryStore.record(track: track, seconds: seconds, countPlay: countPlay)
         let key = ListeningSyncStore.totalKey(track.platform)
         let total = UserDefaults.standard.integer(forKey: key) + seconds
         UserDefaults.standard.set(total, forKey: key)
+        ListeningSyncStore.recordDaily(track.platform, seconds: seconds)
         ListeningSyncStore.enqueue(track: track, seconds: seconds)
         // 概念版听歌领会员：真实播放秒数同步累计今日进度并自动上报增量。
         KugouConceptVipStore.shared.noteActualListening(track: track, seconds: seconds)

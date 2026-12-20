@@ -346,7 +346,7 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
                                        body: AuthHTTP.formBody([("params", enc.params), ("encSecKey", enc.encSecKey), ("csrf_token", csrf)]))
     }
 
-    private static let desktopUA = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.1.17.204416"
+    static let desktopUA = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.1.17.204416"
 
     /// 易盾反作弊 token v3：GET ac.dun.163yun.com/v3/b，解析 null([200,ts,"TOKEN"])。
     /// 取不到返回 nil，调用方不带头继续。
@@ -368,7 +368,7 @@ final class NeteaseAuth: ObservableObject, QRLoginFlow {
     }
 
     /// 设备指纹 cookie：首次生成存 UserDefaults（不是账号凭证），之后沿用。
-    private static func deviceCookies() -> [String: String] {
+    static func deviceCookies() -> [String: String] {
         let key = "colder.netease.deviceCookies"
         if let saved = UserDefaults.standard.dictionary(forKey: key) as? [String: String],
            !saved.isEmpty {
