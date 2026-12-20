@@ -80,59 +80,6 @@ enum ListeningSyncStore {
         if seconds >= 60 { return "\(seconds / 60)分" }
         return "\(seconds)秒"
     }
-}
-
-/// 播放历史账本（听歌足迹单曲/音乐人 TOP、唱片墙）：自 v1.0.75 起
-/// 真实播放结算时记录，重启保留。曲风/年代/语言歌曲模型无此字段，
-/// 足迹页如实标注暂无真实数据，不编。
-enum PlayHistoryStore {
-    struct Entry: Codable, Identifiable {
-        var id: String { "\(platform):\(sid):\(day)" }
-        var platform: String
-        var sid: String
-        var title: String
-        var artist: String
-        var album: String
-        var cover: String?
-        var day: String
-        var seconds: Int
-        var plays: Int
-    }
-    private static let key = "colder.playHistory.v1"
-    static func all() -> [Entry] {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let v = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
-        return v
-    }
-    static func record(track: Track, seconds: Int, countPlay: Bool) {
-        guard seconds > 0 else { return }
-        var list = all()
-        let day = ListeningSyncStore.dayString(Date())
-        if let i = list.firstIndex(where: {
-            $0.platform == track.platform.rawValue && $0.sid == track.sid && $0.day == day
-        }) {
-            list[i].seconds += seconds
-            if countPlay { list[i].plays += 1 }
-            if list[i].cover == nil { list[i].cover = track.coverURL?.absoluteString }
-        } else {
-            list.append(Entry(platform: track.platform.rawValue, sid: track.sid,
-                              title: track.title, artist: track.artist, album: track.album,
-                              cover: track.coverURL?.absoluteString, day: day,
-                              seconds: seconds, plays: countPlay ? 1 : 0))
-        }
-        if list.count > 3000 { list = Array(list.suffix(3000)) }
-        if let data = try? JSONEncoder().encode(list) {
-            UserDefaults.standard.set(data, forKey: key)
-        }
-    }
-    /// 周期内条目（platform nil=全部整合）。
-    static func entries(platform: Platform?, fromDay: String, toDay: String) -> [Entry] {
-        all().filter {
-            $0.day >= fromDay && $0.day <= toDay
-                && (platform == nil || $0.platform == platform!.rawValue)
-        }
-    }
-}
     static func syncedKey(_ p: Platform) -> String { "colder.listening.synced.\(p.rawValue)" }
     static func statusKey(_ p: Platform) -> String { "colder.listening.status.\(p.rawValue)" }
     private static func retryKey(_ p: Platform) -> String { "colder.listening.nextRetry.\(p.rawValue)" }
@@ -233,6 +180,58 @@ enum PlayHistoryStore {
                     i += 1
                 }
             }
+        }
+    }
+}
+
+/// 播放历史账本（听歌足迹单曲/音乐人 TOP、唱片墙）：自 v1.0.75 起
+/// 真实播放结算时记录，重启保留。曲风/年代/语言歌曲模型无此字段，
+/// 足迹页如实标注暂无真实数据，不编。
+enum PlayHistoryStore {
+    struct Entry: Codable, Identifiable {
+        var id: String { "\(platform):\(sid):\(day)" }
+        var platform: String
+        var sid: String
+        var title: String
+        var artist: String
+        var album: String
+        var cover: String?
+        var day: String
+        var seconds: Int
+        var plays: Int
+    }
+    private static let key = "colder.playHistory.v1"
+    static func all() -> [Entry] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let v = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
+        return v
+    }
+    static func record(track: Track, seconds: Int, countPlay: Bool) {
+        guard seconds > 0 else { return }
+        var list = all()
+        let day = ListeningSyncStore.dayString(Date())
+        if let i = list.firstIndex(where: {
+            $0.platform == track.platform.rawValue && $0.sid == track.sid && $0.day == day
+        }) {
+            list[i].seconds += seconds
+            if countPlay { list[i].plays += 1 }
+            if list[i].cover == nil { list[i].cover = track.coverURL?.absoluteString }
+        } else {
+            list.append(Entry(platform: track.platform.rawValue, sid: track.sid,
+                              title: track.title, artist: track.artist, album: track.album,
+                              cover: track.coverURL?.absoluteString, day: day,
+                              seconds: seconds, plays: countPlay ? 1 : 0))
+        }
+        if list.count > 3000 { list = Array(list.suffix(3000)) }
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+    /// 周期内条目（platform nil=全部整合）。
+    static func entries(platform: Platform?, fromDay: String, toDay: String) -> [Entry] {
+        all().filter {
+            $0.day >= fromDay && $0.day <= toDay
+                && (platform == nil || $0.platform == platform!.rawValue)
         }
     }
 }
