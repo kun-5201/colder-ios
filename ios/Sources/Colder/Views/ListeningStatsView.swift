@@ -148,6 +148,10 @@ struct ListeningStatsView: View {
                             .foregroundStyle(.secondary)
                         if loading { ProgressView() }
                     }
+                    if let title = officialReport?.achievementTitle, !title.isEmpty {
+                        Text(title)
+                            .font(.custom("Kun2017-Regular", size: 15))
+                    }
                     if let ratio = officialReport?.nightRatio {
                         Text("夜猫子占比 \(Int((ratio * 100).rounded()))%")
                             .font(.custom("Kun2017-Regular", size: 13))
@@ -164,19 +168,52 @@ struct ListeningStatsView: View {
             // 曲风/年代/语言歌曲模型无真实字段，如实标注不编；
             // 单曲/音乐人 TOP 与唱片墙走 colder 播放历史账本。
             Section("本\(period.rawValue)曲风占比") {
+                if let items = officialReport?.styles, !items.isEmpty {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        HStack {
+                            Text(item.0)
+                            Spacer()
+                            Text("\(Int(item.1.rounded()))%").foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("网易官方报告").font(.custom("Kun2017-Regular", size: 11)).foregroundStyle(.tertiary)
+                } else {
                 Text("暂无真实曲风数据（各平台歌曲接口未给曲风字段，不编）")
                     .font(.custom("Kun2017-Regular", size: 13))
                     .foregroundStyle(.secondary)
+                }
             }
             Section("本\(period.rawValue)听歌年代 TOP3") {
+                if let items = officialReport?.ages, !items.isEmpty {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        HStack {
+                            Text(item.0)
+                            Spacer()
+                            Text("\(Int(item.1.rounded()))%").foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("网易官方报告").font(.custom("Kun2017-Regular", size: 11)).foregroundStyle(.tertiary)
+                } else {
                 Text("暂无真实年代数据（歌曲接口未给发行年代字段，不编）")
                     .font(.custom("Kun2017-Regular", size: 13))
                     .foregroundStyle(.secondary)
+                }
             }
             Section("本\(period.rawValue)听歌语言") {
+                if let items = officialReport?.languages, !items.isEmpty {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        HStack {
+                            Text(item.0)
+                            Spacer()
+                            Text("\(Int(item.1.rounded()))%").foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("网易官方报告").font(.custom("Kun2017-Regular", size: 11)).foregroundStyle(.tertiary)
+                } else {
                 Text("暂无真实语言数据（歌曲接口未给语言字段，不编）")
                     .font(.custom("Kun2017-Regular", size: 13))
                     .foregroundStyle(.secondary)
+                }
             }
             Section("本\(period.rawValue)单曲 TOP3") {
                 if topSongs.isEmpty {

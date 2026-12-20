@@ -349,11 +349,37 @@ final class MembershipStore: ObservableObject {
         return snap
     }
 
-    /// QQ 音乐等级：个人主页接口 creator 里的等级字段（有才显示，
-    /// 没有回 nil 不编；回包键记日志供真机核对字段名）。
+    /// QQ 音乐等级：音响力等级接口（music.soundPower.SoundPowerSvr
+    /// QueryLevelDetailPage，data.powerInfo.level）；旧主页接口
+    /// creator 真机回空（2026-12-20 日志 level=0 creator键=空），
+    /// 只作兜底。拿不到回 nil 不编，回包键记日志。
     private nonisolated static func fetchQQLevel(cred: QQAuth.Credential) async -> Int? {
+        let payload: [String: Any] = [
+            "comm": ["ct": 24, "cv": 0, "uin": cred.musicid],
+            "req_0": ["module": "music.soundPower.SoundPowerSvr",
+                      "method": "QueryLevelDetailPage", "param": [String: Any]()],
+        ]
+        if let body = try? JSONSerialization.data(withJSONObject: payload),
+           let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg") {
+            let headers: [String: String] = [
+                "Content-Type": "application/json; charset=utf-8",
+                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+                "Referer": "https://y.qq.com/",
+                "Cookie": AuthHTTP.cookieHeader(cred.cookies),
+            ]
+            if let (obj, _) = try? await AuthHTTP.json(url: url, method: "POST", headers: headers, body: body) {
+                let req = jsonDict(obj["req_0"])
+                let data = jsonDict(req["data"])
+                let power = jsonDict(data["powerInfo"])
+                let level = jsonInt(power, "level")
+                AppLog.info("会员", "QQ音响力等级 code=\((req["code"] as? NSNumber)?.intValue ?? -1) level=\(level) powerInfo键=\(power.keys.sorted().joined(separator: ",")) data键=\(data.keys.sorted().joined(separator: ","))")
+                if level > 0 { return level }
+            } else {
+                AppLog.info("会员", "QQ音响力等级接口请求失败，试主页兜底")
+            }
+        }
         let gtk = QQAuth.hash5381(cred.cookies["p_skey"] ?? cred.cookies["skey"] ?? "")
-        var comps = URLComponents(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg")!
+        var comps = URLComponents(string: "https://c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg")!
         comps.queryItems = [
             URLQueryItem(name: "g_tk", value: String(gtk)),
             URLQueryItem(name: "cid", value: "205360838"),

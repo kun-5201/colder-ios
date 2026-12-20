@@ -107,3 +107,13 @@ IPA找包（kun侧非TG渠道）：iOS包名com.soda.music（非com.luna.music�
 交付：源码 commit a2f0719b，CI 50558833180 success，artifact 17338546790；IPA colder-1.0.74-b83.ipa 5,663,111B SHA256 50a1a827…a37b17，包名 app.sunrise9562.malachite5762、1.0.74 build83、arm64，包内无视频文件，二进制含静态壁纸池/开幕静态图/搜索历史清理/后台自动执行标记，无 looksets/moewalls/mylivewallpapers/haowallpaper/apply_free_vip；CNB colder-v1.0.74 匿名整包下载大小/SHA 一致；kun 源只改 colder 一条（源 commit d4e1da88，deadman 未动），Pages+raw 双路 1.0.74，7 应用链接抽样 206 且总长与源 size 一致。
 微信通知：源双路 live 后发，prepare failed 会话过期，失败件 state/failed-sends/reply-colder-1074.json，只补最新版，需用户微信发消息刷新。
 待真机验：首页顶部/开幕/播放页/舞台静态图填满显示、滑切换平台与切歌换图不重复、我的页只三项且关于行右侧 v1.0.74、自动领取后台日志、搜索历史。静态/CI 不是真机验证，勿当已修。
+
+## v1.0.75/v1.0.76 (build84/85) 等级+听歌足迹+恢复动态壁纸与配置（2026-12-20 09:40-11:49 用户多轮定）
+v1.0.75已上源后用户纠正删视频是deadman、配置误删，v1.0.76同日恢复：动态壁纸（首页顶部/开幕/播放页/舞台背景，Looksets主路线）与我的页全部配置（账号/自动领取概念版+网易/网盘/音源/播放/定时/歌词/下载/缓存/日志/关于，版本号关于行右侧，波点汽水领取保持删除）。
+账号行VIP徽章后平台等级（网易user/detail level、QQ主页creator等级字段、酷狗/概念版get_grade_info p_grade、汽水画像等级字段，拿不到不显示，Apple/波点无）+总听歌时长。
+听歌足迹：全平台colder整合总时长、周/月/年柱状、已听天数、单曲/音乐人TOP3、唱片墙、海报分享；每日账本+播放历史账本自本版起记重启保留；网易官方eapi /content/activity/listen/data/total与/report{type week/month/year}取总时长/周期/夜猫子/每日明细，字段递归解析并记日志键名待真机核对；曲风/年代/语言无真实字段如实标注。
+修加入歌单：长按/播放页弹窗未观察ColderState，loadPlaylists拉到不刷新，已改@ObservedObject。
+壁纸候选验证：WaifuX(Wallhaven已接入池；4kwallpapers横屏静态爬站；livewallpapers4free动态仅854x480低于2K)、mengkunsoft 360壁纸API(横屏桌面图、url_mobile空、最新2022)、WallpaperMaker/GiantappMan(Windows本地视频无源接口)、chenpp001(小程序前端apiUrl指127.0.0.1无后端)、kysonzhu(2015旧App无公开接口)——均不接，证据见汇报。
+交付v1.0.76：commit a75b5f3d，CI 50577085416 success artifact 17345813177；IPA colder-1.0.76-b85.ipa 6,044,207B SHA256 c06a1d75…38337，包名app.sunrise9562.malachite5762；CNB colder-v1.0.76匿名整包大小/SHA一致；源Pages+raw双路1.0.76（源commit 5a35ba21）。
+微信通知prepare failed会话过期未送达，失败件reply-colder-1076.json，只补最新版。
+待真机验：动态壁纸各处、我的页配置齐全、等级各平台、足迹官方总时长数值与周月年、加入歌单弹窗出歌单。静态/CI不是真机验证。
