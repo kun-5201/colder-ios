@@ -1143,6 +1143,29 @@ final class QishuiAPIService: PlatformService {
 // cover 留 nil 靠第一名专辑图补；详情解析 chart.track_ranks。
 // 榜单不弹网页登录：目录不发请求，详情失败如实报错。）
 extension QishuiAPIService {
+    /// 榜单匿名取数：公开接口不带任何登录态（cookie/guard 头
+    /// 会触发 1000006）。回包顶层 chart.track_ranks。
+    private func qishuiChartAnonymous(id: String) async throws -> [String: Any] {
+        guard let url = URL(string: "https://api.qishui.com/luna/pc/charts/\(id)?aid=386088&app_name=luna_pc&device_platform=windows&version_name=3.3.0") else {
+            throw colderError("汽水榜单请求构造失败")
+        }
+        let (data, resp) = try await ColderHTTP.fetch(url: url, headers: [
+            "user-agent": "LunaPC/3.3.0(359450208)",
+            "referer": "https://www.qishui.com/",
+            "accept": "application/json",
+        ], method: "GET", body: nil, timeout: 25)
+        guard let obj = ColderHTTP.jsonObject(data) else {
+            throw colderError("汽水榜单匿名回包无法解析（http=\(resp.statusCode)）")
+        }
+        let code = cdInt(obj, "status_code")
+        AppLog.info("排行榜", "汽水榜单 \(id) 匿名 GET http=\(resp.statusCode) status_code=\(code) 键=\(obj.keys.sorted().joined(separator: ","))")
+        guard resp.statusCode == 200, code == 0 else {
+            throw colderError("汽水榜单匿名失败（http=\(resp.statusCode) status_code=\(code)）")
+        }
+        let d = cdDict(obj, "data")
+        return d.isEmpty ? obj : d
+    }
+
     func chartBoards() async throws -> [ChartBoard] {
         let boards = [
             ChartBoard(sid: "7036274230471712007", platform: .qishui, name: "热歌榜", coverURL: nil),
@@ -1155,7 +1178,18 @@ extension QishuiAPIService {
     }
 
     func chartTracks(id: String) async throws -> [Track] {
-        let d = try await qishuiPCGet(path: "/luna/pc/charts/\(id)")
+        // 榜单是公开接口：kun 侧无凭证实测 /luna/pc/charts/<id>
+        // 直接回 50 首；真机带网页 cookie+ticket-guard 头恒回
+        // 1000006 请求被禁止（2026-12-20 日志 4 榜全灭）。
+        // 改匿名请求（不带 cookie、不带 guard 头），失败再落 pc 路。
+        let d: [String: Any]
+        do {
+            d = try await qishuiChartAnonymous(id: id)
+        } catch {
+            if Self.isCancelled(error) { throw error }
+            AppLog.warn("排行榜", "汽水榜单 \(id) 匿名取数失败：\(error.localizedDescription)，落 pc 路")
+            d = try await qishuiPCGet(path: "/luna/pc/charts/\(id)")
+        }
         AppLog.info("排行榜", "汽水 chart \(id) 键=\(d.keys.sorted().joined(separator: ",")) chart键=\(cdDict(d, "chart").keys.sorted().joined(separator: ",")) 网页cookie=\(hasWebSession ? "有" : "无")")
         var rows = cdArr(cdDict(d, "chart"), "track_ranks")
         if rows.isEmpty { rows = cdArr(d, "track_ranks") }

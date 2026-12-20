@@ -124,3 +124,9 @@ v1.0.75已上源后用户纠正删视频是deadman、配置误删，v1.0.76同�
 交付：commit 58012976，CI 50580405658 success artifact 17347925249；IPA colder-1.0.77-b86.ipa 6,061,351B SHA256 8d4a53db…ee94，包名app.sunrise9562.malachite5762、1.0.77 build86，二进制含SoundPowerSvr/QueryLevelDetailPage/achievementTitle标记；CNB colder-v1.0.77匿名整包大小/SHA一致；源Pages+raw双路1.0.77（源commit 3a88deb5）。
 微信通知：源live后发，prepare failed会话过期，失败件reply-colder-1077.json，只补最新版，需用户微信发消息刷新。
 待真机验：QQ等级显示数值、足迹每日柱状/夜猫子/曲风年代语言。静态/CI不是真机验证。
+
+## v1.0.78 (build87) 听歌足迹点击播放（2026-12-20 12:49 用户报无法点击歌曲）
+改：足迹单曲TOP3行改Button，点击播该歌、周期全部歌曲整列作队列；唱片墙封面改Button，点击播该歌、整墙作队列；音乐人TOP3点击播放该音乐人本周期歌曲整列队列。日志记点击播放歌名/平台/队列数。periodTracks由播放历史账本去重聚合（平台/sid/歌名/歌手/专辑/封面）。
+交付：commit 50f4edd6，CI 50583102176 success artifact 17348109935；IPA colder-1.0.78-b87.ipa 6,072,028B SHA256 c9576de1…019b8a，包名app.sunrise9562.malachite5762、1.0.78 build87，二进制含点击播放标记；CNB colder-v1.0.78匿名整包大小/SHA一致；源Pages+raw双路1.0.78 CNB直链（源commit 0db152e2）。
+微信通知：源live后发，prepare failed会话过期未送达，失败件reply-colder-1078.json，只补最新版，需用户微信发消息刷新。
+待真机验：足迹单曲/唱片墙/音乐人点击出声与队列连播。静态/CI不是真机验证。

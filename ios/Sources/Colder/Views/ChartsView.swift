@@ -253,15 +253,11 @@ struct ChartsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            // 卡片只留榜名，副标题（巅峰榜/地区榜等灰字）不显示
+            // （2026-12-20 用户定，全平台排行榜卡片同改）。
             Text(board.name)
                 .font(.custom("Kun2017-Regular", size: 14))
                 .lineLimit(1)
-            if board.sid != "roam", !board.subtitle.isEmpty {
-                Text(board.subtitle)
-                    .font(.custom("Kun2017-Regular", size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
         }
     }
 }
