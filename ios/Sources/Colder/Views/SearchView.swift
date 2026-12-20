@@ -27,7 +27,7 @@ struct SearchView: View {
                     .submitLabel(.search)
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
-                    .onSubmit { Task { await doSearch() } }
+                    .onSubmit { Task { await doSearch(recordHistory: true) } }
                 if !state.searchText.isEmpty {
                     Button { state.searchText = "" } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -130,7 +130,9 @@ struct SearchView: View {
         }
         .navigationTitle("搜索")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .onAppear {
+            cleanHistory()
             focused = true
             if state.searchPlatform != state.currentPlatform {
                 state.searchPlatform = state.currentPlatform
@@ -145,6 +147,26 @@ struct SearchView: View {
         .withMiniPlayerBar()
     }
 
+    /// 清理已有搜索历史：去空白/去重，并删掉语音输入留下的碎片词——
+    /// 某条是另一条更长历史的前缀（如「周」「周杰」对「周杰伦」）即碎片。
+    private func cleanHistory() {
+        var seen = Set<String>()
+        var words: [String] = []
+        for raw in history {
+            let w = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !w.isEmpty, seen.insert(w.lowercased()).inserted else { continue }
+            words.append(w)
+        }
+        let cleaned = words.filter { w in
+            !words.contains { $0.count > w.count && $0.hasPrefix(w) }
+        }
+        if cleaned != history {
+            history = cleaned
+            UserDefaults.standard.set(history, forKey: "colder.search.history")
+            AppLog.info("搜索", "搜索历史已清理碎片/去重，剩 \(history.count) 条")
+        }
+    }
+
     /// 空查询时的热门提示。
     private func saveHistory(_ q: String) {
         let word = q.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,6 +178,7 @@ struct SearchView: View {
     }
 
     private var hotTips: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 12) {
             if !history.isEmpty {
                 HStack {
@@ -171,7 +194,7 @@ struct SearchView: View {
                 }
                 ForEach(history, id: \.self) { word in
                     HStack {
-                        Button { state.searchText = word } label: {
+                        Button { state.searchText = word; saveHistory(word) } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "clock")
                                     .foregroundStyle(.secondary)
@@ -204,7 +227,7 @@ struct SearchView: View {
                 spacing: 10
             ) {
                 ForEach(hotKeywords, id: \.self) { keyword in
-                    Button { state.searchText = keyword } label: {
+                    Button { state.searchText = keyword; saveHistory(keyword) } label: {
                         Text(keyword)
                             .font(.custom("Kun2017-Regular", size: 14))
                             .lineLimit(1)
@@ -223,16 +246,21 @@ struct SearchView: View {
                 .padding(.top, 4)
         }
         .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // 底部留足迷你播放器+tab栏高度，热门搜索滑到底完整可见不被挡。
+        .padding(.bottom, 140)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
     }
 
-    private func doSearch() async {
+    /// recordHistory 只在真正提交搜索时为 true（键盘搜索键/点历史/点热门）；
+    /// 输入防抖自动搜、切平台重搜都不记，语音输入的中间碎片词不进历史。
+    private func doSearch(recordHistory: Bool = false) async {
         guard !query.isEmpty else {
             state.searchResults = []
             return
         }
         searching = true
-        saveHistory(query)
+        if recordHistory { saveHistory(query) }
         await state.search(query)
         searching = false
     }

@@ -228,7 +228,7 @@ struct QishuiWebLoginView: View {
             finished = true
             statusText = "登录成功"
             errorText = nil
-            AppLog.info("登录-汽水", "补全完成：cookie 已验过并落 Keychain，回调自动重试领取")
+            AppLog.info("登录-汽水", "补全完成：cookie 已验过并落 Keychain")
             onSuccess()
             dismiss()
         } catch let e as AuthError {

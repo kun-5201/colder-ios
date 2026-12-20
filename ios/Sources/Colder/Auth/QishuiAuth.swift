@@ -272,13 +272,12 @@ user = try await Self.fetchWebProfile(cookieHeader: cookieHeader)
 } catch let e as AuthError {
  // 真机实证：抖音域 session 齐全、qishui 域 cookie 始终为 0，
  // /luna/pc/me 回 1000006 ERR_REQUEST_FORBIDDEN，补全被验资料
- // 挡死。commerce/advert 是安卓 App 接口、认 passport 会话，
- // 不再以 pc/me 为落盘门槛：已有 ticket 画像时先落 cookie，
- // 领取结果由官方回包判定，日志记清。
+ // 挡死。不再以 pc/me 为落盘门槛：已有 ticket 画像时先落
+ // cookie，pc 功能用不用得上由各接口回包判定，日志记清。
  guard case .upstream(let code, _) = e,
        ["1000006", "1000016", "1000003"].contains(code),
        let ex = existing, !ex.ticket.isEmpty else { throw e }
- AppLog.warn("登录-汽水", "pc/me 验资料未过（业务码 \(code)）但已有 ticket 画像，先落网页 cookie 走 commerce 领取判定")
+ AppLog.warn("登录-汽水", "pc/me 验资料未过（业务码 \(code)）但已有 ticket 画像，先落网页 cookie（歌单/评论等 pc 功能用）")
  user = UserInfo(id: ex.userId, nickname: ex.nickname, avatar: ex.avatarURL, isVip: ex.isVip)
 }
 AppLog.info("登录-汽水", "网页登录合并凭证 已有ticket=\(!(existing?.ticket ?? "").isEmpty) 已有网页cookie=\(!(existing?.webCookie ?? "").isEmpty)（ticket 凭证保留、只更新网页会话）")

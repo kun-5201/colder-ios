@@ -88,3 +88,16 @@
 交付：commit a86388c2，CI 50506876311 success，artifact 17317956334；IPA colder-1.0.72-b81.ipa 6,032,838B SHA256 2bf3bf99…a9ba，包名 app.sunrise9562.malachite5762、1.0.72 build81，二进制含补全清单/隐藏建会话/自动重试标记；CNB colder-v1.0.72 匿名整包大小/SHA 一致；源 Pages+raw 双路 1.0.72 CNB 直链（源 commit 6a0a75df）。
 微信通知：源 live 后发，prepare failed 会话过期，失败件 state/failed-sends/reply-colder-1072.json，只补最新版，需用户微信发消息刷新。
 待真机验：补全页扫码后自动完成、汽水免费会员领取、看广告、重启后不掉。静态/CI 不是真机验证。
+
+## v1.0.73 (build82) 汽水补全仍失败（2026-12-20 00:19 用户日志 colder-log-20261220-001930）
+日志证据：cookie清单61条全抖音域、qishui条数=0；/luna/pc/me反复回HTTP200 status_code=1000006 ERR_REQUEST_FORBIDDEN；apply_free_vip pc POST回http=403字节=0。kun侧无凭证实测：apply_free_vip带pc参数（aid=386088&app_name=luna_pc&device_platform=windows+LunaPC UA）回403空包，裸请求/安卓形态回200 status_code=1000003未登录——403是pc形态被风控，不是缺guard头。
+改：commerce/advert改qishuiApp安卓形态请求（无pc query、cookie-only先打，官方回1000003/1000016/1000006且有ticket时带按真实路径签名的ticket-guard重试一次，日志记每路http/status_code/msg）；finishWebLogin pc/me回1000006/1000016/1000003且已有ticket画像时先落网页cookie、领取由commerce回包判定，不再被验资料挡死。
+交付：commit 1ccfee85，CI 50510795459 success，artifact 17319406086；IPA colder-1.0.73-b82.ipa 6,039,408B SHA256 d511916c…3782，包名app.sunrise9562.malachite5762、1.0.73 build82，二进制含apply_free_vip/先落网页cookie标记，zip完整；CNB colder-v1.0.73匿名整包大小/SHA一致；kun源Pages+raw双路1.0.73 CNB直链（源commit 1c3d9ef5）。
+微信通知：源live后发，prepare failed会话过期，失败件state/failed-sends/reply-colder-1073.json，只补最新版，需用户微信发消息刷新。
+待真机验：补全一次成功落盘、汽水免费会员领取apply_status、广告领取、重启不掉。静态/CI不是真机验证。
+
+## v1.0.74 (build83) 进行中（2026-12-20 01:35-01:42 用户多轮定，未上源）
+背景：v1.0.73真机汽水补全成功落盘，但apply_free_vip/advert两路均1000006；安卓签名在libmetasec_ml.so黑盒。用户先定删汽水领取/广告入口，随后改向先下iOS版汽水IPA拆签名，能接恢复入口、接不了再删，只出一版。
+已改代码（本地，未推GitHub/未上源，推送曾启动已停、CI无新run）：①删自动领取区汽水免费会员/看广告行与点击/自动触发，删applyFreeVip/qishuiAdMaterial/qishuiAdDone/qishuiApp代码路径，网页补全保留（歌单/评论等仍需）文案不再承诺领取；②版本号1.0.74 build83，关于行右侧外面显示v1.0.74（读Bundle自动跟随，关于页内保留）；③搜索历史只记真正提交（键盘搜索/点历史/点热门），防抖自动搜不记、语音碎片不进，存量碎片（前缀链）+去重进页清理，热门/历史区可滚动底部留140，导航栏明确可见标题不被返回按钮压；④我的页底部加120留白段，关于行不被迷你播放器挡。
+IPA找包（kun侧非TG渠道）：iOS包名com.soda.music（非com.luna.music）、App Store id1605585211、国区现版22.1.0、447.5MB。decrypt.stream无国区（details/lookup均App not found，抖音国区同样），decrypt.day 403，armconverter无，archive.org无，88ipa只有1.5.0旧版。TG公开频道找到砸壳包：t.me/TrollStoreKios/9431 汽水音乐_20.0.0[🅡星].ipa 197.5MB全量全权限砸壳（另iosrxwy有13.1.0秒过激励版）；TG网页下载走云浏览器env2（主agent派），拿到包后拆：查Frameworks有无metasec类原生签名、strings查apply_free_vip/advert/incentive与X-Argus族/ticket-guard，判定能接恢复入口或按删除路线出v1.0.74上源+微信。
+待：IPA到手拆签名结论→定版→CI→CNB→源双路→微信。静态不是真机验证。

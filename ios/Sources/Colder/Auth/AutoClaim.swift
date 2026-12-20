@@ -3,7 +3,7 @@ import Combine
 
 // MARK: - 自动领取（2026-12-19 用户定：合并成一个功能）
 //
-// 酷狗概念版听歌领会员 + 网易云签到 + 波点/汽水会员检查合并为一个「自动领取」：
+// 酷狗概念版听歌领会员 + 网易云签到合并为一个「自动领取」：
 // 一个开关（默认开，「我的」自动领取区可关）、打开软件自动执行两项，
 // 状态集中在「我的」自动领取区一处显示，不再两个分散开关。
 // 未登录/未达标/今日已领/已签都静默跳过，只记日志不打扰。
@@ -31,9 +31,8 @@ final class AutoClaimStore: ObservableObject {
             AppLog.info("自动领取", "跳过（\(reason)）：开关已关")
             return
         }
-        AppLog.info("自动领取", "自动执行（\(reason)）：概念版领会员 + 网易签到 + 波点/汽水检查")
+        AppLog.info("自动领取", "自动执行（\(reason)）：概念版领会员 + 网易签到")
         KugouConceptVipStore.shared.maybeAutoClaim(reason: reason)
         NeteaseAutoSignStore.shared.runIfNeeded(reason: reason)
-        PlatformAutoClaimStore.shared.runIfNeeded(reason: reason)
     }
 }

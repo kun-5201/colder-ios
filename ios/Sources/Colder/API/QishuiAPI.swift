@@ -516,8 +516,7 @@ final class QishuiAPIService: PlatformService {
         ]
         if body != nil { headers["content-type"] = "application/json" }
         if hasWebSession { headers["cookie"] = webCookie }
-        // ticket guard 一并带上：apply_free_vip/广告是安卓 App 接口，
-        // 官方 App 靠 passport 会话，colder 的 OAuth ticket 可能被认；
+        // ticket guard 一并带上：pc 路可能认 colder 的 OAuth ticket；
         // 网页 cookie 缺失时不再本地拦截，先打了再按回包判定。
         if let cred = session {
             if let guardH = try? guardHeaders(credential: cred, path: path) {
@@ -551,50 +550,6 @@ final class QishuiAPIService: PlatformService {
             throw colderError("汽水 pc 失败（\(path) http=\(resp.statusCode) status_code=\(code)）")
         }
         return obj
-    }
-
-    /// 安卓 App 接口（commerce/advert）：实测带 pc 参数
-    /// （aid=386088&app_name=luna_pc&device_platform=windows）回
-    /// http=403 空包，裸请求回正常 JSON（未登录 status_code=1000003）。
-    /// 先 cookie-only，官方回未登录且有 ticket 时再带按真实路径
-    /// 签名的 ticket-guard 重试一次；日志记每路 http/status_code。
-    private func qishuiApp(path: String, method: String = "POST",
-                           query: [(String, String)] = [],
-                           body: [String: Any]? = [:]) async throws -> [String: Any] {
-        noteWebSessionChange()
-        var comps = URLComponents(string: "https://api.qishui.com" + path)
-        if !query.isEmpty { comps?.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) } }
-        guard let url = comps?.url else { throw colderError("汽水 app 请求构造失败（\(path)）") }
-        let bodyData = body.flatMap { ColderHTTP.jsonData($0) }
-        for attempt in 0...1 {
-            var headers: [String: String] = ["accept": "application/json",
-                                             "user-agent": "com.luna.music/22.1.0"]
-            if body != nil { headers["content-type"] = "application/json" }
-            if hasWebSession { headers["cookie"] = webCookie }
-            if attempt == 1, let cred = session,
-               let guardH = try? guardHeaders(credential: cred, path: path, signPath: path) {
-                for (k, v) in guardH { headers[k] = v }
-            }
-            let (data, resp) = try await ColderHTTP.fetch(url: url, headers: headers,
-                                                          method: method, body: bodyData, timeout: 25)
-            guard let obj = ColderHTTP.jsonObject(data) else {
-                AppLog.warn("汽水", "app \(method) \(path) 第\(attempt + 1)路回包无法解析 http=\(resp.statusCode) 字节=\(data.count)")
-                throw colderError("汽水 app 返回无法解析（\(path) http=\(resp.statusCode)）")
-            }
-            let code = cdInt(obj, "status_code")
-            let msg = cdStr(cdDict(obj, "status_info"), "status_msg")
-            AppLog.info("汽水", "app \(method) \(path) 第\(attempt + 1)路 http=\(resp.statusCode) status_code=\(code) msg=\(msg) 键=\(obj.keys.sorted().joined(separator: ","))")
-            if code == 0 { return obj }
-            if (code == 1000003 || code == 1000016 || code == 1000006) && attempt == 0 && session != nil {
-                continue
-            }
-            if code == 1000003 || code == 1000016 || code == 1000006 {
-                throw colderError("汽水需网页登录（app \(path) status_code=\(code) \(msg)），请点「网页登录汽水」补全登录，登录后会自动重试",
-                                  code: Self.webLoginRequiredCode)
-            }
-            throw colderError("汽水 app 失败（\(path) http=\(resp.statusCode) status_code=\(code) \(msg)）")
-        }
-        throw colderError("汽水 app 失败（\(path)）")
     }
 
     /// 歌单写操作（新建/删除/加歌）统一走法，真机日志定版：
@@ -1269,61 +1224,6 @@ extension QishuiAPIService {
             "reply_to_reply_id": "", "reply_to_user_id": "",
             "text_extra": [String]()])
         AppLog.info("汽水", "发评论回包键=\(d.keys.sorted().joined(separator: ","))")
-    }
-
-    /// 汽水免费会员领取（2026-12-19 反编译汽水音乐 22.1.0 安卓包
-    /// com.luna.music 找到）：RedeemApi.applyFreeVip() 无参数，
-    /// POST api.qishui.com/luna/commerce/v2/apply_free_vip。
-    /// 无凭证实测回 status_code=1000003「未登录」；回包
-    /// apply_status：0 成功 / 1 风控 / 2 设备达上限 / 3 今日已领取 /
-    /// 13 不在活动期（ApplyFreeVipStatus 枚举实证），另有 toast。
-    /// 走网页 cookie 同 pc 路；这是官方每日免费会员领取，
-    /// 不是广告解锁（advert/incentive 仍须官方 App 真实观看）。
-    func applyFreeVip() async throws -> (status: Int, toast: String) {
-        AppLog.info("自动领取", "汽水 apply_free_vip 开始 网页cookie=\(hasWebSession ? "有(长度\(webCookie.count))" : "无") ticket=\(session != nil)")
-        let obj = try await qishuiApp(path: "/luna/commerce/v2/apply_free_vip", body: [:])
-        let data = cdDict(obj, "data")
-        let status = cdInt(obj, "apply_status") != 0 || obj["apply_status"] != nil
-            ? cdInt(obj, "apply_status") : cdInt(data, "apply_status")
-        let toast = cdStr(obj, "toast").isEmpty ? cdStr(data, "toast") : cdStr(obj, "toast")
-        AppLog.info("自动领取", "汽水 apply_free_vip apply_status=\(status) toast=\(toast) 键=\(obj.keys.sorted().joined(separator: ",")) data键=\(data.keys.sorted().joined(separator: ","))")
-        return (status, toast)
-    }
-
-    // MARK: 汽水广告解锁（Luna兜底广告真实观看，2026-12-19反编译）
-    // retrieve取素材→fallback/done/info领post_done_extra→colder内
-    // AVPlayer真播满launch_duration→done结算，服务端is_valid为准。
-    // 穿山甲主路奖励归汽水appId，第三方接不了；不伪造观看。
-    func qishuiAdMaterial() async throws -> (url: URL, seconds: Int, reqId: String, extra: String) {
-        AppLog.info("自动领取", "汽水广告素材开始 网页cookie=\(hasWebSession ? "有(长度\(webCookie.count))" : "无") ticket=\(session != nil)")
-        let obj = try await qishuiApp(path: "/luna/advert/incentive/retrieve", method: "GET", body: nil)
-        var videoURL = ""; var seconds = 30
-        func walk(_ v: Any) {
-            if let d = v as? [String: Any] {
-                if videoURL.isEmpty, let u = d["url"] as? String, u.hasSuffix(".mp4") { videoURL = u }
-                let ld = cdInt(d, "launch_duration"); if ld > 0 { seconds = ld }
-                for c in d.values { walk(c) }
-            } else if let a = v as? [Any] { for c in a { walk(c) } }
-        }
-        walk(obj)
-        guard let url = URL(string: videoURL) else { throw colderError("汽水广告素材为空，稍后再试") }
-        let reqId = UUID().uuidString
-        let info = try await qishuiApp(path: "/luna/advert/fallback/done/info", method: "GET", query: [("req_id", reqId)], body: nil)
-        let extra = cdStr(info, "post_done_extra").isEmpty ? cdStr(cdDict(info, "data"), "post_done_extra") : cdStr(info, "post_done_extra")
-        AppLog.info("自动领取", "汽水广告素材 seconds=\(seconds) extra有=\(!extra.isEmpty)")
-        return (url, seconds, reqId, extra)
-    }
-
-    func qishuiAdDone(reqId: String, extra: String, seconds: Int) async throws -> (valid: Bool, toast: String) {
-        let obj = try await qishuiApp(path: "/luna/advert/incentive/done", body: [
-            "transaction_id": reqId, "task_from": 0, "compensate": false,
-            "launch_duration": seconds, "play_type": 0,
-            "post_done_extra": extra, "quests_type": 0, "tasks": [Any]()])
-        let data = cdDict(obj, "data")
-        let valid = (obj["is_valid"] as? Bool) ?? (data["is_valid"] as? Bool) ?? false
-        let toast = cdStr(obj, "toast").isEmpty ? cdStr(data, "toast") : cdStr(obj, "toast")
-        AppLog.info("自动领取", "汽水广告done is_valid=\(valid) toast=\(toast) 键=\(obj.keys.sorted().joined(separator: ",")) data键=\(data.keys.sorted().joined(separator: ","))")
-        return (valid, toast)
     }
 
     func reportListening(track: Track, seconds: Int) async throws {

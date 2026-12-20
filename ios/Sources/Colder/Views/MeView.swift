@@ -1,5 +1,4 @@
 import SwiftUI
-import AVKit
 
 /// “我”页：账号区（5 个平台各一行：平台名、昵称或“未登录”、会员标签；
 /// 落雪自定义源不用登录，不进账号列表，只在下面“音源”区管理），
@@ -15,7 +14,6 @@ struct MeView: View {
     @ObservedObject private var conceptVip = KugouConceptVipStore.shared
     @ObservedObject private var neteaseSign = NeteaseAutoSignStore.shared
     @ObservedObject private var autoClaim = AutoClaimStore.shared
-    @ObservedObject private var platformClaim = PlatformAutoClaimStore.shared
     @State private var loginPlatform: Platform?
     /// 已登录点账号行打开账号信息页（不出二维码）；未登录/失效才走 loginPlatform 扫码。
     @State private var accountPlatform: Platform?
@@ -70,7 +68,6 @@ struct MeView: View {
                         set: { autoClaim.setEnabled($0) }))
                     conceptVipRows
                     neteaseSignRows
-                    platformClaimRows
                 } header: {
                     Text("自动领取")
                 } footer: {
@@ -285,8 +282,24 @@ struct MeView: View {
                             Image(systemName: "info.circle")
                                 .foregroundStyle(.secondary)
                             Text("关于 colder")
+                            Spacer()
+                            // 版本号显示在「关于」行右侧外面（用户 2026-12-20 定），
+                            // 不用点进去才看到；读 Bundle 版本自动跟随新版。
+                            Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
+                                .font(.custom("Kun2017-Regular", size: 13))
+                                .foregroundStyle(.secondary)
                         }
                     }
+                }
+
+                // 底部留白：留足迷你播放器+tab栏高度（safeAreaInset 对
+                // NavigationStack 内 List 不可靠，真机关于行被迷你播放器
+                // 挡住点不到），滑到底关于行完整可见可点。
+                Section {
+                    Color.clear
+                        .frame(height: 120)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
             }
             .navigationTitle("我的")
@@ -310,7 +323,6 @@ struct MeView: View {
             membership.refresh(auth: state.auth)
             conceptVip.refresh()
             neteaseSign.runIfNeeded(reason: "进我的页")
-            platformClaim.runIfNeeded(reason: "进我的页")
         }
         .onChange(of: state.auth.accounts) { accounts in
             // 登录成功（账号新增或换号）后自动查一次；登出清掉旧标签。
@@ -440,52 +452,6 @@ struct MeView: View {
         .disabled(neteaseSign.busy || !loggedIn || neteaseSign.signedToday)
     }
 
-    @ViewBuilder
-    private var platformClaimRows: some View {
-        // 波点/汽水：colder内点击领取，不跳转官方。
-        HStack(spacing: 12) {
-            PlatformIconView(platform: .bodian, size: 28)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("波点音乐会员")
-                Text(platformClaim.bodianMessage.isEmpty ? "打开软件自动检查" : platformClaim.bodianMessage)
-                    .font(.custom("Kun2017-Regular", size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        Button("点击领取波点福利会员") {
-            platformClaim.claimBodian(reason: "点击领取")
-        }
-        HStack(spacing: 12) {
-            PlatformIconView(platform: .qishui, size: 28)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("汽水音乐会员")
-                Text(platformClaim.qishuiMessage.isEmpty ? "打开软件自动检查" : platformClaim.qishuiMessage)
-                    .font(.custom("Kun2017-Regular", size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        if platformClaim.qishuiNeedsWebLogin || !QishuiAPIService.hasStoredWebSession {
-            QishuiWebLoginPrompt(message: "汽水领取需先补全网页登录，登录后自动领取") {
-                platformClaim.qishuiWebLoginCompleted()
-            }
-        }
-        Button("点击领取汽水免费会员") {
-            platformClaim.claimQishuiTap()
-        }
-        Button("点击看广告解锁汽水畅听") {
-            platformClaim.watchQishuiAd()
-        }
-        if let player = platformClaim.adPlayer {
-            VideoPlayer(player: player)
-                .frame(height: 220)
-            Text("广告播放中，还剩 \(platformClaim.adSecondsLeft) 秒，看完自动结算")
-                .font(.custom("Kun2017-Regular", size: 12))
-                .foregroundStyle(.secondary)
-            Button("取消观看（不领取）") { platformClaim.cancelQishuiAd() }
-        }
-    }
 
     private func cloudRow(_ platform: Platform) -> some View {
         HStack(spacing: 12) {
