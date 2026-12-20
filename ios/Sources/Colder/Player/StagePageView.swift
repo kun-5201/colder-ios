@@ -18,6 +18,7 @@ struct StagePageView: View {
     @ObservedObject var bridge: StageBridge
     @Binding var stageEnabled: Bool
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var modStore = ModStore.shared
 
     @State private var showPicker = false
     @State private var showSettings = false
@@ -65,7 +66,10 @@ struct StagePageView: View {
             let isLandscape = geo.size.width > geo.size.height
             ZStack {
                 Color.black.ignoresSafeArea()
-                if stageEnabled && !bridge.currentForm.isClassic {
+                if stageEnabled && !modStore.stageModId.isEmpty {
+                    ModStageView(modId: modStore.stageModId)
+                        .ignoresSafeArea()
+                } else if stageEnabled && !bridge.currentForm.isClassic {
                     StageWebView(bridge: bridge)
                         .ignoresSafeArea()
                 }
@@ -210,15 +214,17 @@ struct StagePageView: View {
                 ForEach(StageCatalog.all) { form in
                     let isCurrent = form.isClassic
                         ? !stageEnabled
-                        : (stageEnabled && bridge.currentForm.formId == form.formId)
+                        : (stageEnabled && modStore.stageModId.isEmpty && bridge.currentForm.formId == form.formId)
                     Button {
                         AppLog.info("舞台", "舞台页选择舞台：\(form.name)（\(form.formId)）")
                         closePanels()
                         if form.isClassic {
                             stageEnabled = false
+                            modStore.stageModId = ""
                             dismiss()
                         } else {
                             stageEnabled = true
+                            modStore.stageModId = ""
                             bridge.load(form: form)
                         }
                     } label: {
@@ -244,6 +250,40 @@ struct StagePageView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(form.name + (isCurrent ? "，当前舞台" : ""))
+                }
+                ForEach(modStore.stageMods) { mod in
+                    let isCurrent = stageEnabled && modStore.stageModId == mod.id
+                    Button {
+                        AppLog.info("模组", "舞台页选择模组舞台：\(mod.manifest.name)（\(mod.id)）")
+                        closePanels()
+                        stageEnabled = true
+                        modStore.stageModId = mod.id
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "puzzlepiece.extension")
+                                .font(.custom("Kun2017-Regular", size: 13))
+                                .foregroundStyle(.purple)
+                            Text(mod.manifest.name)
+                                .font(.custom("Kun2017-Regular", size: 15))
+                                .foregroundStyle(isCurrent ? .white : .white.opacity(0.78))
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            if isCurrent {
+                                Image(systemName: "checkmark")
+                                    .font(.custom("Kun2017-Regular", size: 13))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .frame(height: 44)
+                        .padding(.horizontal, 9)
+                        .background(
+                            isCurrent ? Color.white.opacity(0.14) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 9)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(mod.manifest.name + (isCurrent ? "，当前舞台" : ""))
                 }
             }
             .padding(8)

@@ -129,6 +129,25 @@ struct MeView: View {
 
                 Section {
                     NavigationLink {
+                        ModManageView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "puzzlepiece.extension")
+                                .foregroundStyle(.purple)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("模组")
+                                Text("模组市场 · 歌词动画 / 音源，自己挑着装")
+                                    .font(.custom("Kun2017-Regular", size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("模组")
+                }
+
+                Section {
+                    NavigationLink {
                         AudioQualityPickerView(selection: $audioQuality) { quality in
                             AudioQuality.select(quality, source: "我的-默认音质")
                         }

@@ -5,11 +5,15 @@ import SwiftUI
 /// 舞台形态自己画中央大歌词，原生不另加中央歌词，避免双画。
 struct StageView: View {
     @ObservedObject var bridge: StageBridge
+    @ObservedObject private var modStore = ModStore.shared
 
     var body: some View {
         ZStack {
             Color(red: 0.07, green: 0.07, blue: 0.10)
-            if !bridge.currentForm.isClassic {
+            if !modStore.stageModId.isEmpty {
+                ModStageView(modId: modStore.stageModId)
+                Color.black.opacity(0.25)
+            } else if !bridge.currentForm.isClassic {
                 StageWebView(bridge: bridge)
                 // 压暗一层，保证上面的歌名/歌词/控制行可读。
                 Color.black.opacity(0.25)

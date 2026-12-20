@@ -55,6 +55,7 @@ final class ColderState: ObservableObject {
         ColderCredentials.provider = ColderCredentialBridge.shared
         ColderCredentialBridge.restoreAccounts(into: auth)
         player.bind(registry: platforms)
+        ModRuntime.shared.bind(player: player)
         player.lxStreamResolver = { track in try await LXFallback.resolve(track: track) }
         player.lxRetryResolver = { track, excluded in
             try await LXFallback.resolve(track: track, excludingURLs: excluded)

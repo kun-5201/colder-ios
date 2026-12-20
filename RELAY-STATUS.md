@@ -130,3 +130,9 @@ v1.0.75已上源后用户纠正删视频是deadman、配置误删，v1.0.76同�
 交付：commit 50f4edd6，CI 50583102176 success artifact 17348109935；IPA colder-1.0.78-b87.ipa 6,072,028B SHA256 c9576de1…019b8a，包名app.sunrise9562.malachite5762、1.0.78 build87，二进制含点击播放标记；CNB colder-v1.0.78匿名整包大小/SHA一致；源Pages+raw双路1.0.78 CNB直链（源commit 0db152e2）。
 微信通知：源live后发，prepare failed会话过期未送达，失败件reply-colder-1078.json，只补最新版，需用户微信发消息刷新。
 待真机验：足迹单曲/唱片墙/音乐人点击出声与队列连播。静态/CI不是真机验证。
+
+## v1.0.79 (build88) 排行榜卡片删副标题+汽水榜单1000006（2026-12-20 13:08 用户定+日志）
+改：排行榜卡片删副标题（巅峰榜/地区榜灰字）只留榜名，全平台同改（ChartsView boardCard 删 subtitle 行）。汽水4榜 pc GET 带网页cookie+ticket-guard 头恒回1000006（日志 colder-log-20261220-130830）；kun侧无凭证实测 /luna/pc/charts/<id> 匿名直接回50首，改匿名取数（不带cookie/guard头）优先、失败落pc路，日志记匿名 http/status_code。
+交付：commit a69fd889，CI 50584728943 success artifact 17349596283；IPA colder-1.0.79-b88.ipa 6,106,268B SHA256 a5629fe0…f29，包名app.sunrise9562.malachite5762、1.0.79 build88，二进制含匿名标记、无巅峰榜/地区榜字样；CNB colder-v1.0.79匿名整包大小/SHA一致；源Pages+raw双路1.0.79 CNB直链（源commit d2b04d06）。
+微信通知：源live后发，prepare failed会话过期未送达，失败件reply-colder-1079.json，只补最新版，需用户微信发消息刷新。
+待真机验：排行榜卡片只剩榜名、汽水4榜详情出歌与第一名封面。静态/CI不是真机验证。

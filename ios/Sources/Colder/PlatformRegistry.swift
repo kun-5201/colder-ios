@@ -174,6 +174,9 @@ final class PlatformRegistry {
     ///    未匹配/超时/报错原因、歌词行数与逐字与否），
     ///    不再静默 continue / try? 吞错。
     func lyrics(for track: Track) async throws -> [LyricLine] {
+        if track.sid.hasPrefix("mod:") {
+            return await ModRuntime.shared.lyrics(for: track)
+        }
         // 歌词来源优先级（设置可排序）：当前平台优先开关开时
         // 当前平台排第一，其余按优先级依次跨平台匹配调取，
         // 优先逐字歌词；指定来源时该平台排第一。
@@ -462,7 +465,10 @@ final class PlatformRegistry {
     }
 
     func streamURL(for track: Track) async throws -> StreamInfo {
-        try await service(for: track.platform).streamURL(for: track)
+        if track.sid.hasPrefix("mod:") {
+            return try await ModRuntime.shared.streamURL(for: track)
+        }
+        return try await service(for: track.platform).streamURL(for: track)
     }
 }
 
