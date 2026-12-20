@@ -131,7 +131,7 @@ final class MembershipStore: ObservableObject {
 
     private func performCheck(_ platform: Platform, generation: Int) async {
         do {
-            let snapshot: MembershipSnapshot
+            var snapshot: MembershipSnapshot
             if platform == .apple {
                 let valid = await AppleMusicAuth.shared.verifySubscription(force: true)
                 snapshot = valid ? .member("订阅有效")
