@@ -117,3 +117,10 @@ v1.0.75已上源后用户纠正删视频是deadman、配置误删，v1.0.76同�
 交付v1.0.76：commit a75b5f3d，CI 50577085416 success artifact 17345813177；IPA colder-1.0.76-b85.ipa 6,044,207B SHA256 c06a1d75…38337，包名app.sunrise9562.malachite5762；CNB colder-v1.0.76匿名整包大小/SHA一致；源Pages+raw双路1.0.76（源commit 5a35ba21）。
 微信通知prepare failed会话过期未送达，失败件reply-colder-1076.json，只补最新版。
 待真机验：动态壁纸各处、我的页配置齐全、等级各平台、足迹官方总时长数值与周月年、加入歌单弹窗出歌单。静态/CI不是真机验证。
+
+## v1.0.77 (build86) QQ等级+足迹官方block解析（2026-12-20 12:14 用户日志）
+日志证据：QQ平台等级 level=0 creator键=空（主页接口creator回空），网易level=9酷狗11正常；网易总时长解析秒=9646779对上截图2679小时，周报告周期秒=45960每日条数=0夜猫子无，键含listenTimeDistributionBlock.durationDetails/achievementTitle、topStyleBlock/topAgeBlock/topLanguageBlock/topSongBlock/topArtistBlock。
+改：QQ等级换音响力接口music.soundPower.SoundPowerSvr/QueryLevelDetailPage（data.powerInfo.level，musicu同会员口径），主页c6兜底，日志记code/powerInfo键。足迹：durationDetails每日（日期条目或纯数组按startTime顺序）、achievementTitle称号、夜猫子占比（文案xx%晚上/circleTimePeriodDurations夜间占比）、topStyle/Age/Language占比递归解析界面显示（网易官方标注），拿不到仍如实标注。
+交付：commit 58012976，CI 50580405658 success artifact 17347925249；IPA colder-1.0.77-b86.ipa 6,061,351B SHA256 8d4a53db…ee94，包名app.sunrise9562.malachite5762、1.0.77 build86，二进制含SoundPowerSvr/QueryLevelDetailPage/achievementTitle标记；CNB colder-v1.0.77匿名整包大小/SHA一致；源Pages+raw双路1.0.77（源commit 3a88deb5）。
+微信通知：源live后发，prepare failed会话过期，失败件reply-colder-1077.json，只补最新版，需用户微信发消息刷新。
+待真机验：QQ等级显示数值、足迹每日柱状/夜猫子/曲风年代语言。静态/CI不是真机验证。

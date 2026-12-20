@@ -222,6 +222,7 @@ struct ListeningStatsView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(Array(topSongs.enumerated()), id: \.offset) { i, song in
+                      Button { playFromStats(song.track, queue: periodTracks) } label: {
                         HStack(spacing: 10) {
                             Text("\(i + 1)")
                                 .foregroundStyle(.red)
@@ -237,6 +238,9 @@ struct ListeningStatsView: View {
                             Text("\(song.plays) 次")
                                 .foregroundStyle(.secondary)
                         }
+                        .contentShape(Rectangle())
+                      }
+                      .buttonStyle(.plain)
                     }
                 }
             }
@@ -247,6 +251,7 @@ struct ListeningStatsView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(Array(topArtists.enumerated()), id: \.offset) { i, artist in
+                      Button { playArtist(artist.name) } label: {
                         HStack {
                             Text("\(i + 1)").foregroundStyle(.red)
                             Text(artist.name).lineLimit(1)
@@ -254,19 +259,23 @@ struct ListeningStatsView: View {
                             Text("\(artist.plays) 次 · \(ListeningSyncStore.formatDuration(artist.seconds))")
                                 .foregroundStyle(.secondary)
                         }
+                        .contentShape(Rectangle())
+                      }
+                      .buttonStyle(.plain)
                     }
                 }
             }
             Section("本\(period.rawValue)唱片墙") {
-                if albumCovers.isEmpty {
+                if albumTracks.isEmpty {
                     Text("本周期暂无唱片记录（自 v1.0.75 起记录）")
                         .font(.custom("Kun2017-Regular", size: 13))
                         .foregroundStyle(.secondary)
                 } else {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4),
                               spacing: 6) {
-                        ForEach(albumCovers, id: \.self) { cover in
-                            AsyncImage(url: URL(string: cover)) { phase in
+                        ForEach(albumTracks, id: \.id) { track in
+                          Button { playFromStats(track, queue: albumTracks) } label: {
+                            AsyncImage(url: track.coverURL) { phase in
                                 switch phase {
                                 case .success(let image):
                                     image.resizable().scaledToFill()
@@ -276,6 +285,8 @@ struct ListeningStatsView: View {
                             }
                             .aspectRatio(1, contentMode: .fill)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
+                          }
+                          .buttonStyle(.plain)
                         }
                     }
                 }
@@ -352,19 +363,41 @@ struct ListeningStatsView: View {
         return PlayHistoryStore.entries(platform: platform, fromDay: r.from, toDay: r.to)
     }
 
-    private var topSongs: [(title: String, artist: String, cover: String?, plays: Int)] {
-        var map: [String: (String, String, String?, Int, Int)] = [:]
+    /// 周期内全部歌曲（去重，按次数/时长排序）：足迹点击播放时整列作队列。
+    private var periodTracks: [Track] {
+        var map: [String: (Track, Int, Int)] = [:]
         for e in periodEntries {
+            guard let p = Platform(rawValue: e.platform) else { continue }
             let k = "\(e.platform):\(e.sid)"
-            var cur = map[k] ?? (e.title, e.artist, e.cover, 0, 0)
-            cur.3 += e.plays; cur.4 += e.seconds
-            if cur.2 == nil { cur.2 = e.cover }
+            var cur = map[k] ?? (Track(sid: e.sid, platform: p, title: e.title,
+                                       artist: e.artist, album: e.album,
+                                       coverURL: e.cover.flatMap(URL.init(string:))), 0, 0)
+            cur.1 += e.plays; cur.2 += e.seconds
+            if cur.0.coverURL == nil { cur.0.coverURL = e.cover.flatMap(URL.init(string:)) }
             map[k] = cur
         }
-        return map.values
-            .sorted { ($0.3, $0.4) > ($1.3, $1.4) }
-            .prefix(3)
-            .map { (title: $0.0, artist: $0.1, cover: $0.2, plays: $0.3) }
+        return map.values.sorted { ($0.1, $0.2) > ($1.1, $1.2) }.map(\.0)
+    }
+
+    private var topSongs: [(title: String, artist: String, cover: String?, plays: Int, track: Track)] {
+        var plays: [String: Int] = [:]
+        for e in periodEntries { plays["\(e.platform):\(e.sid)", default: 0] += e.plays }
+        return periodTracks.prefix(3).map {
+            (title: $0.title, artist: $0.artist, cover: $0.coverURL?.absoluteString,
+             plays: plays[$0.id] ?? 0, track: $0)
+        }
+    }
+
+    private func playFromStats(_ track: Track, queue: [Track]) {
+        AppLog.info("听歌足迹", "点击播放 《\(track.title)》 平台=\(track.platform.displayName) 队列=\(queue.count)首")
+        ColderState.shared.player.play(track, queue: queue.isEmpty ? [track] : queue)
+    }
+
+    /// 音乐人点击：播该音乐人本周期歌曲（整列作队列）。
+    private func playArtist(_ name: String) {
+        let queue = periodTracks.filter { $0.artist == name }
+        guard let first = queue.first else { return }
+        playFromStats(first, queue: queue)
     }
 
     private var topArtists: [(name: String, plays: Int, seconds: Int)] {
@@ -380,13 +413,14 @@ struct ListeningStatsView: View {
             .map { $0 }
     }
 
-    private var albumCovers: [String] {
+    /// 唱片墙歌曲（封面去重）：点封面播该歌，整墙作队列。
+    private var albumTracks: [Track] {
         var seen = Set<String>()
-        var out: [String] = []
-        for e in periodEntries.sorted(by: { $0.seconds > $1.seconds }) {
-            guard let cover = e.cover, !seen.contains(cover) else { continue }
+        var out: [Track] = []
+        for track in periodTracks {
+            guard let cover = track.coverURL?.absoluteString, !seen.contains(cover) else { continue }
             seen.insert(cover)
-            out.append(cover)
+            out.append(track)
             if out.count >= 16 { break }
         }
         return out
