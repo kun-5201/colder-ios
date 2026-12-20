@@ -10,14 +10,12 @@ import UIKit
 /// 下一首/队列。无广告、无会员条，不多加。
 struct PlayerView: View {
     @EnvironmentObject private var state: ColderState
-    var body: some View { PlayerContentView(engine: state.player, platforms: state.platforms, wallpapers: state.wallpapers) }
+    var body: some View { PlayerContentView(engine: state.player, platforms: state.platforms) }
 }
 
 private struct PlayerContentView: View {
     @ObservedObject var engine: PlaybackStore
     let platforms: PlatformRegistry
-    /// 首页壁纸池（仅作数据传入，播放器背景不取其海报）。
-    var wallpapers: [WallpaperVideo] = []
     @Environment(\.dismiss) private var dismiss
     @StateObject private var bridge = StageBridge()
     @State private var showQueue = false
@@ -41,11 +39,11 @@ private struct PlayerContentView: View {
     @State private var artistPhotoURL: URL?
     /// 播放器背景：静态壁纸（竖屏优先竖屏壁纸池，全屏完整
     /// 显示不裁剪，现有横屏池兜底）。
-    @State private var haoStatic: WallpaperVideo?
+    @State private var haoStatic: WallpaperImage?
     @State private var haoStaticTrackKey = ""
     /// 正在取壁纸的歌曲 id：同歌并发调用直接复用，不重复取。
     @State private var haoStaticLoadingKey = ""
-    /// 壁纸全源已确认拿不到才退封面垫底。
+    /// 静态池拿不到才退封面垫底。
     @State private var haoStaticFailed = false
     @State private var usedHaoStatic: Set<URL> = []
     @State private var playerLandscape = false
@@ -311,14 +309,14 @@ private struct PlayerContentView: View {
                 haoStatic = picked
                 haoStaticTrackKey = key
                 haoStaticFailed = false
-                AppLog.info("播放页", "背景用壁纸 来源=\(WallpaperService.staticSourceKey(host: picked.posterURL?.host ?? picked.url.host)) 像素=\(picked.width)x\(picked.height) 复用=新取")
+                AppLog.info("播放页", "背景用静态图 来源=CNB静态池 像素=\(picked.width)x\(picked.height) 复用=新取")
             } else {
                 // 全源失败：有上一张壁纸就继续用它垫底，没有才
                 // 退封面；背景只用壁纸。
                 haoStaticFailed = haoStatic == nil
                 AppLog.warn("播放页", haoStatic == nil
-                    ? "壁纸全源拿不到，背景退封面垫底"
-                    : "新壁纸拿不到，继续用上一张壁纸垫底")
+                    ? "静态图拿不到，背景退封面垫底"
+                    : "新静态图拿不到，继续用上一张静态图垫底")
             }
         }
     }

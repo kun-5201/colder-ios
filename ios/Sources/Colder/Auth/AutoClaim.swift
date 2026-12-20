@@ -1,37 +1,24 @@
 import Foundation
 import Combine
 
-// MARK: - 自动领取（2026-12-19 用户定：合并成一个功能）
-//
-// 酷狗概念版听歌领会员 + 网易云签到合并为一个「自动领取」：
-// 一个开关（默认开，「我的」自动领取区可关）、打开软件自动执行两项，
-// 状态集中在「我的」自动领取区一处显示，不再两个分散开关。
-// 未登录/未达标/今日已领/已签都静默跳过，只记日志不打扰。
+// MARK: - 自动领取（后台自动，无入口）
+// 酷狗概念版听歌领会员 + 网易云签到：打开软件自动执行，
+// 播放达标也触发（KugouConceptVipStore）。「我的」页入口
+// 已按用户 2026-12-20 定删除，只留我的下载/日志/关于；
+// 领取逻辑保留后台自动，无开关、无手动入口，恒开。
+// 未登录/未达标/今日已领/已签都静默跳过，只记日志。
 
 @MainActor
 final class AutoClaimStore: ObservableObject {
     static let shared = AutoClaimStore()
-    private init() {
-        // 未设置过=默认开；用户关过则保留关。
-        enabled = UserDefaults.standard.object(forKey: "colder.autoClaim.enabled") as? Bool ?? true
-    }
+    private init() {}
 
-    @Published private(set) var enabled: Bool
+    /// 恒开：入口已删，不再有开关可关。
+    var enabled: Bool { true }
 
-    func setEnabled(_ on: Bool) {
-        enabled = on
-        UserDefaults.standard.set(on, forKey: "colder.autoClaim.enabled")
-        AppLog.info("自动领取", "开关=\(on ? "开" : "关")（概念版领会员+网易签到共用）")
-        if on { runAll(reason: "打开自动领取开关") }
-    }
-
-    /// 打开软件/打开开关时两项一起自动执行。
+    /// 打开软件时两项一起自动执行。
     func runAll(reason: String) {
-        guard enabled else {
-            AppLog.info("自动领取", "跳过（\(reason)）：开关已关")
-            return
-        }
-        AppLog.info("自动领取", "自动执行（\(reason)）：概念版领会员 + 网易签到")
+        AppLog.info("自动领取", "后台自动执行（\(reason)）：概念版领会员 + 网易签到（无入口）")
         KugouConceptVipStore.shared.maybeAutoClaim(reason: reason)
         NeteaseAutoSignStore.shared.runIfNeeded(reason: reason)
     }

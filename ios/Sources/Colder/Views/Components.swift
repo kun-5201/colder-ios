@@ -410,7 +410,7 @@ actor CoverCacheLoader {
             AppLog.debug("缓存", "封面缓存命中 \(AppLog.safeURL(url))")
             return img
         }
-        // 本地文件（竖屏壁纸落盘图/抽帧）直接读盘降采样：
+        // 本地文件（静态壁纸落盘图）直接读盘降采样：
         // 旧版把 file:// 当网络请求，URLSession 回包无 HTTP
         // 状态码被判失败，缓存壁纸永远显示不出来（真机日志
         // player-static/portrait-*.jpg 加载失败退垫底图）。
@@ -421,7 +421,7 @@ actor CoverCacheLoader {
                 failedUntil.removeValue(forKey: url)
                 return img
             }
-            // 坏文件删掉，下次调取重新下载/抽帧，不反复撞坏图。
+            // 坏文件删掉，下次调取重新下载，不反复撞坏图。
             try? FileManager.default.removeItem(at: url)
             AppLog.warn("壁纸", "本地壁纸文件读失败或解码失败已删除 \(url.lastPathComponent)")
             return nil
@@ -437,10 +437,6 @@ actor CoverCacheLoader {
                 if attempt > 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
                 do {
                     var req = URLRequest(url: candidate); req.timeoutInterval = 15
-                    if let h = candidate.host, h.hasSuffix("looksets.com") {
-                        req.setValue("https://www.looksets.com/", forHTTPHeaderField: "Referer")
-                        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-                    }
                     let (data, response) = try await URLSession.shared.data(for: req)
                     let http = (response as? HTTPURLResponse)?.statusCode ?? 0
                     if http == 200, let img = Self.downsampled(data, maxPixel: maxPixel) {

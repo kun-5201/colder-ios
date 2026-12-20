@@ -187,7 +187,7 @@ struct PlaybackMemorySnapshot: Codable {
 /// 取不到停住并把原因写进 `errorMessage`，不编假地址、不静默跳歌。
 ///
 /// 切歌换壁纸：手动下一首、手动上一首、歌自然播完三条路都先调
-/// `onTrackChanged`（state 接上后换壁纸视频）再切歌；上一首点一次
+/// `onTrackChanged`（state 接上后换静态图）再切歌；上一首点一次
 /// 直接切上一首（不先重播本首），顺序到底停住不算切歌、不换壁纸。
 @MainActor
 final class PlaybackStore: ObservableObject {
@@ -216,7 +216,7 @@ final class PlaybackStore: ObservableObject {
     private var roamRefilling = false
     private var roamSession = 0
 
-    /// 切歌的回调（state 接上后换壁纸视频）：手动下一首、手动上一首、
+    /// 切歌的回调（state 接上后换静态图）：手动下一首、手动上一首、
     /// 歌自然播完三条路各调一次；同一条换壁纸路径，不要另写一套。
     var onTrackChanged: (() -> Void)?
 
