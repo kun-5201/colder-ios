@@ -49,6 +49,8 @@ struct ModManageView: View {
     // MARK: 市场（逐个浏览，点哪个装哪个）
     private var filtered: [CatalogMod] {
         store.catalog.filter { m in
+            // 手机用不了的（纯桌面 main、无 client）不显示
+            m.hasClient != false &&
             (category == "all" || m.category == category) &&
             (query.isEmpty || m.name.localizedCaseInsensitiveContains(query) ||
              (m.description ?? "").localizedCaseInsensitiveContains(query))
@@ -82,10 +84,14 @@ struct ModManageView: View {
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.name).font(.headline)
-                            Text("\(item.version) · \(item.author ?? "") · \(item.download.size / 1024) KB\(item.hasMain == true ? " · 含 main" : "")")
+                            Text("\(item.version) · \(item.author ?? "") · \(item.download.size / 1024) KB")
                                 .font(.caption).foregroundStyle(.secondary)
                             Text(item.description ?? "")
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                            if item.hasMain == true {
+                                Text("含桌面主进程，手机上该部分不可用")
+                                    .font(.caption2).foregroundStyle(.orange)
+                            }
                             if let perms = item.permissions, !perms.isEmpty {
                                 Text("权限：\(perms.joined(separator: "、"))")
                                     .font(.caption2).foregroundStyle(.orange)
