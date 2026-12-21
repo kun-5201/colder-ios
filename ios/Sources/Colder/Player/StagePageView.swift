@@ -81,29 +81,6 @@ struct StagePageView: View {
                 }
 
                 if showPicker || showSettings {
-                    if let controllerWallpaper {
-                        // 全屏填满无模糊边：海报与视频都填满。
-                        if let posterURL = controllerWallpaper.posterURL {
-                            CachedCoverImage(url: posterURL, maxPixel: 1280,
-                                             fitWhole: false)
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .clipped()
-                                .ignoresSafeArea()
-                                .allowsHitTesting(false)
-                        }
-                        LoopingVideoView(url: controllerWallpaper.url, onFailed: {
-                            AppLog.warn("壁纸", "控制器哲风壁纸播放失败，换下一条")
-                            usedControllerWallpapers.insert(controllerWallpaper.url)
-                            loadControllerWallpaper(landscape: isLandscape, surfaceAspect: Double(geo.size.width / max(geo.size.height, 1)))
-                        }, fillCard: true)
-                        .id(controllerWallpaper.url)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                        Color.black.opacity(0.45).ignoresSafeArea()
-                            .allowsHitTesting(false)
-                    }
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture { closePanels() }
@@ -116,7 +93,7 @@ struct StagePageView: View {
                     Spacer()
                     // 504 气泡本身就是歌词，左下再显示一遍重复且白底看不见，
                     // 504 时隐藏左下歌词（其余舞台保留深色底可读版）。
-                    if hudVisible && bridge.currentForm.formId != "504" {
+                    if hudVisible && bridge.currentForm.formId != "504" && modStore.stageModId.isEmpty {
                         bottomCaption(geo: geo)
                         Spacer().frame(height: geo.size.height * 0.18)
                     }

@@ -71,8 +71,16 @@ final class ModRuntime: NSObject, ObservableObject {
         let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
         return String(data: data, encoding: .utf8) ?? "{}"
     }
+    private var lastStateSig = ""
     func pushState(to wv: WKWebView?) {
         guard let wv else { return }
+        if let p = player {
+            let sig = "\(p.currentTrack?.id ?? "-")|\(p.lyrics.count)"
+            if sig != lastStateSig {
+                lastStateSig = sig
+                AppLog.info("模组", "歌词下发 条数=\(p.lyrics.count) 当前行=\(p.currentLyricIndex) 歌=\(p.currentTrack?.title ?? "无")")
+            }
+        }
         wv.evaluateJavaScript("window.__colderState && window.__colderState(\(stateJSON()))")
     }
 
