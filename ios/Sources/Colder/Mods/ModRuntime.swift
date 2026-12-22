@@ -51,37 +51,73 @@ final class ModRuntime: NSObject, ObservableObject {
 
     // MARK: 状态下发（歌词/播放）
     func stateJSON() -> String {
-        guard let p = player else { return "{}" }
+        // 数值一律清洗：NaN/Inf 进 JSONSerialization 会让整个状态
+        // 序列化失败、退回 {}，模组拿到空歌词永久不显示。
+        func num(_ v: Double, _ fallback: Double = 0) -> Double {
+            v.isFinite ? v : fallback
+        }
+        guard let p = player else {
+            return #"{"song":{},"coverUrl":"","lines":[],"lineIndex":-1,"time":0,"duration":0,"playing":false}"#
+        }
         let lines: [[String: Any]] = p.lyrics.enumerated().map { i, l in
-            let end = i + 1 < p.lyrics.count ? p.lyrics[i + 1].time : l.time + 5
-            return ["fullText": l.text, "text": l.text, "startTime": l.time, "endTime": end,
-                    "translation": l.translation,
-                    "words": l.words.map { ["text": $0.text, "startTime": $0.start, "endTime": $0.start + $0.duration] }]
+            let start = num(l.time)
+            var end = i + 1 < p.lyrics.count ? num(p.lyrics[i + 1].time, start + 5) : start + 5
+            if end <= start { end = start + 3 }
+            var words: [[String: Any]] = l.words.compactMap { w in
+                let ws = num(w.start, start)
+                var we = num(w.start + w.duration, ws + 0.3)
+                if we <= ws { we = ws + 0.3 }
+                return w.text.isEmpty ? nil
+                    : ["text": w.text, "startTime": ws, "endTime": we]
+            }
+            // 照 Folia：行级歌词没有逐字时补整行一个 word，
+            // 只认 words 的模组才有字可画。
+            if words.isEmpty, !l.text.isEmpty {
+                words = [["text": l.text, "startTime": start, "endTime": end]]
+            }
+            var line: [String: Any] = [
+                "id": "line-\(i)", "fullText": l.text, "text": l.text,
+                "startTime": start, "endTime": end, "words": words,
+                "renderHints": [String: Any](),
+            ]
+            if !l.translation.isEmpty { line["translation"] = l.translation }
+            return line
         }
         let t = p.currentTrack
         let obj: [String: Any] = [
             "song": t.map { ["id": $0.sid, "title": $0.title, "artist": $0.artist,
-                             "album": $0.album, "source": $0.platform.rawValue] } ?? [:],
+                             "album": $0.album, "source": $0.platform.rawValue,
+                             "ref": $0.sid] } ?? [:],
             "coverUrl": t?.coverURL?.absoluteString ?? "",
             "lines": lines,
             "lineIndex": p.currentLyricIndex,
-            "time": p.currentTime, "duration": p.duration,
+            "time": num(p.currentTime), "duration": num(p.duration),
             "playing": p.isPlaying,
         ]
-        let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
-        return String(data: data, encoding: .utf8) ?? "{}"
+        do {
+            let data = try JSONSerialization.data(withJSONObject: obj)
+            return String(data: data, encoding: .utf8) ?? "{}"
+        } catch {
+            AppLog.error("模组", "状态序列化失败 \(error.localizedDescription) 歌词条数=\(p.lyrics.count)")
+            return #"{"song":{},"coverUrl":"","lines":[],"lineIndex":-1,"time":0,"duration":0,"playing":false}"#
+        }
     }
     private var lastStateSig = ""
+    private var statePushErrorLogged = false
     func pushState(to wv: WKWebView?) {
         guard let wv else { return }
         if let p = player {
-            let sig = "\(p.currentTrack?.id ?? "-")|\(p.lyrics.count)"
+            let sig = "\(p.currentTrack?.id ?? "-")|\(p.lyrics.count)|\(p.lyrics.first?.text ?? "")"
             if sig != lastStateSig {
                 lastStateSig = sig
                 AppLog.info("模组", "歌词下发 条数=\(p.lyrics.count) 当前行=\(p.currentLyricIndex) 歌=\(p.currentTrack?.title ?? "无")")
             }
         }
-        wv.evaluateJavaScript("window.__colderState && window.__colderState(\(stateJSON()))")
+        wv.evaluateJavaScript("window.__colderState && window.__colderState(\(stateJSON()))") { [weak self] _, error in
+            guard let error, let self, !self.statePushErrorLogged else { return }
+            self.statePushErrorLogged = true
+            AppLog.error("模组", "状态下发 JS 失败 \(error.localizedDescription)")
+        }
     }
 
     // MARK: 音源模组调用（搜索/取链/歌词/登录）
