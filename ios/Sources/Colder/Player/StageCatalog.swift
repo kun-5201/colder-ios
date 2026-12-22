@@ -29,6 +29,7 @@ enum StageCatalog {
         StageForm(formId: "020", name: "网格地平线", desc: "字是一叠立在网格上的灯柱，被一道扫描前沿逐个点亮", fileName: "020-grid-horizon-lyrics.html"),
         StageForm(formId: "027", name: "代码雨", desc: "雨不是背景，雨是光栅写入器", fileName: "027-code-rain-lyrics.html"),
         StageForm(formId: "519", name: "琉璃幻境", desc: "极光流体着色器与水晶折射消散的梦境", fileName: "519-prism-euphoria.html"),
+        StageForm(formId: "imessage", name: "iMessage", desc: "输入框逐字打当前句，整句显示完发送成气泡", fileName: nil),
         StageForm(formId: "664", name: "歌词散字", desc: "当前行逐字淡入、按行种子散开满屏：大号行楷白字与淡紫蓝字，背景是当前歌封面压暗铺底", fileName: "664-lyric-scatter.html"),
     ]
 
@@ -38,6 +39,7 @@ enum StageCatalog {
 
     /// 该形态能不能播（文件在 bundle 里）。
     static func isAvailable(_ form: StageForm) -> Bool {
+        if form.formId == "imessage" { return true }
         guard let fileName = form.fileName else { return false }
         return Bundle.main.url(forResource: fileName, withExtension: nil, subdirectory: "stages") != nil
     }

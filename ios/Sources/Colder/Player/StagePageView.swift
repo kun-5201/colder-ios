@@ -66,8 +66,14 @@ struct StagePageView: View {
             let isLandscape = geo.size.width > geo.size.height
             ZStack {
                 Color.black.ignoresSafeArea()
-                if stageEnabled && !modStore.stageModId.isEmpty {
+                if stageEnabled && modStore.stageModId == "lizi-imessage-504" {
+                    IMessageStageView(engine: engine)
+                        .ignoresSafeArea()
+                } else if stageEnabled && !modStore.stageModId.isEmpty {
                     ModStageView(modId: modStore.stageModId)
+                        .ignoresSafeArea()
+                } else if stageEnabled && bridge.currentForm.formId == "imessage" {
+                    IMessageStageView(engine: engine)
                         .ignoresSafeArea()
                 } else if stageEnabled && !bridge.currentForm.isClassic {
                     StageWebView(bridge: bridge)

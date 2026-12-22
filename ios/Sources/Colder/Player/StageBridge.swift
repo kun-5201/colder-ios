@@ -165,7 +165,7 @@ final class StageBridge: NSObject, ObservableObject {
         lastInitSig = ""
         lastLyricIndex = -1
         loadSettings()
-        loadCurrentFile()
+        if form.formId != "imessage" { loadCurrentFile() }
     }
 
     /// 当前形态文件的 bundle URL（file://）。
