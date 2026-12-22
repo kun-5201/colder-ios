@@ -83,7 +83,7 @@ struct ModManageView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(item.name).font(.headline)
+                            Text(item.displayName).font(.headline)
                             Text("\(item.version) · \(item.author ?? "") · \(item.download.size / 1024) KB")
                                 .font(.caption).foregroundStyle(.secondary)
                             Text(item.description ?? "")
@@ -139,7 +139,7 @@ struct ModManageView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(mod.manifest.name).font(.headline)
+                            Text(mod.displayName).font(.headline)
                             Text("\(mod.manifest.version) · \(mod.category)\(runtime.loadReport[mod.id].map { " · \($0 == "ok" ? "加载成功" : $0)" } ?? "")")
                                 .font(.caption).foregroundStyle(.secondary)
                         }

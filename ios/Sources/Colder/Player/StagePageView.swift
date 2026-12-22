@@ -240,7 +240,7 @@ struct StagePageView: View {
                             Image(systemName: "puzzlepiece.extension")
                                 .font(.custom("Kun2017-Regular", size: 13))
                                 .foregroundStyle(.purple)
-                            Text(mod.manifest.name)
+                            Text(mod.displayName)
                                 .font(.custom("Kun2017-Regular", size: 15))
                                 .foregroundStyle(isCurrent ? .white : .white.opacity(0.78))
                                 .lineLimit(1)
@@ -260,7 +260,7 @@ struct StagePageView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(mod.manifest.name + (isCurrent ? "，当前舞台" : ""))
+                    .accessibilityLabel(mod.displayName + (isCurrent ? "，当前舞台" : ""))
                 }
             }
             .padding(8)

@@ -34,8 +34,13 @@ struct InstalledMod: Codable, Identifiable, Hashable {
     var installedAt: Date
     var id: String { manifest.id }
     var dirName: String { manifest.id }
+    /// 显示名：用户定「已发送」改叫 iMessage（模组原名不改，只改显示）。
+    var displayName: String { manifest.id == "lizi-imessage-504" ? "iMessage" : manifest.name }
 }
 
+extension CatalogMod {
+    var displayName: String { id == "lizi-imessage-504" ? "iMessage" : name }
+}
 struct CatalogMod: Decodable, Identifiable, Hashable {
     var id: String
     var name: String
