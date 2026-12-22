@@ -42,18 +42,20 @@ struct IMessageStageView: View {
     }
 
     var body: some View {
+        GeometryReader { geo in
+        let landscape = geo.size.width > geo.size.height
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .trailing, spacing: 8) {
                         ForEach(Array(sentLines.enumerated()), id: \.offset) { _, line in
-                            bubble(line.text)
+                            bubble(line.text, maxWidth: landscape ? 520 : 300)
                         }
                         Color.clear.frame(height: 1).id("imessage-bottom")
                     }
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.horizontal, 16)
-                    .padding(.top, 90)
+                    .padding(.top, landscape ? 76 : 90)
                     .padding(.bottom, 12)
                 }
                 .onChange(of: currentIndex) { _ in
@@ -65,10 +67,12 @@ struct IMessageStageView: View {
             }
             inputBar
         }
+        .frame(width: geo.size.width, height: geo.size.height)
+        }
         .background(Color.white)
     }
 
-    private func bubble(_ text: String) -> some View {
+    private func bubble(_ text: String, maxWidth: CGFloat) -> some View {
         Text(text)
             .font(.system(size: 17))
             .foregroundStyle(.white)
@@ -76,7 +80,7 @@ struct IMessageStageView: View {
             .padding(.vertical, 9)
             .background(Color(red: 0.04, green: 0.52, blue: 1.0),
                         in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .frame(maxWidth: 300, alignment: .trailing)
+            .frame(maxWidth: maxWidth, alignment: .trailing)
             .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 

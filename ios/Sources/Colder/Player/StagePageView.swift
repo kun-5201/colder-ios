@@ -99,7 +99,7 @@ struct StagePageView: View {
                     Spacer()
                     // 504 气泡本身就是歌词，左下再显示一遍重复且白底看不见，
                     // 504 时隐藏左下歌词（其余舞台保留深色底可读版）。
-                    if hudVisible && bridge.currentForm.formId != "504" && modStore.stageModId.isEmpty {
+                    if hudVisible && bridge.currentForm.formId != "504" && bridge.currentForm.formId != "imessage" && modStore.stageModId.isEmpty {
                         bottomCaption(geo: geo)
                         Spacer().frame(height: geo.size.height * 0.18)
                     }
