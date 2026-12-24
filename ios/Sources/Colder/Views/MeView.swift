@@ -42,286 +42,126 @@ struct MeView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    ForEach(loginPlatforms) { platform in
-                        Button { tapAccount(platform) } label: {
-                            accountRow(platform)
-                        }
-                        .buttonStyle(.plain)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            if state.auth.isLoggedIn(platform) {
-                                Button("退出登录", role: .destructive) {
-                                    ColderCredentialBridge.logout(platform, auth: state.auth)
-                                }
-                            }
-                        }
+                NavigationLink {
+                    List {
+                            accountSection
                     }
-                } header: {
-                    Text("账号 · 已登录 \(loggedInCount) / \(loginPlatforms.count) 个平台")
-                } footer: {
-                    Text("点一行登录该平台账号；已登录的点开看账号信息，左滑也可退出登录。")
-                }
-
-                Section {
-                    NavigationLink {
-                        ListeningStatsView(platform: nil)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "chart.bar")
-                                .foregroundStyle(.red)
-                            Text("听歌足迹")
-                            Spacer()
-                            Text(ListeningSyncStore.formatDuration(
-                                Platform.accountPlatforms.reduce(0) {
-                                    $0 + ListeningSyncStore.totalSeconds($1)
-                                }))
+                    .navigationTitle("账号")
+                    .withMiniPlayerBar()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.crop.circle").foregroundStyle(.teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("账号")
+                            Text("已登录 \(loggedInCount) / \(loginPlatforms.count) 个平台")
+                                .font(.custom("Kun2017-Regular", size: 12))
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
-
-                Section {
-                    Toggle("自动领取", isOn: Binding(
-                        get: { autoClaim.enabled },
-                        set: { autoClaim.setEnabled($0) }))
-                    conceptVipRows
-                    neteaseSignRows
-                } header: {
-                    Text("自动领取")
-                } footer: {
-                    Text("一个开关管全部：打开软件自动领取，关时点每项按钮手动领取，全部在 colder 内完成不跳转官方。当天已领/已签不重复，未登录跳过。")
-                }
-
-                Section {
-                    // 网盘保留有接口的网易/酷狗/QQ（概念版只登录领会员，不进网盘）；
-                    // 汽水/波点没有接口，入口删除不显示（用户 2026-12-12 定）。
-                    ForEach(loginPlatforms.filter { CloudDiskResolver.supports($0) }) { platform in
-                        NavigationLink {
-                            CloudDiskView(platform: platform)
-                        } label: {
-                            cloudRow(platform)
-                        }
+                NavigationLink {
+                    List {
+                            footprintSection
+                            claimSection
                     }
-                } header: {
-                    Text("网盘")
-                } footer: {
-                    Text("网易/酷狗/QQ 登录后可看云盘里的歌并播放；官方取链失败时也会先到云盘里找这首歌。")
-                }
-
-                Section {
-                    NavigationLink {
-                        LXSourceManageView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "snowflake")
-                                .foregroundStyle(.teal)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("落雪自定义源")
-                                Text("管理自定义音源")
-                                    .font(.custom("Kun2017-Regular", size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("音源")
-                }
-
-                Section {
-                    NavigationLink {
-                        ModManageView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "puzzlepiece.extension")
-                                .foregroundStyle(.purple)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("模组")
-                                Text("模组市场 · 歌词动画 / 音源，自己挑着装")
-                                    .font(.custom("Kun2017-Regular", size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("模组")
-                }
-
-                Section {
-                    NavigationLink {
-                        AudioQualityPickerView(selection: $audioQuality) { quality in
-                            AudioQuality.select(quality, source: "我的-默认音质")
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "waveform")
-                                .foregroundStyle(.teal)
-                            Text("默认音质")
-                            Spacer()
-                            Text(audioQuality.displayName)
+                    .navigationTitle("听歌与领取")
+                    .withMiniPlayerBar()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "gift").foregroundStyle(.teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("听歌与领取")
+                            Text("听歌足迹 · 自动领取")
+                                .font(.custom("Kun2017-Regular", size: 12))
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Toggle("播放记忆", isOn: $playbackMemory)
-                        .onChange(of: playbackMemory) { state.player.setPlaybackMemoryEnabled($0) }
-                } header: {
-                    Text("播放")
-                } footer: {
-                    Text("之后取链的歌按这一档；播放器里切音质会让当前歌按新档重新取链。播放记忆记住上次歌曲、队列、进度和模式，重启后暂停待播，点播放续播；关掉会清除记忆。")
                 }
-
-                Section {
-                    ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in
-                        Button {
-                            state.player.setSleepTimer(minutes: minutes)
-                        } label: {
-                            HStack {
-                                Text("\(minutes) 分钟后关闭")
-                                Spacer()
-                                if let deadline = state.player.sleepDeadline,
-                                   abs(deadline.timeIntervalSinceNow - Double(minutes) * 60) < 90 {
-                                    Text("剩余 \(max(0, Int(deadline.timeIntervalSinceNow / 60))) 分钟")
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+                NavigationLink {
+                    List {
+                            cloudSection
                     }
-                    Button {
-                        state.player.setSleepAfterCurrent()
-                    } label: {
-                        HStack {
-                            Text("播完当前歌曲关闭")
-                            Spacer()
-                            if state.player.sleepAfterCurrent {
-                                Text("已设定").foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    if state.player.sleepDeadline != nil || state.player.sleepAfterCurrent {
-                        Button("取消定时关闭", role: .destructive) {
-                            state.player.cancelSleepTimer()
-                        }
-                    }
-                } header: {
-                    Text("定时关闭")
-                }
-
-                Section {
-                    Picker("歌词系统", selection: $lyricStyle) {
-                        Text("AMLL 逐字").tag("amll")
-                        Text("默认").tag("default")
-                    }
-                    .onChange(of: lyricStyle) { LyricsSettings.style = $0 }
-                    Toggle("逐字歌词", isOn: $lyricWord)
-                        .onChange(of: lyricWord) { LyricsSettings.wordEnabled = $0 }
-                    Toggle("翻译行", isOn: $lyricTranslation)
-                        .onChange(of: lyricTranslation) { LyricsSettings.translationEnabled = $0 }
-                    Toggle("当前平台优先", isOn: $lyricCurrentFirst)
-                        .onChange(of: lyricCurrentFirst) { LyricsSettings.currentFirst = $0 }
-                    ForEach(lyricPriority, id: \.self) { raw in
-                        Text(Platform.allCases.first(where: { $0.rawValue == raw })?.displayName ?? raw)
-                    }
-                    .onMove { from, to in
-                        lyricPriority.move(fromOffsets: from, toOffset: to)
-                        LyricsSettings.priority = lyricPriority
-                        AppLog.info("歌词", "来源优先级=\(lyricPriority.joined(separator: ">"))")
-                    }
-                } header: {
-                    HStack {
-                        Text("歌词设置（来源优先级长按拖动排序）")
-                        Spacer()
-                        EditButton()
-                    }
-                }
-
-                Section {
-                    NavigationLink {
-                        DownloadsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "arrow.down.circle")
-                                .foregroundStyle(.teal)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("下载")
-                                Text("已下载歌曲、导出到文件")
-                                    .font(.custom("Kun2017-Regular", size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text("\(DownloadStore.shared.records.count) 首")
+                    .navigationTitle("网盘")
+                    .withMiniPlayerBar()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "icloud").foregroundStyle(.teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("网盘")
+                            Text("网易 / 酷狗 / QQ 云盘")
+                                .font(.custom("Kun2017-Regular", size: 12))
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    NavigationLink {
-                        DownloadQualityPickerView { _ in }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "waveform")
-                                .foregroundStyle(.teal)
-                            Text("下载音质")
-                            Spacer()
-                            Text(DownloadQualitySettings.displayName)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } header: {
-                    Text("下载")
-                } footer: {
-                    Text("播放页点下载的歌在这里，可单首导出或批量打包导出。下载音质与播放音质分开存，默认最高可得，拿不到逐档往下并显示实际档。Apple Music 整首是 DRM，不能下载导出。")
                 }
-
-                Section {
-                    Toggle("缓存", isOn: $cacheEnabled)
-                        .onChange(of: cacheEnabled) { ColderDiskCache.setEnabled($0) }
-                    Picker("缓存上限", selection: $cacheLimitMB) {
-                        ForEach(ColderDiskCache.limitOptionsMB, id: \.self) { mb in
-                            Text(ColderDiskCache.limitText(mb)).tag(mb)
+                NavigationLink {
+                    List {
+                            lxSection
+                            modSection
+                    }
+                    .navigationTitle("音源与模组")
+                    .withMiniPlayerBar()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "puzzlepiece.extension").foregroundStyle(.teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("音源与模组")
+                            Text("落雪自定义源 · 模组市场")
+                                .font(.custom("Kun2017-Regular", size: 12))
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .onChange(of: cacheLimitMB) { mb in
-                        ColderDiskCache.setLimitMB(mb)
-                        cacheBytes = ColderDiskCache.totalBytes()
-                    }
-                    HStack {
-                        Text("当前占用")
-                        Spacer()
-                        Text(ColderDiskCache.formatBytes(cacheBytes))
-                            .foregroundStyle(.secondary)
-                    }
-                    Button("清理缓存", role: .destructive) {
-                        ColderDiskCache.clearAll()
-                        cacheBytes = ColderDiskCache.totalBytes()
-                    }
-                } header: {
-                    Text("缓存")
-                } footer: {
-                    Text("播过的歌曲和封面自动缓存；上限档位照 lizikun，超限按最久未用自动清理。清理缓存不会删除「下载」里的歌曲。")
                 }
-
-                Section {
-                    NavigationLink {
-                        LogView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "doc.text.magnifyingglass")
+                NavigationLink {
+                    List {
+                            playbackSection
+                            sleepSection
+                            lyricsSection
+                    }
+                    .navigationTitle("播放与歌词")
+                    .withMiniPlayerBar()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "play.circle").foregroundStyle(.teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("播放与歌词")
+                            Text("音质 · 定时关闭 · 歌词")
+                                .font(.custom("Kun2017-Regular", size: 12))
                                 .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("日志")
-                                Text("查看、复制、导出运行日志")
-                                    .font(.custom("Kun2017-Regular", size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
                         }
                     }
-                    NavigationLink {
-                        AboutView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "info.circle")
+                }
+                NavigationLink {
+                    List {
+                            downloadSection
+                            cacheSection
+                    }
+                    .navigationTitle("下载与缓存")
+                    .withMiniPlayerBar()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.down.circle").foregroundStyle(.teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("下载与缓存")
+                            Text("已下载歌曲 · 缓存上限")
+                                .font(.custom("Kun2017-Regular", size: 12))
                                 .foregroundStyle(.secondary)
-                            Text("关于 colder")
-                            Spacer()
-                            Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
-                                .font(.custom("Kun2017-Regular", size: 13))
+                        }
+                    }
+                }
+                NavigationLink {
+                    List {
+                            logAboutSection
+                    }
+                    .navigationTitle("日志与关于")
+                    .withMiniPlayerBar()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "doc.text").foregroundStyle(.teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("日志与关于")
+                            Text("运行日志 · 关于 colder")
+                                .font(.custom("Kun2017-Regular", size: 12))
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -365,6 +205,316 @@ struct MeView: View {
             lastAccounts = accounts
         }
         .withMiniPlayerBar()
+    }
+
+
+    @ViewBuilder private var accountSection: some View {
+    Section {
+        ForEach(loginPlatforms) { platform in
+            Button { tapAccount(platform) } label: {
+                accountRow(platform)
+            }
+            .buttonStyle(.plain)
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                if state.auth.isLoggedIn(platform) {
+                    Button("退出登录", role: .destructive) {
+                        ColderCredentialBridge.logout(platform, auth: state.auth)
+                    }
+                }
+            }
+        }
+    } header: {
+        Text("账号 · 已登录 \(loggedInCount) / \(loginPlatforms.count) 个平台")
+    } footer: {
+        Text("点一行登录该平台账号；已登录的点开看账号信息，左滑也可退出登录。")
+    }
+    }
+
+    @ViewBuilder private var footprintSection: some View {
+    Section {
+        NavigationLink {
+            ListeningStatsView(platform: nil)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "chart.bar")
+                    .foregroundStyle(.red)
+                Text("听歌足迹")
+                Spacer()
+                Text(ListeningSyncStore.formatDuration(
+                    Platform.accountPlatforms.reduce(0) {
+                        $0 + ListeningSyncStore.totalSeconds($1)
+                    }))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+    }
+
+    @ViewBuilder private var claimSection: some View {
+    Section {
+        Toggle("自动领取", isOn: Binding(
+            get: { autoClaim.enabled },
+            set: { autoClaim.setEnabled($0) }))
+        conceptVipRows
+        neteaseSignRows
+    } header: {
+        Text("自动领取")
+    } footer: {
+        Text("一个开关管全部：打开软件自动领取，关时点每项按钮手动领取，全部在 colder 内完成不跳转官方。当天已领/已签不重复，未登录跳过。")
+    }
+    }
+
+    @ViewBuilder private var cloudSection: some View {
+    Section {
+        // 网盘保留有接口的网易/酷狗/QQ（概念版只登录领会员，不进网盘）；
+        // 汽水/波点没有接口，入口删除不显示（用户 2026-12-12 定）。
+        ForEach(loginPlatforms.filter { CloudDiskResolver.supports($0) }) { platform in
+            NavigationLink {
+                CloudDiskView(platform: platform)
+            } label: {
+                cloudRow(platform)
+            }
+        }
+    } header: {
+        Text("网盘")
+    } footer: {
+        Text("网易/酷狗/QQ 登录后可看云盘里的歌并播放；官方取链失败时也会先到云盘里找这首歌。")
+    }
+    }
+
+    @ViewBuilder private var lxSection: some View {
+    Section {
+        NavigationLink {
+            LXSourceManageView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "snowflake")
+                    .foregroundStyle(.teal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("落雪自定义源")
+                    Text("管理自定义音源")
+                        .font(.custom("Kun2017-Regular", size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    } header: {
+        Text("音源")
+    }
+    }
+
+    @ViewBuilder private var modSection: some View {
+    Section {
+        NavigationLink {
+            ModManageView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "puzzlepiece.extension")
+                    .foregroundStyle(.purple)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("模组")
+                    Text("模组市场 · 歌词动画 / 音源，自己挑着装")
+                        .font(.custom("Kun2017-Regular", size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    } header: {
+        Text("模组")
+    }
+    }
+
+    @ViewBuilder private var playbackSection: some View {
+    Section {
+        NavigationLink {
+            AudioQualityPickerView(selection: $audioQuality) { quality in
+                AudioQuality.select(quality, source: "我的-默认音质")
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "waveform")
+                    .foregroundStyle(.teal)
+                Text("默认音质")
+                Spacer()
+                Text(audioQuality.displayName)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        Toggle("播放记忆", isOn: $playbackMemory)
+            .onChange(of: playbackMemory) { state.player.setPlaybackMemoryEnabled($0) }
+    } header: {
+        Text("播放")
+    } footer: {
+        Text("之后取链的歌按这一档；播放器里切音质会让当前歌按新档重新取链。播放记忆记住上次歌曲、队列、进度和模式，重启后暂停待播，点播放续播；关掉会清除记忆。")
+    }
+    }
+
+    @ViewBuilder private var sleepSection: some View {
+    Section {
+        ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in
+            Button {
+                state.player.setSleepTimer(minutes: minutes)
+            } label: {
+                HStack {
+                    Text("\(minutes) 分钟后关闭")
+                    Spacer()
+                    if let deadline = state.player.sleepDeadline,
+                       abs(deadline.timeIntervalSinceNow - Double(minutes) * 60) < 90 {
+                        Text("剩余 \(max(0, Int(deadline.timeIntervalSinceNow / 60))) 分钟")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        Button {
+            state.player.setSleepAfterCurrent()
+        } label: {
+            HStack {
+                Text("播完当前歌曲关闭")
+                Spacer()
+                if state.player.sleepAfterCurrent {
+                    Text("已设定").foregroundStyle(.secondary)
+                }
+            }
+        }
+        if state.player.sleepDeadline != nil || state.player.sleepAfterCurrent {
+            Button("取消定时关闭", role: .destructive) {
+                state.player.cancelSleepTimer()
+            }
+        }
+    } header: {
+        Text("定时关闭")
+    }
+    }
+
+    @ViewBuilder private var lyricsSection: some View {
+    Section {
+        Picker("歌词系统", selection: $lyricStyle) {
+            Text("AMLL 逐字").tag("amll")
+            Text("默认").tag("default")
+        }
+        .onChange(of: lyricStyle) { LyricsSettings.style = $0 }
+        Toggle("逐字歌词", isOn: $lyricWord)
+            .onChange(of: lyricWord) { LyricsSettings.wordEnabled = $0 }
+        Toggle("翻译行", isOn: $lyricTranslation)
+            .onChange(of: lyricTranslation) { LyricsSettings.translationEnabled = $0 }
+        Toggle("当前平台优先", isOn: $lyricCurrentFirst)
+            .onChange(of: lyricCurrentFirst) { LyricsSettings.currentFirst = $0 }
+        ForEach(lyricPriority, id: \.self) { raw in
+            Text(Platform.allCases.first(where: { $0.rawValue == raw })?.displayName ?? raw)
+        }
+        .onMove { from, to in
+            lyricPriority.move(fromOffsets: from, toOffset: to)
+            LyricsSettings.priority = lyricPriority
+            AppLog.info("歌词", "来源优先级=\(lyricPriority.joined(separator: ">"))")
+        }
+    } header: {
+        HStack {
+            Text("歌词设置（来源优先级长按拖动排序）")
+            Spacer()
+            EditButton()
+        }
+    }
+    }
+
+    @ViewBuilder private var downloadSection: some View {
+    Section {
+        NavigationLink {
+            DownloadsView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle")
+                    .foregroundStyle(.teal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("下载")
+                    Text("已下载歌曲、导出到文件")
+                        .font(.custom("Kun2017-Regular", size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("\(DownloadStore.shared.records.count) 首")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        NavigationLink {
+            DownloadQualityPickerView { _ in }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "waveform")
+                    .foregroundStyle(.teal)
+                Text("下载音质")
+                Spacer()
+                Text(DownloadQualitySettings.displayName)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    } header: {
+        Text("下载")
+    } footer: {
+        Text("播放页点下载的歌在这里，可单首导出或批量打包导出。下载音质与播放音质分开存，默认最高可得，拿不到逐档往下并显示实际档。Apple Music 整首是 DRM，不能下载导出。")
+    }
+    }
+
+    @ViewBuilder private var cacheSection: some View {
+    Section {
+        Toggle("缓存", isOn: $cacheEnabled)
+            .onChange(of: cacheEnabled) { ColderDiskCache.setEnabled($0) }
+        Picker("缓存上限", selection: $cacheLimitMB) {
+            ForEach(ColderDiskCache.limitOptionsMB, id: \.self) { mb in
+                Text(ColderDiskCache.limitText(mb)).tag(mb)
+            }
+        }
+        .onChange(of: cacheLimitMB) { mb in
+            ColderDiskCache.setLimitMB(mb)
+            cacheBytes = ColderDiskCache.totalBytes()
+        }
+        HStack {
+            Text("当前占用")
+            Spacer()
+            Text(ColderDiskCache.formatBytes(cacheBytes))
+                .foregroundStyle(.secondary)
+        }
+        Button("清理缓存", role: .destructive) {
+            ColderDiskCache.clearAll()
+            cacheBytes = ColderDiskCache.totalBytes()
+        }
+    } header: {
+        Text("缓存")
+    } footer: {
+        Text("播过的歌曲和封面自动缓存；上限档位照 lizikun，超限按最久未用自动清理。清理缓存不会删除「下载」里的歌曲。")
+    }
+    }
+
+    @ViewBuilder private var logAboutSection: some View {
+    Section {
+        NavigationLink {
+            LogView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("日志")
+                    Text("查看、复制、导出运行日志")
+                        .font(.custom("Kun2017-Regular", size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        NavigationLink {
+            AboutView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(.secondary)
+                Text("关于 colder")
+                Spacer()
+                Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
+                    .font(.custom("Kun2017-Regular", size: 13))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
     }
 
     /// 点账号行走向：已登录 → 账号信息页；未登录/登录失效 → 二维码登录。

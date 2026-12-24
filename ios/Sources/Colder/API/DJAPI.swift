@@ -427,11 +427,41 @@ final class DJAPIService: PlatformService {
         return []
     }
 
-    /// 分类即歌单（内容面不遍历 DJ，这里只为协议完整与复用取曲）。
+    private func djPlaylist(_ it: [String: Any], fallbackOwner: String = "") -> Playlist? {
+        let id = cdStrOrNum(it, "id")
+        guard !id.isEmpty else { return nil }
+        let owner = cdStrOrNum(it, "userid")
+        var pl = Playlist(sid: "sheet:\(id)", platform: .dj,
+                          name: cdStr(it, "sheetname").isEmpty ? "歌单" : cdStr(it, "sheetname"),
+                          coverURL: DJClient.imageURL(cdStr(it, "cover")))
+        pl.trackCount = cdInt(it, "musiccounts")
+        pl.creator = cdStr(it, "nickname")
+        pl.ownerId = (owner.isEmpty || owner == "0") ? fallbackOwner : owner
+        return pl
+    }
+
+    /// 推荐歌单：Sheet/Index 的 rec/hot（实测 2026-12-24）。
     func recommendedPlaylists() async throws -> [Playlist] {
-        try await chartBoards().map {
-            Playlist(sid: $0.sid, platform: .dj, name: $0.name, coverURL: $0.coverURL)
-        }
+        let obj = try await DJClient.call(path: "/api/Sheet/Index")
+        let result = cdDict(obj, "result")
+        var seen = Set<String>()
+        let lists = cdArr(result, "rec") + cdArr(result, "hot")
+        let playlists = lists.compactMap { djPlaylist($0) }
+            .filter { seen.insert($0.sid).inserted }
+        AppLog.info("DJ串烧", "推荐歌单 \(playlists.count) 个")
+        return playlists
+    }
+
+    /// 我的歌单：Sheet/List?userId=（含 id=-1 我喜欢的歌曲，实测）。
+    func myPlaylists() async throws -> [Playlist] {
+        let uid = ColderCredentials.fields(for: .dj)["uid"] ?? ""
+        guard !uid.isEmpty, uid != "0" else { return [] }
+        let obj = try await DJClient.call(
+            path: "/api/Sheet/List",
+            params: [("pz", "200"), ("userId", uid), ("pi", "1")])
+        let playlists = cdArr(obj, "result").compactMap { djPlaylist($0, fallbackOwner: uid) }
+        AppLog.info("DJ串烧", "我的歌单 \(playlists.count) 个")
+        return playlists
     }
 
     /// 系统推荐全部：Music/List flag=1 一次 Pz=200（游标不推进、
@@ -448,6 +478,25 @@ final class DJAPIService: PlatformService {
 
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
         if playlist.sid == "sysrec" { return try await systemRecommend() }
+        if playlist.sid.hasPrefix("sheet:") {
+            let sheetId = String(playlist.sid.dropFirst(6))
+            let owner = playlist.ownerId.isEmpty
+                ? (ColderCredentials.fields(for: .dj)["uid"] ?? "") : playlist.ownerId
+            var tracks: [Track] = []
+            var seen = Set<String>()
+            for page in 1...20 {
+                let obj = try await DJClient.call(
+                    path: "/api/Sheet/MusicList",
+                    params: [("userId", owner), ("sheetId", sheetId),
+                             ("pi", "\(page)"), ("pz", "200")])
+                let batch = cdArr(obj, "result").compactMap { djTrack($0) }
+                    .filter { seen.insert($0.id).inserted }
+                tracks += batch
+                if batch.count < 200 { break }
+            }
+            AppLog.info("DJ串烧", "歌单《\(playlist.name)》\(tracks.count) 首")
+            return tracks
+        }
         return try await listByTabAll(tabId: playlist.sid)
     }
 }

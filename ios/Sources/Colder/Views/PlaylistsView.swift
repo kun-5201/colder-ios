@@ -36,7 +36,7 @@ struct PlaylistsView: View {
     @State private var reloadInFlight = false
     @State private var reloadPendingForce = false
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
+    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple, .dj]
 
     private var myPlaylists: [Playlist] {
         var seen = Set<String>()
