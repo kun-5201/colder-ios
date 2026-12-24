@@ -82,12 +82,20 @@ enum ColderDiskCache {
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
         return url
     }
+    /// 缓存文件年龄（秒），不存在回无穷大。
+    static func age(kind: Kind, key: String) -> TimeInterval {
+        let url = fileURL(kind: kind, key: key)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let mtime = attrs[.modificationDate] as? Date else { return .infinity }
+        return Date().timeIntervalSince(mtime)
+    }
+
     static func data(kind: Kind, key: String) -> Data? {
         guard let url = cachedFile(kind: kind, key: key) else { return nil }
         return try? Data(contentsOf: url)
     }
-    static func store(_ data: Data, kind: Kind, key: String) {
-        guard isEnabled, !data.isEmpty else { return }
+    static func store(_ data: Data, kind: Kind, key: String, force: Bool = false) {
+        guard (isEnabled || force), !data.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         try? FileManager.default.createDirectory(at: dir(for: kind), withIntermediateDirectories: true)
         try? data.write(to: fileURL(kind: kind, key: key), options: [.atomic])

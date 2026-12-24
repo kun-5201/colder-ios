@@ -408,7 +408,11 @@ actor CoverCacheLoader {
         let memKey = "\(url.absoluteString)#\(maxPixel)" as NSString
         if let hit = memory.object(forKey: memKey) { return hit }
         let key = ColderDiskCache.coverKey(for: url)
-        if ColderDiskCache.isEnabled,
+        // DJ封面一天更新一次（用户 2026-12-24 定）：y2002 封面强制
+        // 走磁盘缓存，24 小时内不重复请求，过期才重新拉一次。
+        let isDJCover = (url.host ?? "").contains("y2002.com")
+        let djFresh = !isDJCover || ColderDiskCache.age(kind: .cover, key: key) < 86400
+        if (ColderDiskCache.isEnabled || isDJCover), djFresh,
            let data = ColderDiskCache.data(kind: .cover, key: key),
            let img = Self.downsampled(data, maxPixel: maxPixel) {
             memory.setObject(img, forKey: memKey, cost: Int(img.size.width * img.size.height * 4))
@@ -446,7 +450,7 @@ actor CoverCacheLoader {
                     let http = (response as? HTTPURLResponse)?.statusCode ?? 0
                     if http == 200, let img = Self.downsampled(data, maxPixel: maxPixel) {
                         memory.setObject(img, forKey: memKey, cost: Int(img.size.width * img.size.height * 4))
-                        ColderDiskCache.store(data, kind: .cover, key: key)
+                        ColderDiskCache.store(data, kind: .cover, key: key, force: isDJCover)
                         failedUntil.removeValue(forKey: url)
                         return img
                     }
@@ -462,7 +466,7 @@ actor CoverCacheLoader {
                 }
             }
         }
-        failedUntil[url] = Date().addingTimeInterval(10 * 60)
+        failedUntil[url] = Date().addingTimeInterval(isDJCover ? 86400 : 10 * 60)
         return nil
     }
 
