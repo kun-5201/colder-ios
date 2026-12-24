@@ -1,0 +1,293 @@
+import Foundation
+
+// MARK: - DJ串烧集（app-i-csj.y2002.com，2026-12-24 签名解开并实测）
+//
+// 签名：canonical = "METHOD path?query\nHost: app-i-csj.y2002.com\n
+// timestamp: {毫秒}\nnonce: {12位小写字母数字}"，POST 有 body 再加
+// "\nContent-Type: application/json\n\n{body}"；
+// sign 头 = md5(key + ":" + md5(canonical))。key 只在本文件拼签名用，
+// 不进日志、不外发。公共 query 与头照官方 iOS 版 2.7.1：
+// os_type/os_version/app_version/app_code/net/device_name/deviceid/
+// sign（常量）/regid；头 uid/token/product=2/timestamp/nonce/sign/UA。
+// deviceid（32 位 hex）与 regid（20 位 hex）生成一次持久化复用。
+// 接口（实测 retcode=1 为成功）：
+// - GET /api/Music/TabList?tabType=1 → result[] 37 分类（id/title/iconurl）
+// - GET /api/Music/ListByTab?tabId=&pi=1&pz=200 → result.datalist[]
+//   （id/songname/songurl=/audios/..m4a/avatar/nickname/ownerid/duration 毫秒）
+// - GET /api/Music/List?flag=1&Pi=1&Pz= → result.datalist[]（推荐流）
+// - GET /api/Music/SearchWithWord?keyWords=&Pi=&Pz= → result.datalist[]
+//   （匿名实测 datalist 恒空，搜索走分类兜底，见 search）
+// 播放 https://fd-djcsj-i-p.y2002.com + songurl（存 Track.extraId）；
+// 封面 https://djcsj-img.y2002.com + avatar/iconurl。
+// 凭证（uid/token）只从 ColderCredentials 读，未登录 uid=0/token 空。
+enum DJClient {
+    static let host = "app-i-csj.y2002.com"
+    static let playDomain = "https://fd-djcsj-i-p.y2002.com"
+    static let imgDomain = "https://djcsj-img.y2002.com"
+    private static let signKey = "cYxq1CnqH%AcP#W9cgy4ozSITQ^bJTje"
+    private static let querySign = "QUYwM0Y5QUEzQTRGQzUxMDBDNjU3RDFDMTJFNDRFMzc1RTY5NUE5Qw=="
+
+    static var deviceId: String {
+        ColderDevice.persistedID(key: "colder.dj.deviceId") {
+            (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+        }
+    }
+
+    static var regId: String {
+        ColderDevice.persistedID(key: "colder.dj.regid") {
+            (0..<10).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+        }
+    }
+
+    /// 图片地址归一：相对路径补图片域名，绝对地址原样。
+    static func imageURL(_ raw: String) -> URL? {
+        let s = raw.trimmingCharacters(in: .whitespaces)
+        guard !s.isEmpty else { return nil }
+        if s.hasPrefix("http://") || s.hasPrefix("https://") { return URL(string: s) }
+        return URL(string: imgDomain + (s.hasPrefix("/") ? s : "/" + s))
+    }
+
+    private static func percentEncode(_ s: String) -> String {
+        var out = ""
+        for byte in s.utf8 {
+            switch byte {
+            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2D, 0x2E, 0x5F, 0x7E:
+                out.append(Character(UnicodeScalar(byte)))
+            default:
+                out.append(String(format: "%%%02X", byte))
+            }
+        }
+        return out
+    }
+
+    /// 通用请求：params 按传入顺序拼在公共 query 后（签名覆盖整串
+    /// path?query，顺序与编码必须与实际发出的一致）；bodyText 为
+    /// 实际发出的 JSON 原文，签名与发送共用同一串。失败记日志并抛错，
+    /// 日志只记路径/retcode/retmsg，不记凭证与签名。
+    static func call(path: String, params: [(String, String)] = [],
+                     method: String = "GET", bodyText: String? = nil,
+                     anonymous: Bool = false) async throws -> [String: Any] {
+        var query = "os_type=ios&os_version=27.0&app_version=2.7.1&app_code=271&net=0"
+            + "&device_name=iPhone18,3&deviceid=\(deviceId)&sign=\(querySign)&regid=\(regId)"
+        for (k, v) in params { query += "&\(k)=\(percentEncode(v))" }
+        let pathQuery = "\(path)?\(query)"
+        let ts = String(Int(Date().timeIntervalSince1970 * 1000))
+        let nonce = String((0..<12).map { _ in
+            "abcdefghijklmnopqrstuvwxyz0123456789".randomElement()!
+        })
+        var canonical = "\(method) \(pathQuery)\nHost: \(host)\ntimestamp: \(ts)\nnonce: \(nonce)"
+        if let bodyText, !bodyText.isEmpty {
+            canonical += "\nContent-Type: application/json\n\n\(bodyText)"
+        }
+        let sign = ColderCrypto.md5Hex("\(signKey):\(ColderCrypto.md5Hex(canonical))")
+        let fields = anonymous ? [:] : ColderCredentials.fields(for: .dj)
+        let uid = fields["uid"] ?? ""
+        let headers: [String: String] = [
+            "uid": uid.isEmpty ? "0" : uid,
+            "token": fields["token"] ?? "",
+            "product": "2",
+            "timestamp": ts,
+            "nonce": nonce,
+            "sign": sign,
+            "Content-Type": "application/json",
+            "User-Agent": "chuanShaoJi/2.7.1 (iPhone; iOS 27.0; Scale/3.00)",
+        ]
+        guard let url = URL(string: "https://\(host)\(pathQuery)") else {
+            AppLog.error("DJ串烧", "请求构造失败 \(path)")
+            throw colderError("DJ串烧请求构造失败")
+        }
+        do {
+            let (data, resp) = try await ColderHTTP.fetch(
+                url: url, headers: headers, method: method,
+                body: bodyText.map { Data($0.utf8) }, timeout: 20)
+            guard resp.statusCode == 200 else {
+                AppLog.warn("DJ串烧", "请求失败 \(path) HTTP \(resp.statusCode)")
+                throw colderError("DJ串烧 HTTP \(resp.statusCode)")
+            }
+            guard let obj = ColderHTTP.jsonObject(data) else {
+                AppLog.warn("DJ串烧", "请求失败 \(path) 返回无法解析 \(data.count) 字节")
+                throw colderError("DJ串烧返回无法解析")
+            }
+            let retcode = cdInt(obj, "retcode")
+            guard retcode == 1 else {
+                let msg = cdStr(obj, "retmsg")
+                AppLog.warn("DJ串烧", "请求失败 \(path) retcode=\(retcode) retmsg=\(AppLog.scrub(msg))")
+                throw colderError(msg.isEmpty ? "DJ串烧请求被拒（retcode \(retcode)）" : "DJ串烧：\(msg)")
+            }
+            return obj
+        } catch let e as NSError where e.domain == "colder" {
+            throw e
+        } catch {
+            if !(error is CancellationError) {
+                AppLog.warn("DJ串烧", "请求失败 \(path)：\(AppLog.scrub(error.localizedDescription))")
+            }
+            throw error
+        }
+    }
+}
+
+final class DJAPIService: PlatformService {
+    var platform: Platform { .dj }
+
+    // MARK: 归一化
+
+    private func djTrack(_ it: [String: Any]) -> Track? {
+        let id = cdStrOrNum(it, "id")
+        let songurl = cdStr(it, "songurl")
+        guard !id.isEmpty, !songurl.isEmpty else { return nil }
+        let nickname = cdStr(it, "nickname")
+        var track = Track(
+            sid: id, platform: .dj,
+            title: cdStr(it, "songname").isEmpty ? "未知歌曲" : cdStr(it, "songname"),
+            artist: nickname.isEmpty ? "DJ串烧" : nickname,
+            coverURL: DJClient.imageURL(cdStr(it, "avatar")),
+            // duration 单位毫秒（实测），换算成秒。
+            duration: TimeInterval(cdInt(it, "duration")) / 1000)
+        // 播放相对路径存 extraId，取链时拼播放域名。
+        track.extraId = songurl
+        return track
+    }
+
+    private func datalist(_ obj: [String: Any]) -> [Track] {
+        cdArr(cdDict(obj, "result"), "datalist").compactMap { djTrack($0) }
+    }
+
+    // MARK: 分类（排行榜卡片）
+
+    /// 37 分类 → 榜单卡（只显榜名，封面用分类 iconurl）。
+    func chartBoards() async throws -> [ChartBoard] {
+        let obj = try await DJClient.call(path: "/api/Music/TabList",
+                                          params: [("tabType", "1")])
+        let tabs = obj["result"] as? [[String: Any]] ?? []
+        let boards = tabs.compactMap { it -> ChartBoard? in
+            let sid = cdStrOrNum(it, "id")
+            let title = cdStr(it, "title")
+            guard !sid.isEmpty, !title.isEmpty else { return nil }
+            return ChartBoard(sid: sid, platform: .dj, name: title,
+                              coverURL: DJClient.imageURL(cdStr(it, "iconurl")))
+        }
+        AppLog.info("DJ串烧", "分类目录 \(boards.count) 个")
+        if boards.isEmpty { throw colderError("DJ串烧分类目录为空") }
+        return boards
+    }
+
+    /// 分类歌曲（pz=200 一页拉满，与官方分类页同口径）。
+    func listByTab(tabId: String, page: Int = 1, size: Int = 200) async throws -> [Track] {
+        let obj = try await DJClient.call(
+            path: "/api/Music/ListByTab",
+            params: [("tabId", tabId), ("pi", String(page)), ("pz", String(size))])
+        let tracks = datalist(obj)
+        AppLog.info("DJ串烧", "分类 \(tabId) 第\(page)页 \(tracks.count) 首")
+        return tracks
+    }
+
+    // MARK: PlatformService
+
+    func recommend() async throws -> [Track] {
+        let obj = try await DJClient.call(
+            path: "/api/Music/List",
+            params: [("flag", "1"), ("Pi", "1"), ("Pz", "50")])
+        let tracks = datalist(obj)
+        AppLog.info("DJ串烧", "推荐流 \(tracks.count) 首")
+        return tracks
+    }
+
+    func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
+
+    /// 先走官方 SearchWithWord；匿名实测 datalist 恒空，空时走分类
+    /// 兜底：分类名命中的分类整列取歌 + 常用分类（最新/单曲专区/DJ/
+    /// 车载串烧）各拉 200 首按歌名/昵称过滤。不编假数据，兜底来源
+    /// 与条数记日志。分页只走官方接口（兜底已一次给满，翻页回空到底）。
+    func search(_ query: String, page: Int) async throws -> [Track] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        do {
+            let obj = try await DJClient.call(
+                path: "/api/Music/SearchWithWord",
+                params: [("keyWords", q), ("Pi", String(page + 1)), ("Pz", "50")])
+            let tracks = datalist(obj)
+            AppLog.info("搜索", "DJ串烧《\(q)》官方搜索第\(page + 1)页 \(tracks.count) 首")
+            if !tracks.isEmpty || page > 0 { return tracks }
+        } catch {
+            if page > 0 { throw error }
+            AppLog.warn("搜索", "DJ串烧官方搜索失败，改走分类兜底：\(AppLog.scrub(error.localizedDescription))")
+        }
+        return try await searchByCategories(q)
+    }
+
+    private func searchByCategories(_ q: String) async throws -> [Track] {
+        let boards = try await chartBoards()
+        let matched = boards.filter {
+            $0.name.localizedCaseInsensitiveContains(q)
+                || (q.count >= 2 && q.localizedCaseInsensitiveContains($0.name))
+        }
+        // 常用分类兜底扫描（按歌名/昵称过滤），与命中分类去重合并。
+        let scanIds = ["-1", "59", "7", "67"]
+        var targets: [(board: ChartBoard, wholeCategory: Bool)] =
+            matched.map { ($0, true) }
+        for b in boards where scanIds.contains(b.sid)
+            && !targets.contains(where: { $0.board.sid == b.sid }) {
+            targets.append((b, false))
+        }
+        let results: [(Int, [Track])] = await withTaskGroup(of: (Int, [Track]).self) { group in
+            for (idx, target) in targets.enumerated() {
+                group.addTask { [weak self] in
+                    guard let self else { return (idx, []) }
+                    let tracks = (try? await self.listByTab(tabId: target.board.sid)) ?? []
+                    if target.wholeCategory { return (idx, tracks) }
+                    return (idx, tracks.filter {
+                        $0.title.localizedCaseInsensitiveContains(q)
+                            || $0.artist.localizedCaseInsensitiveContains(q)
+                    })
+                }
+            }
+            var out: [(Int, [Track])] = []
+            for await r in group { out.append(r) }
+            return out.sorted { $0.0 < $1.0 }
+        }
+        var seen = Set<String>()
+        var merged: [Track] = []
+        for (_, tracks) in results {
+            for t in tracks where seen.insert(t.id).inserted { merged.append(t) }
+        }
+        AppLog.info("搜索", "DJ串烧《\(q)》分类兜底：命中分类 \(matched.map(\.name).joined(separator: "、"))，扫描 \(targets.count) 个分类，共 \(merged.count) 首")
+        return Array(merged.prefix(100))
+    }
+
+    func streamURL(for track: Track) async throws -> StreamInfo {
+        guard let songurl = track.extraId, !songurl.isEmpty else {
+            AppLog.warn("DJ串烧", "取链失败 《\(track.title)》无 songurl（sid=\(track.sid)）")
+            throw colderError("DJ串烧歌曲无播放地址")
+        }
+        let raw = songurl.hasPrefix("http://") || songurl.hasPrefix("https://")
+            ? songurl
+            : DJClient.playDomain + (songurl.hasPrefix("/") ? songurl : "/" + songurl)
+        guard let url = URL(string: raw) else {
+            AppLog.warn("DJ串烧", "取链失败 《\(track.title)》播放地址无效")
+            throw colderError("DJ串烧播放地址无效")
+        }
+        // 实际档只按文件后缀如实标：_flac.m4a 为无损，其余 m4a
+        // 不冒充码率档。
+        let quality = songurl.lowercased().contains("_flac") ? "flac" : "m4a"
+        AppLog.info("DJ串烧", "取链成功 《\(track.title)》档位=\(quality) 地址=\(AppLog.safeURL(url))")
+        return StreamInfo(url: url, quality: quality, fromLX: false)
+    }
+
+    /// DJ串烧无歌词接口：回空，歌词层按优先级跨平台匹配（时长差
+    /// 判异版挡串烧长曲误配），不编假歌词。
+    func lyrics(for track: Track) async throws -> [LyricLine] {
+        AppLog.debug("歌词", "DJ串烧无歌词接口 《\(track.title)》")
+        return []
+    }
+
+    /// 分类即歌单（内容面不遍历 DJ，这里只为协议完整与复用取曲）。
+    func recommendedPlaylists() async throws -> [Playlist] {
+        try await chartBoards().map {
+            Playlist(sid: $0.sid, platform: .dj, name: $0.name, coverURL: $0.coverURL)
+        }
+    }
+
+    func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
+        try await listByTab(tabId: playlist.sid)
+    }
+}

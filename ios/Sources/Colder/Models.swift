@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - 平台
 enum Platform: String, CaseIterable, Identifiable, Codable {
-    case netease, qq, kugou, kugouLite, qishui, bodian, apple, lx
+    case netease, qq, kugou, kugouLite, qishui, bodian, apple, lx, dj
 
     var id: String { rawValue }
 
@@ -17,19 +17,23 @@ enum Platform: String, CaseIterable, Identifiable, Codable {
         case .bodian: return "波点音乐"
         case .apple: return "Apple Music"
         case .lx: return "落雪自定义源"
+        case .dj: return "DJ串烧"
         }
     }
 
     /// 未登录游客也能拉推荐/搜歌的平台
     var guestAllowed: Bool { true }
 
-    /// 内容平台（推荐/搜索/排行榜/歌单/漫游/云盘/喜欢/评论）：
+    /// 内容平台（首页推荐/壁纸轮换/发现/歌单/歌词来源优先级）：
     /// 酷狗概念版 2026-12-19 用户定只保留「我的」登录+听歌领会员，
     /// 不再作为独立平台出现；枚举保留只为凭证/设备隔离与旧数据解码。
+    /// DJ串烧 2026-12-24 接入：只进排行榜分类卡片+搜索+登录，
+    /// 不进内容平台（不占首页壁纸轮换/推荐/歌词优先级），
+    /// ChartsView/SearchView 显式追加 .dj。
     static let contentPlatforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple]
     var isContentPlatform: Bool { Self.contentPlatforms.contains(self) }
-    /// 账号平台（「我的」登录列表，含只登录领会员的概念版）。
-    static let accountPlatforms: [Platform] = [.netease, .qq, .kugou, .kugouLite, .qishui, .bodian, .apple]
+    /// 账号平台（「我的」登录列表，含只登录领会员的概念版与 DJ串烧）。
+    static let accountPlatforms: [Platform] = [.netease, .qq, .kugou, .kugouLite, .qishui, .bodian, .apple, .dj]
 }
 
 // MARK: - 歌曲
@@ -44,7 +48,7 @@ struct Track: Identifiable, Hashable, Codable {
     var duration: TimeInterval
     /// 取链时源声明的最高质量，如 "flac" / "320k" / "128k"
     var quality: String?
-    /// 平台附加 id（酷狗 mixsongid=album_audio_id，评论/取链要用）；其余平台 nil。
+    /// 平台附加 id（酷狗 mixsongid=album_audio_id；DJ串烧 songurl 播放相对路径）；其余平台 nil。
     var extraId: String? = nil
     /// 酷狗专辑 id（/v5/url 的 album_id）；其余平台 nil。旧缓存无此键时解码为 nil。
     var albumId: String? = nil

@@ -18,6 +18,7 @@ enum PlatformServices {
         registry.register(BodianAPIService())
         registry.register(AppleMusicAPIService())
         registry.register(LXService())
+        registry.register(DJAPIService())
     }
 }
 
@@ -35,6 +36,7 @@ enum PlatformServices {
 // - 汽水 .qishui：["ticket": ..., "guardKey": ..., "guardCert": ..., "guardTsSign": ...,
 //   "accessCode": ..., "deviceId": ..., "userId": ...]
 // - 波点 .bodian：["uid": ..., "token": ...]
+// - DJ串烧 .dj：["uid": ..., "token": ...]
 protocol ColderCredentialProvider: AnyObject {
     func credentialFields(for platform: Platform) -> [String: String]
 }

@@ -66,6 +66,9 @@ final class ColderCredentialBridge: ColderCredentialProvider {
         case .bodian:
             guard let c: BodianAuth.Credential = ColderKeychain.load(BodianAuth.Credential.self, for: .bodian) else { return [:] }
             return ["uid": c.uid, "token": c.token]
+        case .dj:
+            guard let c: DJAuth.Credential = ColderKeychain.load(DJAuth.Credential.self, for: .dj) else { return [:] }
+            return ["uid": c.uid, "token": c.token]
         case .apple:
             // Apple Music token 只在 AppleMusicAuth 内部用，不经桥外发。
             return [:]
@@ -115,6 +118,10 @@ final class ColderCredentialBridge: ColderCredentialProvider {
             auth.setAccount(.init(platform: .bodian, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: nil))
             restored.append(Platform.bodian.displayName)
         }
+        if let c: DJAuth.Credential = ColderKeychain.load(DJAuth.Credential.self, for: .dj), !c.token.isEmpty {
+            auth.setAccount(.init(platform: .dj, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: nil))
+            restored.append(Platform.dj.displayName)
+        }
         if AppleMusicAuth.shared.isLoggedIn {
             auth.setAccount(.init(platform: .apple, nickname: "Apple Music",
                                   avatarURL: nil, vipLabel: "订阅未确认"))
@@ -138,6 +145,7 @@ final class ColderCredentialBridge: ColderCredentialProvider {
         case .kugou, .kugouLite: KugouAuth(platform: platform).logout(auth: auth)
         case .qishui: QishuiAuth().logout(auth: auth)
         case .bodian: BodianAuth().logout(auth: auth)
+        case .dj: DJAuth().logout(auth: auth)
         case .apple:
             AppleMusicAuth.shared.signOut()
             auth.logout(.apple)

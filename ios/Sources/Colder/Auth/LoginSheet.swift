@@ -45,7 +45,7 @@ struct LoginSheet: View {
                 Text(platform.displayName)
                     .font(.headline)
                 if alreadyLoggedIn {
-                    Text("已登录\(state.auth.accounts[platform].map { "：\($0.nickname)" } ?? "")，无需扫码")
+                    Text("已登录\(state.auth.accounts[platform].map { "：\($0.nickname)" } ?? "")，\(platform == .dj ? "无需重复登录" : "无需扫码")")
                         .foregroundColor(.secondary)
                     if platform == .qishui {
                         // ticket 已登录仍可能缺网页 cookie（榜单/
@@ -65,6 +65,8 @@ struct LoginSheet: View {
                     }
                     Button("关闭") { dismiss() }
                         .buttonStyle(.borderedProminent)
+                } else if platform == .dj {
+                    DJLoginSection()
                 } else if platform == .apple {
                     AppleMusicLoginSection()
                 } else if platform == .lx {
@@ -226,7 +228,7 @@ struct LoginSheet: View {
         case .kugouLite: return KugouAuth(platform: .kugouLite)
         case .qishui: return QishuiAuth()
         case .bodian: return BodianAuth()
-        case .apple, .lx: return nil
+        case .apple, .lx, .dj: return nil
         }
     }
 
@@ -238,8 +240,8 @@ struct LoginSheet: View {
             AppLog.warn("登录", "已登录却打开登录页，拦截不取码 平台=\(platform.displayName) 走向=已登录提示")
             return
         }
-        guard platform != .lx, platform != .apple else {
-            AppLog.info("登录", "落雪自定义源无需登录，不取码")
+        guard platform != .lx, platform != .apple, platform != .dj else {
+            AppLog.info("登录", "\(platform.displayName)不走扫码登录，不取码")
             return
         }
         guard flow == nil else {
@@ -429,5 +431,89 @@ private struct AppleMusicLoginSection: View {
             }
         }
         .task { _ = await appleAuth.deviceStorefrontCode() }
+    }
+}
+
+
+/// DJ串烧登录区：手机号 + 短信验证码（发码/登录见 DJAuth）。
+@MainActor
+private struct DJLoginSection: View {
+    @EnvironmentObject private var state: ColderState
+    @Environment(\.dismiss) private var dismiss
+    @State private var phone = ""
+    @State private var code = ""
+    @State private var sending = false
+    @State private var loggingIn = false
+    @State private var countdown = 0
+    @State private var message: String?
+    @State private var isError = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("用 DJ串烧集账号的手机号登录，验证码短信发送。")
+                .font(.caption).foregroundColor(.secondary)
+                .multilineTextAlignment(.center).padding(.horizontal)
+            TextField("手机号", text: $phone)
+                .keyboardType(.phonePad)
+                .textContentType(.telephoneNumber)
+                .textFieldStyle(.roundedBorder).padding(.horizontal)
+            HStack(spacing: 12) {
+                TextField("验证码", text: $code)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .textFieldStyle(.roundedBorder)
+                Button(countdown > 0 ? "\(countdown)s 后重发" : (sending ? "发送中…" : "获取验证码")) {
+                    sendCode()
+                }
+                .buttonStyle(.bordered)
+                .disabled(sending || countdown > 0 || phone.filter { $0.isNumber }.count < 7)
+            }
+            .padding(.horizontal)
+            if let message {
+                Text(message).font(.caption)
+                    .foregroundColor(isError ? .red : .secondary)
+                    .multilineTextAlignment(.center).padding(.horizontal)
+            }
+            Button(loggingIn ? "登录中…" : "登录") { login() }
+                .buttonStyle(.borderedProminent)
+                .disabled(loggingIn || phone.filter { $0.isNumber }.count < 7 || code.isEmpty)
+        }
+    }
+
+    private func sendCode() {
+        sending = true; message = nil
+        Task { @MainActor in
+            do {
+                try await DJAuth.sendSMS(phone: phone)
+                message = "验证码已发送，请查收短信"
+                isError = false
+                countdown = 60
+                while countdown > 0 {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    countdown -= 1
+                }
+            } catch {
+                message = error.localizedDescription
+                isError = true
+                AppLog.warn("登录-DJ串烧", "发码失败：\(AppLog.scrub(error.localizedDescription))")
+            }
+            sending = false
+        }
+    }
+
+    private func login() {
+        loggingIn = true; message = nil
+        Task { @MainActor in
+            do {
+                _ = try await DJAuth.loginBySMS(phone: phone, code: code, auth: state.auth)
+                MembershipStore.shared.refresh(platform: .dj, force: true)
+                dismiss()
+            } catch {
+                message = error.localizedDescription
+                isError = true
+                AppLog.warn("登录-DJ串烧", "登录失败：\(AppLog.scrub(error.localizedDescription))")
+            }
+            loggingIn = false
+        }
     }
 }

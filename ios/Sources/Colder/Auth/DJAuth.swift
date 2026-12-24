@@ -1,0 +1,77 @@
+import Foundation
+
+// MARK: - DJ串烧集：手机号 + 短信验证码登录
+//
+// 流程（接口字段实测确认）：
+//   发码 POST /api/SMS/Send body {"phone": "..."}
+//   登录 POST /api/User/LoginBySms body {"phone": "...", "code": "..."}
+//        → result.id / token（或 auth_token）/ nickname / avatar
+// 签名与公共 query/头见 API/DJAPI.swift 的 DJClient；登录两接口
+// 强制匿名（uid=0、token 空），不带旧凭证。凭证只进 Keychain
+// （account=平台 rawValue "dj"），手机号/验证码不落盘、不进日志。
+@MainActor
+final class DJAuth {
+    struct Credential: Codable {
+        var uid: String
+        var token: String
+        var nickname: String
+        var avatarURL: String
+        var savedAt: TimeInterval
+    }
+
+    /// 发短信验证码。号码只做数字位校验，合法性以服务端回包为准。
+    static func sendSMS(phone: String) async throws {
+        let p = phone.filter { $0.isNumber }
+        guard p.count >= 7 else { throw colderError("请输入正确的手机号") }
+        AppLog.info("登录-DJ串烧", "发送短信验证码 号码长度=\(p.count)")
+        _ = try await DJClient.call(path: "/api/SMS/Send", method: "POST",
+                                    bodyText: "{\"phone\":\"\(p)\"}",
+                                    anonymous: true)
+        AppLog.info("登录-DJ串烧", "短信验证码已发送")
+    }
+
+    /// 验证码登录：成功落 Keychain 并更新 AuthStore（「我的」显示）。
+    static func loginBySMS(phone: String, code: String, auth: AuthStore) async throws -> AuthStore.Account {
+        let p = phone.filter { $0.isNumber }
+        let c = code.filter { $0.isNumber }
+        guard p.count >= 7 else { throw colderError("请输入正确的手机号") }
+        guard !c.isEmpty else { throw colderError("请输入验证码") }
+        AppLog.info("登录-DJ串烧", "验证码登录开始 号码长度=\(p.count) 验证码长度=\(c.count)")
+        let obj = try await DJClient.call(
+            path: "/api/User/LoginBySms", method: "POST",
+            bodyText: "{\"phone\":\"\(p)\",\"code\":\"\(c)\"}",
+            anonymous: true)
+        let result = cdDict(obj, "result")
+        let uid = cdStrOrNum(result, "id").isEmpty
+            ? cdStrOrNum(result, "uid") : cdStrOrNum(result, "id")
+        let token = cdStr(result, "token").isEmpty
+            ? cdStr(result, "auth_token") : cdStr(result, "token")
+        guard !uid.isEmpty, !token.isEmpty else {
+            AppLog.error("登录-DJ串烧", "登录回包缺 id/token result键=\(result.keys.sorted().joined(separator: ","))")
+            throw colderError("DJ串烧登录返回缺 id/token")
+        }
+        let nickname = cdStr(result, "nickname")
+        let avatar = DJClient.imageURL(cdStr(result, "avatar"))?.absoluteString ?? ""
+        let credential = Credential(
+            uid: uid, token: token,
+            nickname: nickname.isEmpty ? "DJ串烧用户 \(uid)" : nickname,
+            avatarURL: avatar,
+            savedAt: Date().timeIntervalSince1970)
+        guard ColderKeychain.save(credential, for: .dj) else {
+            AppLog.error("登录-DJ串烧", "凭证落盘失败 Keychain OSStatus=\(ColderKeychain.lastSaveStatus)")
+            throw colderError("登录凭证保存失败，请重新登录")
+        }
+        AppLog.info("登录-DJ串烧", "登录完成 昵称=\(credential.nickname) 有头像=\(!avatar.isEmpty)")
+        let account = AuthStore.Account(
+            platform: .dj, nickname: credential.nickname,
+            avatarURL: URL(string: avatar), vipLabel: nil)
+        auth.setAccount(account)
+        return account
+    }
+
+    func logout(auth: AuthStore) {
+        AppLog.info("登录-DJ串烧", "退出登录（只清本地凭证）")
+        ColderKeychain.delete(for: .dj)
+        auth.logout(.dj)
+    }
+}

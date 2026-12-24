@@ -34,6 +34,7 @@ func platformColor(_ platform: Platform) -> Color {
     case .bodian: return .purple
     case .apple: return .pink
     case .lx: return .teal
+    case .dj: return Color(red: 0.55, green: 0.20, blue: 0.95)
     }
 }
 

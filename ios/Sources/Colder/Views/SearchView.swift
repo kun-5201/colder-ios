@@ -45,7 +45,8 @@ struct SearchView: View {
             // 平台选择（默认当前平台）
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(Platform.contentPlatforms) { platform in
+                    // DJ串烧不进内容平台（不占首页轮换），搜索显式追加。
+                    ForEach(Platform.contentPlatforms + [.dj]) { platform in
                         Button {
                             state.searchPlatform = platform
                             Task { await doSearch() }

@@ -181,7 +181,7 @@ final class MembershipStore: ObservableObject {
         case .netease: return try await fetchNetease()
         case .qq: return try await fetchQQ()
         case .kugou, .kugouLite: return try await fetchKugou(platform: platform)
-        case .qishui, .bodian, .apple, .lx: return .unknown()
+        case .qishui, .bodian, .apple, .lx, .dj: return .unknown()
         }
     }
 

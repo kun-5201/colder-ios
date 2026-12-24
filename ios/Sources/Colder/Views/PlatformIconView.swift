@@ -19,6 +19,7 @@ struct PlatformIconView: View {
         case .bodian: return "PlatformBodian"
         case .apple: return nil
         case .lx: return nil
+        case .dj: return nil
         }
     }
 
@@ -32,7 +33,7 @@ struct PlatformIconView: View {
                 RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
                     .fill(platformColor(platform))
                     .overlay(
-                        Image(systemName: platform == .apple ? "applelogo" : "snowflake")
+                        Image(systemName: platform == .apple ? "applelogo" : platform == .dj ? "music.note.list" : "snowflake")
                             .font(.system(size: size * 0.55))
                             .foregroundStyle(.white)
                     )

@@ -25,6 +25,7 @@ enum Charts {
         case .bodian: name = "为你推荐"
         case .apple: name = "为你推荐"
         case .lx: name = "推荐"
+        case .dj: name = "为你推荐"
         }
         // 2026-12-15 用户定：漫游卡下不要副标题（「根据你的口味
         // 漫游」等），全部平台都是，只留卡片名。
@@ -36,6 +37,8 @@ enum Charts {
     /// 漫游卡（漫游本身点开再拉，失败在详情页如实显示），不编榜单。
     static func boards(platform: Platform) async throws -> [ChartBoard] {
         if platform == .lx { throw colderError("落雪自定义源没有排行榜") }
+        // DJ串烧：37 分类直接作排行榜卡片（只显榜名），不加漫游卡。
+        if platform == .dj { return try await DJAPIService().chartBoards() }
         do {
             return [roamBoard(platform: platform)] + (try await chartBoardsOnly(platform: platform))
         } catch {
@@ -82,6 +85,8 @@ enum Charts {
             throw colderError("波点暂无官方排行榜接口（只有为你推荐）")
         case .lx:
             throw colderError("落雪自定义源没有排行榜")
+        case .dj:
+            return try await DJAPIService().chartBoards()
         }
     }
 
@@ -103,6 +108,8 @@ enum Charts {
             return try await QishuiAPIService().chartTracks(id: board.sid)
         case .apple:
             return try await AppleMusicAPIService().chartTracks(boardId: board.sid)
+        case .dj:
+            return try await DJAPIService().listByTab(tabId: board.sid)
         case .bodian, .lx:
             throw colderError("该平台暂无官方排行榜接口")
         }
@@ -120,6 +127,7 @@ enum Charts {
         case .bodian: tracks = try await BodianAPIService().recommend()
         case .apple: tracks = try await AppleMusicAPIService().recommend()
         case .lx: throw colderError("落雪自定义源没有私人漫游")
+        case .dj: tracks = try await DJAPIService().recommend()
         }
         AppLog.info("漫游", "\(platform.displayName) 漫游/推荐流 \(tracks.count) 首")
         if tracks.isEmpty { throw colderError("\(platform.displayName) 漫游接口返回空") }
@@ -163,7 +171,7 @@ enum Charts {
         case .qishui:
             let tracks = (try? await QishuiAPIService().chartTracks(id: board.sid)) ?? []
             return (tracks.first?.title ?? "", tracks.first?.coverURL)
-        case .qq, .apple, .bodian, .lx, .kugouLite:
+        case .qq, .apple, .bodian, .lx, .kugouLite, .dj:
             return ("", nil)
         }
     }
