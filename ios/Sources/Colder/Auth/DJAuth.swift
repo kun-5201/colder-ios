@@ -3,8 +3,8 @@ import Foundation
 // MARK: - DJ串烧集：手机号 + 短信验证码登录
 //
 // 流程（接口字段实测确认）：
-//   发码 POST /api/SMS/Send body {"Phone","Type":1,"deviceid","NetWork","Device"}
-//   登录 POST /api/User/LoginBySms body {"Phone","Code","deviceid","NetWork","device"}
+//   发码 POST /api/SMS/Send body {"Phone"(Base64),"Type":10001,"deviceid","NetWork","Device"}
+//   登录 POST /api/User/LoginBySms body {"Phone"(Base64),"Code"(Base64),"deviceid","NetWork","device"}
 //   （2026-12-24 逆官方包调用点逐字段确认：两接口都是 5 字段字典，
 //   只发 Phone/Type 服务端回「参数不正确」；字段大小写服务端不敏感，
 //   缺 deviceid/NetWork/Device 才是真因）
@@ -25,10 +25,10 @@ final class DJAuth {
     /// 发短信验证码。号码只做数字位校验，合法性以服务端回包为准。
     static func sendSMS(phone: String) async throws {
         let p = phone.filter { $0.isNumber }
-        guard p.count >= 7 else { throw colderError("请输入正确的手机号") }
+        guard p.count == 11, p.hasPrefix("1") else { throw colderError("请输入11位手机号") }
         AppLog.info("登录-DJ串烧", "发送短信验证码 号码长度=\(p.count)")
         _ = try await DJClient.call(path: "/api/SMS/Send", method: "POST",
-                                    bodyText: "{\"Phone\":\"\(p)\",\"Type\":10001,\"deviceid\":\"\(DJClient.deviceId)\",\"NetWork\":1,\"Device\":3}",
+                                    bodyText: "{\"Phone\":\"\(Data(p.utf8).base64EncodedString())\",\"Type\":10001,\"deviceid\":\"\(DJClient.deviceId)\",\"NetWork\":1,\"Device\":3}",
                                     anonymous: true)
         AppLog.info("登录-DJ串烧", "短信验证码已发送")
     }
@@ -37,12 +37,12 @@ final class DJAuth {
     static func loginBySMS(phone: String, code: String, auth: AuthStore) async throws -> AuthStore.Account {
         let p = phone.filter { $0.isNumber }
         let c = code.filter { $0.isNumber }
-        guard p.count >= 7 else { throw colderError("请输入正确的手机号") }
+        guard p.count == 11, p.hasPrefix("1") else { throw colderError("请输入11位手机号") }
         guard !c.isEmpty else { throw colderError("请输入验证码") }
         AppLog.info("登录-DJ串烧", "验证码登录开始 号码长度=\(p.count) 验证码长度=\(c.count)")
         let obj = try await DJClient.call(
             path: "/api/User/LoginBySms", method: "POST",
-            bodyText: "{\"Phone\":\"\(p)\",\"Code\":\"\(c)\",\"deviceid\":\"\(DJClient.deviceId)\",\"NetWork\":1,\"device\":3}",
+            bodyText: "{\"Phone\":\"\(Data(p.utf8).base64EncodedString())\",\"Code\":\"\(Data(c.utf8).base64EncodedString())\",\"deviceid\":\"\(DJClient.deviceId)\",\"NetWork\":1,\"device\":3}",
             anonymous: true)
         let result = cdDict(obj, "result")
         let uid = cdStrOrNum(result, "id").isEmpty
