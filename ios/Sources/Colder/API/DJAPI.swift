@@ -303,7 +303,7 @@ final class DJAPIService: PlatformService {
         do {
             let obj = try await DJClient.call(
                 path: "/api/Music/SearchWithWord",
-                params: [("keyWords", q), ("Pi", String(page + 1)), ("Pz", "50")])
+                params: [("keyWords", q), ("filter", "0"), ("sortWay", "0"), ("Pi", String(page + 1)), ("Pz", "50")])
             let tracks = datalist(obj)
             AppLog.info("搜索", "DJ串烧《\(q)》官方搜索第\(page + 1)页 \(tracks.count) 首")
             if !tracks.isEmpty || page > 0 { return tracks }
@@ -320,12 +320,11 @@ final class DJAPIService: PlatformService {
             $0.name.localizedCaseInsensitiveContains(q)
                 || (q.count >= 2 && q.localizedCaseInsensitiveContains($0.name))
         }
-        // 常用分类兜底扫描（按歌名/昵称过滤），与命中分类去重合并。
-        let scanIds = ["-1", "59", "7", "67"]
+        // 官方搜索匿名/部分登录态恒空（2026-12-24 实测），兜底扫
+        // 全部 37 分类各 200 首按歌名/昵称过滤，与命中分类去重合并。
         var targets: [(board: ChartBoard, wholeCategory: Bool)] =
             matched.map { ($0, true) }
-        for b in boards where scanIds.contains(b.sid)
-            && !targets.contains(where: { $0.board.sid == b.sid }) {
+        for b in boards where !targets.contains(where: { $0.board.sid == b.sid }) {
             targets.append((b, false))
         }
         let results: [(Int, [Track])] = await withTaskGroup(of: (Int, [Track]).self) { group in
