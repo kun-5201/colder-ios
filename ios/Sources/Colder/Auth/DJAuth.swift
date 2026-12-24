@@ -28,7 +28,7 @@ final class DJAuth {
         guard p.count >= 7 else { throw colderError("请输入正确的手机号") }
         AppLog.info("登录-DJ串烧", "发送短信验证码 号码长度=\(p.count)")
         _ = try await DJClient.call(path: "/api/SMS/Send", method: "POST",
-                                    bodyText: "{\"Phone\":\"\(p)\",\"Type\":1,\"deviceid\":\"\(DJClient.deviceId)\",\"NetWork\":0,\"Device\":\"iPhone\"}",
+                                    bodyText: "{\"Phone\":\"\(p)\",\"Type\":10001,\"deviceid\":\"\(DJClient.deviceId)\",\"NetWork\":1,\"Device\":3}",
                                     anonymous: true)
         AppLog.info("登录-DJ串烧", "短信验证码已发送")
     }
@@ -42,7 +42,7 @@ final class DJAuth {
         AppLog.info("登录-DJ串烧", "验证码登录开始 号码长度=\(p.count) 验证码长度=\(c.count)")
         let obj = try await DJClient.call(
             path: "/api/User/LoginBySms", method: "POST",
-            bodyText: "{\"Phone\":\"\(p)\",\"Code\":\"\(c)\",\"deviceid\":\"\(DJClient.deviceId)\",\"NetWork\":0,\"device\":\"iPhone\"}",
+            bodyText: "{\"Phone\":\"\(p)\",\"Code\":\"\(c)\",\"deviceid\":\"\(DJClient.deviceId)\",\"NetWork\":1,\"device\":3}",
             anonymous: true)
         let result = cdDict(obj, "result")
         let uid = cdStrOrNum(result, "id").isEmpty
