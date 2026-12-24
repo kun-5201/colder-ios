@@ -203,7 +203,7 @@ final class DJAPIService: PlatformService {
         let obj = try await DJClient.call(path: "/api/Music/TabList",
                                           params: [("tabType", "1")])
         let tabs = obj["result"] as? [[String: Any]] ?? []
-        let boards = tabs.compactMap { it -> ChartBoard? in
+        var boards = tabs.compactMap { it -> ChartBoard? in
             let sid = cdStrOrNum(it, "id")
             let title = cdStr(it, "title")
             guard !sid.isEmpty, !title.isEmpty else { return nil }
@@ -212,6 +212,29 @@ final class DJAPIService: PlatformService {
         }
         AppLog.info("DJ串烧", "分类目录 \(boards.count) 个 带图标 \(boards.filter { $0.coverURL != nil }.count) 个")
         if boards.isEmpty { throw colderError("DJ串烧分类目录为空") }
+        // 17 个分类官方 iconurl 为空（真机截图整片占位）：用该
+        // 分类第一首歌的封面补卡面，并发取、拿不到保留占位。
+        let missing = boards.indices.filter { boards[$0].coverURL == nil }
+        if !missing.isEmpty {
+            let filled: [(Int, URL?)] = await withTaskGroup(of: (Int, URL?).self) { group in
+                for i in missing {
+                    let tabId = boards[i].sid
+                    group.addTask { [weak self] in
+                        guard let self else { return (i, nil) }
+                        let page = try? await self.listByTabPage(tabId: tabId, size: 5)
+                        return (i, page?.tracks.first?.coverURL)
+                    }
+                }
+                var out: [(Int, URL?)] = []
+                for await r in group { out.append(r) }
+                return out
+            }
+            var hit = 0
+            for (i, cover) in filled where cover != nil {
+                boards[i].coverURL = cover; hit += 1
+            }
+            AppLog.info("DJ串烧", "分类无图标补封面 \(hit)/\(missing.count) 个（第一首歌封面）")
+        }
         // 系统推荐（用户 2026-12-24 定加入）：官方推荐流
         // Music/List flag=1，排分类卡第一张。
         return [ChartBoard(sid: "sysrec", platform: .dj, name: "系统推荐",
