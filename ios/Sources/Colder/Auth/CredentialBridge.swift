@@ -119,7 +119,7 @@ final class ColderCredentialBridge: ColderCredentialProvider {
             restored.append(Platform.bodian.displayName)
         }
         if let c: DJAuth.Credential = ColderKeychain.load(DJAuth.Credential.self, for: .dj), !c.token.isEmpty {
-            auth.setAccount(.init(platform: .dj, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: nil))
+            auth.setAccount(.init(platform: .dj, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: nil, listenMinutes: c.listenMinutes, todayListenMinutes: c.todayListenMinutes))
             restored.append(Platform.dj.displayName)
             Task { @MainActor in await DJAuth.syncProfile(auth: auth) }
         }

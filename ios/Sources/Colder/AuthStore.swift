@@ -9,6 +9,10 @@ final class AuthStore: ObservableObject {
         var nickname: String
         var avatarURL: URL?
         var vipLabel: String?
+        /// 平台官方总听歌时长（分钟，DJ User/Info duration）；无则 nil。
+        var listenMinutes: Int? = nil
+        /// 平台官方今日听歌时长（分钟，DJ todayduration）；无则 nil。
+        var todayListenMinutes: Int? = nil
     }
 
     /// 已登录的账号（每平台一个）

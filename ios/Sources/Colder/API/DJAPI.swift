@@ -170,6 +170,56 @@ enum DJClient {
     }
 }
 
+
+/// DJ 资源缓存（用户 2026-12-24 定：资源一天更新一次）：分类目录与
+/// 分类歌曲列表落盘缓存 24 小时，过期才重拉；搜索同词结果短缓存 +
+/// 在途去重，防日志里同词连打 11 次、38 分类并发打爆超时。
+enum DJResourceCache {
+    private struct Entry<T: Codable>: Codable { var ts: Double; var value: T }
+    private static var dir: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let d = base.appendingPathComponent("colder-dj-cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    static func load<T: Codable>(_ type: T.Type, key: String, maxAge: TimeInterval = 86400) -> T? {
+        let f = dir.appendingPathComponent(key + ".json")
+        guard let data = try? Data(contentsOf: f),
+              let e = try? JSONDecoder().decode(Entry<T>.self, from: data),
+              Date().timeIntervalSince1970 - e.ts < maxAge else { return nil }
+        return e.value
+    }
+    static func save<T: Codable>(_ value: T, key: String) {
+        let e = Entry(ts: Date().timeIntervalSince1970, value: value)
+        if let data = try? JSONEncoder().encode(e) {
+            try? data.write(to: dir.appendingPathComponent(key + ".json"), options: .atomic)
+        }
+    }
+    // 搜索同词去重：在途任务合并 + 结果 5 分钟缓存。
+    private static let lock = NSLock()
+    private static var inflight: [String: Task<[Track], Error>] = [:]
+    private static var recent: [String: (Date, [Track])] = [:]
+    static func dedupSearch(key: String, work: @escaping () async throws -> [Track]) async throws -> [Track] {
+        lock.lock()
+        if let (at, tracks) = recent[key], Date().timeIntervalSince(at) < 300 {
+            lock.unlock(); return tracks
+        }
+        if let task = inflight[key] { lock.unlock(); return try await task.value }
+        let task = Task { try await work() }
+        inflight[key] = task
+        lock.unlock()
+        do {
+            let tracks = try await task.value
+            lock.lock(); inflight[key] = nil; recent[key] = (Date(), tracks); lock.unlock()
+            return tracks
+        } catch {
+            lock.lock(); inflight[key] = nil; lock.unlock()
+            throw error
+        }
+    }
+}
+
 final class DJAPIService: PlatformService {
     var platform: Platform { .dj }
 
@@ -200,6 +250,10 @@ final class DJAPIService: PlatformService {
 
     /// 37 分类 → 榜单卡（只显榜名，封面用分类 iconurl）。
     func chartBoards() async throws -> [ChartBoard] {
+        if let cached = DJResourceCache.load([ChartBoard].self, key: "boards-v1") {
+            AppLog.debug("DJ串烧", "分类目录用一天缓存 \(cached.count) 个")
+            return cached
+        }
         let obj = try await DJClient.call(path: "/api/Music/TabList",
                                           params: [("tabType", "1")])
         let tabs = obj["result"] as? [[String: Any]] ?? []
@@ -216,18 +270,25 @@ final class DJAPIService: PlatformService {
         // 分类第一首歌的封面补卡面，并发取、拿不到保留占位。
         let missing = boards.indices.filter { boards[$0].coverURL == nil }
         if !missing.isEmpty {
-            let filled: [(Int, URL?)] = await withTaskGroup(of: (Int, URL?).self) { group in
-                for i in missing {
-                    let tabId = boards[i].sid
-                    group.addTask { [weak self] in
-                        guard let self else { return (i, nil) }
-                        let page = try? await self.listByTabPage(tabId: tabId, size: 5)
-                        return (i, page?.tracks.first?.coverURL)
+            var filled: [(Int, URL?)] = []
+            var idx = 0
+            while idx < missing.count {
+                let batch = Array(missing[idx..<min(idx + 4, missing.count)])
+                idx += batch.count
+                let part: [(Int, URL?)] = await withTaskGroup(of: (Int, URL?).self) { group in
+                    for i in batch {
+                        let tabId = boards[i].sid
+                        group.addTask { [weak self] in
+                            guard let self else { return (i, nil) }
+                            let page = try? await self.listByTabPage(tabId: tabId, size: 5)
+                            return (i, page?.tracks.first?.coverURL)
+                        }
                     }
+                    var out: [(Int, URL?)] = []
+                    for await r in group { out.append(r) }
+                    return out
                 }
-                var out: [(Int, URL?)] = []
-                for await r in group { out.append(r) }
-                return out
+                filled += part
             }
             var hit = 0
             for (i, cover) in filled where cover != nil {
@@ -237,8 +298,10 @@ final class DJAPIService: PlatformService {
         }
         // 系统推荐（用户 2026-12-24 定加入）：官方推荐流
         // Music/List flag=1，排分类卡第一张。
-        return [ChartBoard(sid: "sysrec", platform: .dj, name: "系统推荐",
+        let all = [ChartBoard(sid: "sysrec", platform: .dj, name: "系统推荐",
                            coverURL: boards.first?.coverURL)] + boards
+        DJResourceCache.save(all, key: "boards-v1")
+        return all
     }
 
     /// 分类歌曲单页。分页是游标制：pi 恒 1，上一页 result.cursor
@@ -254,7 +317,13 @@ final class DJAPIService: PlatformService {
     }
 
     func listByTab(tabId: String, page: Int = 1, size: Int = 200) async throws -> [Track] {
+        let cacheKey = "tab-\(tabId)-\(size)"
+        if let cached = DJResourceCache.load([Track].self, key: cacheKey) {
+            AppLog.debug("DJ串烧", "分类 \(tabId) 用一天缓存 \(cached.count) 首")
+            return cached
+        }
         let r = try await listByTabPage(tabId: tabId, size: size)
+        if !r.tracks.isEmpty { DJResourceCache.save(r.tracks, key: cacheKey) }
         AppLog.info("DJ串烧", "分类 \(tabId) 第\(page)页 \(r.tracks.count) 首")
         return r.tracks
     }
@@ -293,17 +362,31 @@ final class DJAPIService: PlatformService {
 
     func search(_ query: String) async throws -> [Track] { try await search(query, page: 0) }
 
-    /// 先走官方 SearchWithWord；匿名实测 datalist 恒空，空时走分类
-    /// 兜底：分类名命中的分类整列取歌 + 常用分类（最新/单曲专区/DJ/
-    /// 车载串烧）各拉 200 首按歌名/昵称过滤。不编假数据，兜底来源
-    /// 与条数记日志。分页只走官方接口（兜底已一次给满，翻页回空到底）。
+    /// 官方搜索真参数（2026-12-25 逆官方包调用点 + 实测）：旧版
+    /// SearchWithWord 参数 pi/pz=200/SortWay/filter/keyWords；此前用
+    /// Pi/Pz/sortWay/filter=0 服务端恒回 0 首。实测 filter=1、
+    /// SortWay=1002（人气）搜「林妹妹爱上了贾宝玉」匿名即回 13 首，
+    /// 顺序与官方截图一致；SortWay=1001 为最新。官方空/失败才走
+    /// 分类兜底（限并发 4、分类一天缓存、分词匹配）。
     func search(_ query: String, page: Int) async throws -> [Track] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
+        if page == 0 {
+            return try await DJResourceCache.dedupSearch(key: q) { [weak self] in
+                guard let self else { return [] }
+                return try await self.searchOfficial(q, page: 0)
+            }
+        }
+        return try await searchOfficial(q, page: page)
+    }
+
+    private func searchOfficial(_ q: String, page: Int) async throws -> [Track] {
         do {
             let obj = try await DJClient.call(
                 path: "/api/Music/SearchWithWord",
-                params: [("keyWords", q), ("filter", "0"), ("sortWay", "0"), ("Pi", String(page + 1)), ("Pz", "50")])
+                params: [("pi", String(page + 1)), ("pz", "200"),
+                         ("SortWay", "1002"), ("filter", "1"),
+                         ("keyWords", q)])
             let tracks = datalist(obj)
             AppLog.info("搜索", "DJ串烧《\(q)》官方搜索第\(page + 1)页 \(tracks.count) 首")
             if !tracks.isEmpty || page > 0 { return tracks }
@@ -320,35 +403,48 @@ final class DJAPIService: PlatformService {
             $0.name.localizedCaseInsensitiveContains(q)
                 || (q.count >= 2 && q.localizedCaseInsensitiveContains($0.name))
         }
-        // 官方搜索匿名/部分登录态恒空（2026-12-24 实测），兜底扫
-        // 全部 37 分类各 200 首按歌名/昵称过滤，与命中分类去重合并。
         var targets: [(board: ChartBoard, wholeCategory: Bool)] =
             matched.map { ($0, true) }
-        for b in boards where !targets.contains(where: { $0.board.sid == b.sid }) {
+        for b in boards where b.sid != "sysrec"
+            && !targets.contains(where: { $0.board.sid == b.sid }) {
             targets.append((b, false))
         }
-        let results: [(Int, [Track])] = await withTaskGroup(of: (Int, [Track]).self) { group in
-            for (idx, target) in targets.enumerated() {
-                group.addTask { [weak self] in
-                    guard let self else { return (idx, []) }
-                    let tracks = (try? await self.listByTab(tabId: target.board.sid)) ?? []
-                    if target.wholeCategory { return (idx, tracks) }
-                    return (idx, tracks.filter {
-                        $0.title.localizedCaseInsensitiveContains(q)
-                            || $0.artist.localizedCaseInsensitiveContains(q)
-                    })
+        // 分词匹配：整句标题里很少原样出现，按 2 字以上片段任一命中。
+        let segments = q.split(whereSeparator: { " -_·/".contains($0) })
+            .map(String.init).filter { $0.count >= 2 }
+        let terms = segments.isEmpty ? [q] : segments
+        var results: [(Int, [Track])] = []
+        var idx = 0
+        while idx < targets.count {
+            let batch = Array(targets[idx..<min(idx + 4, targets.count)])
+            let base = idx
+            idx += batch.count
+            let part: [(Int, [Track])] = await withTaskGroup(of: (Int, [Track]).self) { group in
+                for (off, target) in batch.enumerated() {
+                    group.addTask { [weak self] in
+                        guard let self else { return (base + off, []) }
+                        let tracks = (try? await self.listByTab(tabId: target.board.sid)) ?? []
+                        if target.wholeCategory { return (base + off, tracks) }
+                        return (base + off, tracks.filter { t in
+                            terms.contains {
+                                t.title.localizedCaseInsensitiveContains($0)
+                                    || t.artist.localizedCaseInsensitiveContains($0)
+                            }
+                        })
+                    }
                 }
+                var out: [(Int, [Track])] = []
+                for await r in group { out.append(r) }
+                return out
             }
-            var out: [(Int, [Track])] = []
-            for await r in group { out.append(r) }
-            return out.sorted { $0.0 < $1.0 }
+            results += part
         }
         var seen = Set<String>()
         var merged: [Track] = []
-        for (_, tracks) in results {
+        for (_, tracks) in results.sorted(by: { $0.0 < $1.0 }) {
             for t in tracks where seen.insert(t.id).inserted { merged.append(t) }
         }
-        AppLog.info("搜索", "DJ串烧《\(q)》分类兜底：命中分类 \(matched.map(\.name).joined(separator: "、"))，扫描 \(targets.count) 个分类，共 \(merged.count) 首")
+        AppLog.info("搜索", "DJ串烧《\(q)》分类兜底：命中分类 \(matched.map(\.name).joined(separator: "、"))，扫描 \(targets.count) 个分类（限并发4+一天缓存），共 \(merged.count) 首")
         return Array(merged.prefix(100))
     }
 
@@ -419,6 +515,22 @@ final class DJAPIService: PlatformService {
         AppLog.info("DJ串烧", "喜欢同步 《\(track.title)》liked=\(liked)")
     }
 
+    /// DJ 听歌时长上报（抓包实证 POST /api/Music/CountPlay，
+    /// body MusicId/Device=3/Duration=实际收听毫秒/DeviceId/NetWork=0；
+    /// 官方每约 15 秒报一次，colder 由听歌账本结算实际秒数入队、
+    /// drain 时整段上报，成功才出队防重复；未登录不上报）。
+    func reportListening(track: Track, seconds: Int) async throws {
+        let fields = ColderCredentials.fields(for: .dj)
+        guard !(fields["token"] ?? "").isEmpty else {
+            throw colderError("DJ串烧未登录，听歌时长不上报")
+        }
+        guard seconds > 0, let mid = Int(track.sid) else { return }
+        let body = "{\"MusicId\":\(mid),\"Device\":3,\"Duration\":\(seconds * 1000),\"DeviceId\":\"\(DJClient.deviceId)\",\"NetWork\":0}"
+        _ = try await DJClient.call(path: "/api/Music/CountPlay",
+                                    method: "POST", bodyText: body)
+        AppLog.info("DJ串烧", "听歌时长上报 《\(track.title)》\(seconds)s")
+    }
+
     /// DJ串烧无歌词接口：回空，歌词层按优先级跨平台匹配（时长差
     /// 判异版挡串烧长曲误配），不编假歌词。
     func lyrics(for track: Track) async throws -> [LyricLine] {
@@ -477,6 +589,27 @@ final class DJAPIService: PlatformService {
 
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
         if playlist.sid == "sysrec" { return try await systemRecommend() }
+        if playlist.sid == "sheet:-1" {
+            // 「我喜欢的歌曲」是虚拟歌单（Sheet/List id=-1），
+            // Sheet/MusicList sheetId=-1 实测恒 0 首；官方走
+            // Music/ListByLove?pi=&pz=&userId=（逆官方包调用点）。
+            let uid = ColderCredentials.fields(for: .dj)["uid"] ?? ""
+            guard !uid.isEmpty, uid != "0" else { return [] }
+            var tracks: [Track] = []
+            var seen = Set<String>()
+            for page in 1...20 {
+                let obj = try await DJClient.call(
+                    path: "/api/Music/ListByLove",
+                    params: [("pi", "\(page)"), ("pz", "200"), ("userId", uid)])
+                let rows = cdArr(obj, "result")
+                let batch = rows.compactMap { djTrack($0) }
+                    .filter { seen.insert($0.id).inserted }
+                tracks += batch
+                if rows.count < 200 { break }
+            }
+            AppLog.info("DJ串烧", "歌单《\(playlist.name)》ListByLove \(tracks.count) 首")
+            return tracks
+        }
         if playlist.sid.hasPrefix("sheet:") {
             let sheetId = String(playlist.sid.dropFirst(6))
             let owner = playlist.ownerId.isEmpty

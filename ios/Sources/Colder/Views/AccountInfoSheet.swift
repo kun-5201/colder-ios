@@ -89,6 +89,20 @@ struct AccountInfoSheet: View {
                         }
                     } else {
                     Section("听歌时长同步") {
+                        if platform == .dj, let mins = account.listenMinutes {
+                            HStack {
+                                Text("DJ 官方总听歌")
+                                Spacer()
+                                Text(ListeningSyncStore.formatDuration(mins * 60))
+                                    .foregroundStyle(.secondary)
+                            }
+                            HStack {
+                                Text("DJ 官方今日听歌")
+                                Spacer()
+                                Text(ListeningSyncStore.formatDuration((account.todayListenMinutes ?? 0) * 60))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         HStack {
                             Text("colder 累计收听")
                             Spacer()

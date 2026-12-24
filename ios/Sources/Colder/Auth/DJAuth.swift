@@ -20,6 +20,8 @@ final class DJAuth {
         var nickname: String
         var avatarURL: String
         var savedAt: TimeInterval
+        var listenMinutes: Int? = nil
+        var todayListenMinutes: Int? = nil
     }
 
     /// 发短信验证码。号码只做数字位校验，合法性以服务端回包为准。
@@ -88,10 +90,16 @@ final class DJAuth {
             var updated = c
             if !nickname.isEmpty { updated.nickname = nickname }
             if !avatar.isEmpty { updated.avatarURL = avatar }
+            // 听歌时长（User/Info duration/todayduration，单位分钟，
+            // 抓包实证）：一并同步显示，账号行照其他平台总听歌样式。
+            updated.listenMinutes = cdInt(result, "duration")
+            updated.todayListenMinutes = cdInt(result, "todayduration")
             _ = ColderKeychain.save(updated, for: .dj)
             auth.setAccount(.init(platform: .dj, nickname: updated.nickname,
-                                  avatarURL: URL(string: updated.avatarURL), vipLabel: nil))
-            AppLog.info("登录-DJ串烧", "画像同步完成 有昵称=\(!nickname.isEmpty) 有头像=\(!avatar.isEmpty)")
+                                  avatarURL: URL(string: updated.avatarURL), vipLabel: nil,
+                                  listenMinutes: updated.listenMinutes,
+                                  todayListenMinutes: updated.todayListenMinutes))
+            AppLog.info("登录-DJ串烧", "画像同步完成 有昵称=\(!nickname.isEmpty) 有头像=\(!avatar.isEmpty) 总听歌=\(updated.listenMinutes ?? 0)分钟 今日=\(updated.todayListenMinutes ?? 0)分钟")
         } catch {
             AppLog.warn("登录-DJ串烧", "画像同步失败（不踢登录态）：\(AppLog.scrub(error.localizedDescription))")
         }

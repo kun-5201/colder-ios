@@ -658,13 +658,23 @@ struct MeView: View {
         }
     }
 
+    /// 账号行总听歌：DJ 显示官方同步时长（User/Info 分钟），
+    /// 其余平台显示 colder 本地累计；DJ 未同步到时回落本地。
+    private func accountListenText(_ platform: Platform) -> String {
+        if platform == .dj, let mins = state.auth.accounts[.dj]?.listenMinutes {
+            let today = state.auth.accounts[.dj]?.todayListenMinutes ?? 0
+            return "总听歌 \(ListeningSyncStore.formatDuration(mins * 60)) · 今日 \(ListeningSyncStore.formatDuration(today * 60))"
+        }
+        return "总听歌 \(ListeningSyncStore.formatDuration(ListeningSyncStore.totalSeconds(platform)))"
+    }
+
     @ViewBuilder
     private func accountRow(_ platform: Platform) -> some View {
         HStack(spacing: 12) {
             PlatformIconView(platform: platform, size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(platform.displayName)
-                Text("总听歌 \(ListeningSyncStore.formatDuration(ListeningSyncStore.totalSeconds(platform)))")
+                Text(accountListenText(platform))
                     .font(.custom("Kun2017-Regular", size: 12))
                     .foregroundStyle(.secondary)
             }
