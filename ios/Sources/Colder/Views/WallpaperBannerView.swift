@@ -229,11 +229,14 @@ actor WallpaperService {
         var seenCNB = Set<URL>()
         // 按横幅当时实际比例选源：接近比例的排前面，完整
         // 显示不裁剪，比例差大的靠同图模糊铺底补空。
-        let raced = Self.orderedForSurface(
-            (cnb + raced0).filter { seenCNB.insert($0.url).inserted },
-            surfaceAspect: surfaceAspect)
+        // CNB 镜像加速优先（用户 2026-12-24 定）：CNB 池整段排
+        // 最前组内按比例，Looksets 原站其后，不再混排被挤后。
+        let cnbFirst = Self.orderedForSurface(
+            cnb.filter { seenCNB.insert($0.url).inserted }, surfaceAspect: surfaceAspect)
+        let raced = cnbFirst + Self.orderedForSurface(
+            raced0.filter { seenCNB.insert($0.url).inserted }, surfaceAspect: surfaceAspect)
         if !raced.isEmpty {
-            AppLog.info("壁纸", "横幅池混排共\(raced.count)条 目录总条数=\(catalog.count)")
+            AppLog.info("壁纸", "横幅池 CNB镜像优先 \(cnbFirst.count)条在前 共\(raced.count)条 目录总条数=\(catalog.count)")
             return raced
         }
         AppLog.warn("壁纸", "横幅多源全失败，走哲风最后兜底")
@@ -260,9 +263,10 @@ actor WallpaperService {
             looksets: looksetsPool(landscape: landscape),
             surfaceAspect: aspect)
         var seenCNB = Set<URL>()
-        let raced = splash + Self.orderedForSurface(
-            (cnb + raced0).filter { seenCNB.insert($0.url).inserted },
-            surfaceAspect: aspect)
+        let cnbFirst = Self.orderedForSurface(
+            cnb.filter { seenCNB.insert($0.url).inserted }, surfaceAspect: aspect)
+        let raced = splash + cnbFirst + Self.orderedForSurface(
+            raced0.filter { seenCNB.insert($0.url).inserted }, surfaceAspect: aspect)
         if !raced.isEmpty {
             AppLog.info("开幕", "\(landscape ? "横屏" : "竖屏")混排池 \(raced.count) 条（4K加速池 \(splash.count) 条在前）目录总条数=\(catalog.count)")
             return raced
