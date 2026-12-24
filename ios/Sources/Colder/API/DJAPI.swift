@@ -212,7 +212,10 @@ final class DJAPIService: PlatformService {
         }
         AppLog.info("DJ串烧", "分类目录 \(boards.count) 个 带图标 \(boards.filter { $0.coverURL != nil }.count) 个")
         if boards.isEmpty { throw colderError("DJ串烧分类目录为空") }
-        return boards
+        // 系统推荐（用户 2026-12-24 定加入）：官方推荐流
+        // Music/List flag=1，排分类卡第一张。
+        return [ChartBoard(sid: "sysrec", platform: .dj, name: "系统推荐",
+                           coverURL: boards.first?.coverURL)] + boards
     }
 
     /// 分类歌曲单页。分页是游标制：pi 恒 1，上一页 result.cursor
@@ -408,7 +411,20 @@ final class DJAPIService: PlatformService {
         }
     }
 
+    /// 系统推荐全部：Music/List flag=1 一次 Pz=200（游标不推进、
+    /// Pi>1 非法参数，实测），去重后返回。
+    func systemRecommend() async throws -> [Track] {
+        let obj = try await DJClient.call(
+            path: "/api/Music/List",
+            params: [("flag", "1"), ("Pi", "1"), ("Pz", "200")])
+        var seen = Set<String>()
+        let tracks = datalist(obj).filter { seen.insert($0.id).inserted }
+        AppLog.info("DJ串烧", "系统推荐 \(tracks.count) 首")
+        return tracks
+    }
+
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
-        try await listByTabAll(tabId: playlist.sid)
+        if playlist.sid == "sysrec" { return try await systemRecommend() }
+        return try await listByTabAll(tabId: playlist.sid)
     }
 }

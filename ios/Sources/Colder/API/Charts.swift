@@ -109,6 +109,7 @@ enum Charts {
         case .apple:
             return try await AppleMusicAPIService().chartTracks(boardId: board.sid)
         case .dj:
+            if board.sid == "sysrec" { return try await DJAPIService().systemRecommend() }
             return try await DJAPIService().listByTabAll(tabId: board.sid)
         case .bodian, .lx:
             throw colderError("该平台暂无官方排行榜接口")
