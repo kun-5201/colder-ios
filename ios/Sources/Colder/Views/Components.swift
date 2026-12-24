@@ -63,7 +63,7 @@ struct CoverImageView: View {
                 CachedCoverImage(url: url)
             } else {
                 Image(systemName: "music.note")
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(Color.secondary)
             }
         }
         .clipped()
@@ -295,7 +295,7 @@ struct CachedCoverImage: View {
                 Color.clear
             } else {
                 Image(systemName: "music.note")
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(Color.secondary)
             }
         }
         .animation(.easeInOut(duration: 0.35), value: image != nil)

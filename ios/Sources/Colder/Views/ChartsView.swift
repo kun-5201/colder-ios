@@ -224,12 +224,12 @@ struct ChartsView: View {
     private func boardCard(_ board: ChartBoard) -> some View {
         VStack(alignment: .center, spacing: 6) {
             ZStack {
+                // 占位底全平台用平台色渐变，不再白卡（封面没到/
+                // 无图时也是有色卡+榜名，不是白底灰图标）。
                 RoundedRectangle(cornerRadius: 14)
-                    .fill(board.sid == "roam"
-                          ? AnyShapeStyle(LinearGradient(
-                              colors: [platformColor(board.platform), platformColor(board.platform).opacity(0.55)],
-                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                          : AnyShapeStyle(Color(.secondarySystemBackground)))
+                    .fill(LinearGradient(
+                        colors: [platformColor(board.platform), platformColor(board.platform).opacity(0.55)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
                     .aspectRatio(1, contentMode: .fit)
                 if let url = board.coverURL {
                     // 走封面缓存加载（AsyncImage 在 DJ 图标域上只剩灰占位，
@@ -248,9 +248,15 @@ struct ChartsView: View {
                     }
                     .foregroundStyle(.white)
                 } else {
-                    Image(systemName: "chart.bar.fill")
-                        .font(.custom("Kun2017-Regular", size: 28))
-                        .foregroundStyle(.secondary)
+                    VStack(spacing: 6) {
+                        Image(systemName: "chart.bar.fill")
+                            .font(.system(size: 30))
+                        Text(board.name)
+                            .font(.custom("Kun2017-Regular", size: 15))
+                            .lineLimit(2).multilineTextAlignment(.center)
+                            .padding(.horizontal, 8)
+                    }
+                    .foregroundStyle(.white)
                 }
             }
             // 卡片只留榜名，副标题（巅峰榜/地区榜等灰字）不显示
