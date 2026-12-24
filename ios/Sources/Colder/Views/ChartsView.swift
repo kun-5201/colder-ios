@@ -19,7 +19,7 @@ struct ChartsView: View {
     /// 汽水榜单目录需网页登录：就地弹补登录入口，登录后自动重试。
     @State private var needsWebLogin = false
 
-    private let platforms: [Platform] = [.netease, .qq, .kugou, .qishui, .bodian, .apple, .dj]
+    private var platforms: [Platform] { Platform.visible([.netease, .qq, .kugou, .qishui, .bodian, .apple, .dj]) }
     // 列数按可用宽度自适应（SongCardGrid 共用逻辑）：私人漫游卡
     // 与榜单卡同尺寸、恒排第一个，iPad 加列数不撑大。
 

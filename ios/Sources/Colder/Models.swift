@@ -34,6 +34,13 @@ enum Platform: String, CaseIterable, Identifiable, Codable {
     var isContentPlatform: Bool { Self.contentPlatforms.contains(self) }
     /// 账号平台（「我的」登录列表，含只登录领会员的概念版与 DJ串烧）。
     static let accountPlatforms: [Platform] = [.netease, .qq, .kugou, .kugouLite, .qishui, .bodian, .apple, .dj]
+    /// 平台开关（用户 2026-12-24 定）：「我的-账号」里每平台一个开关，
+    /// 关掉的平台在首页/发现/排行榜/歌单不显示（搜索不受影响）。
+    var isEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "colder.platform.enabled.\(rawValue)") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "colder.platform.enabled.\(rawValue)") }
+    }
+    static func visible(_ list: [Platform]) -> [Platform] { list.filter { $0.isEnabled } }
 }
 
 // MARK: - 歌曲

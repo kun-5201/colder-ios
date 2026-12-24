@@ -45,6 +45,7 @@ struct MeView: View {
                 NavigationLink {
                     List {
                             accountSection
+                            platformToggleSection
                     }
                     .navigationTitle("账号")
                     .withMiniPlayerBar()
@@ -228,6 +229,21 @@ struct MeView: View {
     } footer: {
         Text("点一行登录该平台账号；已登录的点开看账号信息，左滑也可退出登录。")
     }
+    }
+
+    @ViewBuilder private var platformToggleSection: some View {
+        Section {
+            ForEach(loginPlatforms) { platform in
+                Toggle(platform.displayName, isOn: Binding(
+                    get: { platform.isEnabled },
+                    set: { var p = platform; p.isEnabled = $0
+                           AppLog.info("平台开关", "\(platform.displayName)=\($0)") }))
+            }
+        } header: {
+            Text("平台开关")
+        } footer: {
+            Text("用哪个平台打开哪个；关掉的平台在首页/发现/排行榜/歌单不显示，搜索不受影响。")
+        }
     }
 
     @ViewBuilder private var footprintSection: some View {

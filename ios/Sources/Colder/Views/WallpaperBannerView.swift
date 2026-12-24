@@ -1647,7 +1647,7 @@ struct WallpaperBannerView: View {
         return min(max(bannerWidth * 9 / 16, 140), 420)
     }
 
-    private var platforms: [Platform] { Platform.contentPlatforms }
+    private var platforms: [Platform] { Platform.visible(Platform.contentPlatforms) }
 
     /// 当前页显示的视频：切歌时 wallpaperIndex 变化，切到下一个视频。
     private func video(for page: Int) -> WallpaperVideo? {
