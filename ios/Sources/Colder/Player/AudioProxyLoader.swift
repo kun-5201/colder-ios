@@ -189,6 +189,8 @@ final class AudioProxyLoader: NSObject, AVAssetResourceLoaderDelegate {
                    ".volccdn.com", ".volces.com", ".volcengineapi.com", ".douyin.com",
                    ".qishui.com", ".zijieapi.com", ".zjcdn.com"],
         "bodian": [".kuwo.cn", ".kuwo.com", ".kugou.com", ".bodian.com"],
+        // DJ串烧播放 CDN（2026-12-24 真机日志代理拒绝 fd-djcsj-i-p 后补）。
+        "dj": [".y2002.com", ".yy-5.com"],
         // LX 不限域名，只放行 http/https（见 hostAllowed）。
         "lx": [],
     ]

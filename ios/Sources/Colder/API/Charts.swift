@@ -109,7 +109,7 @@ enum Charts {
         case .apple:
             return try await AppleMusicAPIService().chartTracks(boardId: board.sid)
         case .dj:
-            return try await DJAPIService().listByTab(tabId: board.sid)
+            return try await DJAPIService().listByTabAll(tabId: board.sid)
         case .bodian, .lx:
             throw colderError("该平台暂无官方排行榜接口")
         }

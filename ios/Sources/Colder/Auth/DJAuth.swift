@@ -3,8 +3,8 @@ import Foundation
 // MARK: - DJ串烧集：手机号 + 短信验证码登录
 //
 // 流程（接口字段实测确认）：
-//   发码 POST /api/SMS/Send body {"phone": "..."}
-//   登录 POST /api/User/LoginBySms body {"phone": "...", "code": "..."}
+//   发码 POST /api/SMS/Send body {"Phone": "...", "Type": 1}（字段大写，2026-12-24 真机日志参数不正确后逆向确认）
+//   登录 POST /api/User/LoginBySms body {"Phone": "...", "Code": "..."}
 //        → result.id / token（或 auth_token）/ nickname / avatar
 // 签名与公共 query/头见 API/DJAPI.swift 的 DJClient；登录两接口
 // 强制匿名（uid=0、token 空），不带旧凭证。凭证只进 Keychain
@@ -25,7 +25,7 @@ final class DJAuth {
         guard p.count >= 7 else { throw colderError("请输入正确的手机号") }
         AppLog.info("登录-DJ串烧", "发送短信验证码 号码长度=\(p.count)")
         _ = try await DJClient.call(path: "/api/SMS/Send", method: "POST",
-                                    bodyText: "{\"phone\":\"\(p)\"}",
+                                    bodyText: "{\"Phone\":\"\(p)\",\"Type\":1}",
                                     anonymous: true)
         AppLog.info("登录-DJ串烧", "短信验证码已发送")
     }
@@ -39,7 +39,7 @@ final class DJAuth {
         AppLog.info("登录-DJ串烧", "验证码登录开始 号码长度=\(p.count) 验证码长度=\(c.count)")
         let obj = try await DJClient.call(
             path: "/api/User/LoginBySms", method: "POST",
-            bodyText: "{\"phone\":\"\(p)\",\"code\":\"\(c)\"}",
+            bodyText: "{\"Phone\":\"\(p)\",\"Code\":\"\(c)\"}",
             anonymous: true)
         let result = cdDict(obj, "result")
         let uid = cdStrOrNum(result, "id").isEmpty

@@ -25,6 +25,32 @@ enum DJClient {
     static let playDomain = "https://fd-djcsj-i-p.y2002.com"
     static let imgDomain = "https://djcsj-img.y2002.com"
     private static let signKey = "cYxq1CnqH%AcP#W9cgy4ozSITQ^bJTje"
+    /// CDN 防盗链 key：Init 返回值，种子为官方包内默认值（2026-12-24
+    /// 逆向 QNProtectUrlGenerator 实测 206）。Init 拉到新值后覆盖缓存。
+    private static var protectKey = "de8a88aba6bb499883a839b8c0aad3abefab41ab"
+    private static var protectKeyFetched = false
+
+    /// 播放 URL 防盗链签名：t=过期时间（现时+1天，小写 hex），
+    /// sign=md5(key+path+t)，拼 ?sign=&t=。裸直链 CDN 回 403。
+    static func protectedPlayURL(_ raw: String) async -> URL? {
+        if !protectKeyFetched {
+            protectKeyFetched = true
+            if let obj = try? await call(path: "/api/System/Init"),
+               let k = cdStr(cdDict(obj, "result"), "key"), !k.isEmpty {
+                protectKey = k
+                AppLog.info("DJ串烧", "播放签名 key 已从 Init 更新")
+            }
+        }
+        guard var comps = URLComponents(string: raw) else { return nil }
+        let path = comps.path.isEmpty ? "/" : comps.path
+        let t = String(Int(Date().timeIntervalSince1970 + 86400), radix: 16)
+        let sign = ColderCrypto.md5Hex(protectKey + path + t)
+        var items = comps.queryItems ?? []
+        items.append(URLQueryItem(name: "sign", value: sign))
+        items.append(URLQueryItem(name: "t", value: t))
+        comps.queryItems = items
+        return comps.url
+    }
     private static let querySign = "QUYwM0Y5QUEzQTRGQzUxMDBDNjU3RDFDMTJFNDRFMzc1RTY5NUE5Qw=="
 
     static var deviceId: String {
@@ -171,14 +197,43 @@ final class DJAPIService: PlatformService {
         return boards
     }
 
-    /// 分类歌曲（pz=200 一页拉满，与官方分类页同口径）。
-    func listByTab(tabId: String, page: Int = 1, size: Int = 200) async throws -> [Track] {
-        let obj = try await DJClient.call(
-            path: "/api/Music/ListByTab",
-            params: [("tabId", tabId), ("pi", String(page)), ("pz", String(size))])
+    /// 分类歌曲单页。分页是游标制：pi 恒 1，上一页 result.cursor
+    /// 以 Cursor 参数带回（2026-12-24 实测 pi=2 回空、Cursor 推进）。
+    func listByTabPage(tabId: String, cursor: String? = nil,
+                       size: Int = 200) async throws -> (tracks: [Track], cursor: String?) {
+        var params: [(String, String)] = [("tabId", tabId), ("pi", "1"), ("pz", String(size))]
+        if let cursor, !cursor.isEmpty { params.append(("Cursor", cursor)) }
+        let obj = try await DJClient.call(path: "/api/Music/ListByTab", params: params)
         let tracks = datalist(obj)
-        AppLog.info("DJ串烧", "分类 \(tabId) 第\(page)页 \(tracks.count) 首")
-        return tracks
+        let next = cdStr(cdDict(obj, "result"), "cursor")
+        return (tracks, next.isEmpty ? nil : next)
+    }
+
+    func listByTab(tabId: String, page: Int = 1, size: Int = 200) async throws -> [Track] {
+        let r = try await listByTabPage(tabId: tabId, size: size)
+        AppLog.info("DJ串烧", "分类 \(tabId) 第\(page)页 \(r.tracks.count) 首")
+        return r.tracks
+    }
+
+    /// 分类全部歌曲：游标逐页拉满，去重，无新增或空页停（游标会
+    /// 循环回旧页，实测单曲专区 7 页 785 首唯一）。上限 30 页防失控。
+    func listByTabAll(tabId: String) async throws -> [Track] {
+        var all: [Track] = []
+        var seen = Set<String>()
+        var cursor: String? = nil
+        for page in 1...30 {
+            let r = try await listByTabPage(tabId: tabId, cursor: cursor)
+            var added = 0
+            for t in r.tracks where seen.insert(t.id).inserted {
+                all.append(t); added += 1
+            }
+            AppLog.info("DJ串烧", "分类 \(tabId) 第\(page)页 \(r.tracks.count) 首 新增 \(added) 累计 \(all.count)")
+            if r.tracks.isEmpty || added == 0 { break }
+            cursor = r.cursor
+            if cursor == nil { break }
+        }
+        AppLog.info("DJ串烧", "分类 \(tabId) 拉满共 \(all.count) 首")
+        return all
     }
 
     // MARK: PlatformService
@@ -262,7 +317,7 @@ final class DJAPIService: PlatformService {
         let raw = songurl.hasPrefix("http://") || songurl.hasPrefix("https://")
             ? songurl
             : DJClient.playDomain + (songurl.hasPrefix("/") ? songurl : "/" + songurl)
-        guard let url = URL(string: raw) else {
+        guard let url = await DJClient.protectedPlayURL(raw) else {
             AppLog.warn("DJ串烧", "取链失败 《\(track.title)》播放地址无效")
             throw colderError("DJ串烧播放地址无效")
         }
@@ -288,6 +343,6 @@ final class DJAPIService: PlatformService {
     }
 
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
-        try await listByTab(tabId: playlist.sid)
+        try await listByTabAll(tabId: playlist.sid)
     }
 }
