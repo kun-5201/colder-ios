@@ -760,6 +760,28 @@ private struct PlayerContentView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if track?.platform == .dj {
+                    // DJ 独立音质：只标准/超高HQ 两档，不跟其他平台共用。
+                    Section("DJ音质") {
+                        ForEach([false, true], id: \.self) { hq in
+                            Button {
+                                guard hq != DJClient.qualityHQ else { return }
+                                DJClient.qualityHQ = hq
+                                AppLog.info("DJ串烧", "音质切换 \(hq ? "超高HQ" : "标准")")
+                                engine.reloadCurrentForQualityChange()
+                            } label: {
+                                HStack {
+                                    Text(hq ? "超高HQ" : "标准").foregroundStyle(.primary)
+                                    Spacer()
+                                    if hq == DJClient.qualityHQ {
+                                        Image(systemName: "checkmark").foregroundStyle(.blue)
+                                    }
+                                }.contentShape(Rectangle())
+                            }
+                        }
+                    }
+                }
+                if track?.platform != .dj {
                 Section("选择音质") {
                     ForEach(AudioQuality.allCases) { q in
                         Button {
@@ -785,6 +807,7 @@ private struct PlayerContentView: View {
                             .contentShape(Rectangle())
                         }
                     }
+                }
                 }
                 Section("歌词") {
                     Toggle("歌词显示", isOn: $lyricsOn)

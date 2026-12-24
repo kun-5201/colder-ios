@@ -23,6 +23,22 @@ import Foundation
 enum DJClient {
     static let host = "app-i-csj.y2002.com"
     static let playDomain = "https://fd-djcsj-i-p.y2002.com"
+    static let hplayDomain = "https://fd-djcsj-i-o.y2002.com"
+    /// DJ 独立音质档（用户 2026-12-24 定：只两档，不跟其他平台共用）：
+    /// 标准=playdomain 原 m4a；超高HQ=hplaydomain 原文件（路径变换）。
+    static var qualityHQ: Bool {
+        get { UserDefaults.standard.bool(forKey: "colder.dj.qualityHQ") }
+        set { UserDefaults.standard.set(newValue, forKey: "colder.dj.qualityHQ") }
+    }
+    /// HQ 路径变换（官方 newSongUrlmakePattern quality=1）：
+    /// 去扩展名、_[6-9]_→.、_→.（_mp3.m4a→.mp3、_flac.m4a→.flac）。
+    static func hqPath(_ songurl: String) -> String {
+        var path = songurl.hasPrefix("/") ? songurl : "/" + songurl
+        if let dot = path.lastIndex(of: ".") { path = String(path[..<dot]) }
+        path = path.replacingOccurrences(of: "_[6-9]_", with: ".",
+                                         options: .regularExpression)
+        return path.replacingOccurrences(of: "_", with: ".")
+    }
     static let imgDomain = "https://djcsj-img.y2002.com"
     private static let signKey = "cYxq1CnqH%AcP#W9cgy4ozSITQ^bJTje"
     /// CDN 防盗链 key：Init 返回值，种子为官方包内默认值（2026-12-24
@@ -35,10 +51,12 @@ enum DJClient {
     static func protectedPlayURL(_ raw: String) async -> URL? {
         if !protectKeyFetched {
             protectKeyFetched = true
-            if let obj = try? await call(path: "/api/System/Init"),
-               let k = cdStr(cdDict(obj, "result"), "key"), !k.isEmpty {
-                protectKey = k
-                AppLog.info("DJ串烧", "播放签名 key 已从 Init 更新")
+            if let obj = try? await call(path: "/api/System/Init") {
+                let k = cdStr(cdDict(obj, "result"), "key")
+                if !k.isEmpty {
+                    protectKey = k
+                    AppLog.info("DJ串烧", "播放签名 key 已从 Init 更新")
+                }
             }
         }
         guard var comps = URLComponents(string: raw) else { return nil }
@@ -314,18 +332,66 @@ final class DJAPIService: PlatformService {
             AppLog.warn("DJ串烧", "取链失败 《\(track.title)》无 songurl（sid=\(track.sid)）")
             throw colderError("DJ串烧歌曲无播放地址")
         }
+        let hq = DJClient.qualityHQ && !songurl.hasPrefix("http")
         let raw = songurl.hasPrefix("http://") || songurl.hasPrefix("https://")
             ? songurl
-            : DJClient.playDomain + (songurl.hasPrefix("/") ? songurl : "/" + songurl)
+            : hq ? DJClient.hplayDomain + DJClient.hqPath(songurl)
+                 : DJClient.playDomain + (songurl.hasPrefix("/") ? songurl : "/" + songurl)
         guard let url = await DJClient.protectedPlayURL(raw) else {
             AppLog.warn("DJ串烧", "取链失败 《\(track.title)》播放地址无效")
             throw colderError("DJ串烧播放地址无效")
         }
         // 实际档只按文件后缀如实标：_flac.m4a 为无损，其余 m4a
         // 不冒充码率档。
-        let quality = songurl.lowercased().contains("_flac") ? "flac" : "m4a"
+        let quality = hq ? "超高HQ" : "标准"
         AppLog.info("DJ串烧", "取链成功 《\(track.title)》档位=\(quality) 地址=\(AppLog.safeURL(url))")
         return StreamInfo(url: url, quality: quality, fromLX: false)
+    }
+
+    /// DJ 评论（/api/Music/CmtList?musicId=&pi=&pz=20，2026-12-24
+    /// 实测 retcode=1；字段名多备选归一，不编假评论）。
+    func comments(for track: Track) async throws -> [SongComment] {
+        try await comments(for: track, page: 0)
+    }
+    func comments(for track: Track, page: Int) async throws -> [SongComment] {
+        let obj = try await DJClient.call(
+            path: "/api/Music/CmtList",
+            params: [("musicId", track.sid), ("pi", String(page + 1)), ("pz", "20")])
+        let rows = cdArr(obj, "result")
+        let out: [SongComment] = rows.enumerated().compactMap { i, it in
+            let content = ["content", "cmtcontent", "comment", "text"]
+                .map { cdStr(it, $0) }.first { !$0.isEmpty } ?? ""
+            guard !content.isEmpty else { return nil }
+            let nick = ["nickname", "nick", "username", "name"]
+                .map { cdStr(it, $0) }.first { !$0.isEmpty } ?? "DJ用户"
+            let avatar = ["avatar", "headimg", "useravatar"]
+                .map { cdStr(it, $0) }.first { !$0.isEmpty } ?? ""
+            let liked = ["likecount", "lovecount", "zan", "likes"]
+                .map { cdInt(it, $0) }.first { $0 > 0 } ?? 0
+            var time = ["addtime", "createtime", "time", "date"]
+                .map { Double(cdInt(it, $0)) }.first { $0 > 0 } ?? 0
+            if time > 1e12 { time /= 1000 }
+            let id = cdStr(it, "id")
+            return SongComment(id: id.isEmpty ? "dj-\(track.sid)-\(page)-\(i)" : id,
+                               nickname: nick,
+                               avatarURL: DJClient.imageURL(avatar),
+                               content: content, likedCount: liked, time: time)
+        }
+        AppLog.info("DJ串烧", "评论 《\(track.title)》第\(page + 1)页 \(out.count)条")
+        return out
+    }
+
+    /// DJ 喜欢同步（POST /api/Music/Love，须登录；未登录服务端
+    /// 回「请先登录后再操作」如实抛错，不假装同步）。
+    func setLiked(track: Track, liked: Bool) async throws {
+        let fields = ColderCredentials.fields(for: .dj)
+        guard !(fields["token"] ?? "").isEmpty else {
+            throw colderError("DJ串烧未登录，喜欢同步不了，先登录")
+        }
+        let body = "{\"MusicId\":\(Int(track.sid) ?? 0),\"IsLove\":\(liked)}"
+        _ = try await DJClient.call(path: "/api/Music/Love",
+                                    method: "POST", bodyText: body)
+        AppLog.info("DJ串烧", "喜欢同步 《\(track.title)》liked=\(liked)")
     }
 
     /// DJ串烧无歌词接口：回空，歌词层按优先级跨平台匹配（时长差
