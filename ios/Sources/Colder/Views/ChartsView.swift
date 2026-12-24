@@ -232,15 +232,13 @@ struct ChartsView: View {
                           : AnyShapeStyle(Color(.secondarySystemBackground)))
                     .aspectRatio(1, contentMode: .fit)
                 if let url = board.coverURL {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        Image(systemName: board.sid == "roam" ? "wave.3.right.circle.fill" : "chart.bar.fill")
-                            .font(.custom("Kun2017-Regular", size: 28))
-                            .foregroundStyle(.secondary)
-                    }
-                    .aspectRatio(1, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    // 走封面缓存加载（AsyncImage 在 DJ 图标域上只剩灰占位，
+                    // 2026-12-24 截图；CachedCoverImage 与歌曲封面同路）。
+                    Color.clear
+                        .aspectRatio(1, contentMode: .fit)
+                        .overlay { CachedCoverImage(url: url) }
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
                 } else if board.sid == "roam" {
                     VStack(spacing: 6) {
                         Image(systemName: "wave.3.right.circle.fill")

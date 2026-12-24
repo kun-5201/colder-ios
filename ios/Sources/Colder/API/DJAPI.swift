@@ -192,7 +192,7 @@ final class DJAPIService: PlatformService {
             return ChartBoard(sid: sid, platform: .dj, name: title,
                               coverURL: DJClient.imageURL(cdStr(it, "iconurl")))
         }
-        AppLog.info("DJ串烧", "分类目录 \(boards.count) 个")
+        AppLog.info("DJ串烧", "分类目录 \(boards.count) 个 带图标 \(boards.filter { $0.coverURL != nil }.count) 个")
         if boards.isEmpty { throw colderError("DJ串烧分类目录为空") }
         return boards
     }
