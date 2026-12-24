@@ -287,6 +287,26 @@ final class PlaybackStore: ObservableObject {
     @Published private(set) var isPlaying = false
     @Published private(set) var currentTime: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
+    /// 可拖动总时长：item 时长没回来时用曲目自带时长兜底，
+    /// 否则进度条被 disabled、拖不动（DJ 等平台 item 时长晚到）。
+    var effectiveDuration: TimeInterval {
+        if duration > 0 { return duration }
+        let d = currentTrack?.duration ?? 0
+        return (d.isFinite && d > 0) ? min(d, 86400) : 0
+    }
+    /// seek 进行中守门：目标位置 + 截止时间。seek 未落地前
+    /// periodic observer 报的旧位置不许把进度拉回去。
+    private var seekTarget: TimeInterval?
+    private var seekDeadline: Date?
+    private var seekGeneration = 0
+    /// 拖动进度条时的预览位置：只驱动界面（滑块/时间/歌词）
+    /// 实时跟随手指，不动播放器；松手 seek 后清空。
+    @Published var scrubPreviewTime: TimeInterval?
+    var displayTime: TimeInterval { scrubPreviewTime ?? currentTime }
+    var displayLyricIndex: Int {
+        guard scrubPreviewTime != nil else { return currentLyricIndex }
+        return ColderLyricsParser.currentLineIndex(lines: lyrics, at: displayTime)
+    }
     @Published private(set) var queue: [Track] = []
     @Published private(set) var queueIndex = 0
     @Published private(set) var lyrics: [LyricLine] = []
@@ -931,9 +951,15 @@ final class PlaybackStore: ObservableObject {
     }
 
     func seek(to time: TimeInterval) {
+        let total = effectiveDuration
+        guard total > 0, time.isFinite else {
+            AppLog.warn("播放", "seek 忽略：总时长=\(Int(total))s 目标=\(time)")
+            return
+        }
+        let t = max(0, min(total, time))
+        scrubPreviewTime = nil
+        AppLog.info("播放", "seek 请求 \(Int(currentTime))s → \(Int(t))s / \(Int(total))s 平台=\(currentTrack?.platform.displayName ?? "-")")
         if usingAppleMusicPlayer {
-            guard duration > 0 else { return }
-            let t = max(0, min(duration, time))
             appleMusicPlayer?.seek(to: t)
             currentTime = t
             updateLyricIndex()
@@ -941,8 +967,6 @@ final class PlaybackStore: ObservableObject {
             nowPlaying.writeNowPlaying()
             return
         }
-        guard duration > 0 else { return }
-        let t = max(0, min(duration, time))
         if player.currentItem == nil {
             // 记忆恢复待播还没取链：拖进度只记位置，点播放从这里续。
             currentTime = t
@@ -951,19 +975,49 @@ final class PlaybackStore: ObservableObject {
             nowPlaying.writeNowPlaying()
             return
         }
-        player.seek(to: CMTime(seconds: t, preferredTimescale: 600),
-                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-            guard finished else { return }
-            Task { @MainActor in
-                guard let self else { return }
-                self.currentTime = t
-                self.updateLyricIndex()
-            }
-        }
+        seekGeneration += 1
+        let gen = seekGeneration
+        seekTarget = t
+        seekDeadline = Date().addingTimeInterval(6)
         currentTime = t
         updateLyricIndex()
         savePlaybackMemory(force: true)
         nowPlaying.writeNowPlaying()
+        // 流式音频零容差 seek 常被 AVPlayer 判失败（finished=false）
+        // 或长时间不落地，进度随即被 observer 拉回原处，看起来
+        // 就是「拖不动」。先给 1 秒容差，失败/落点偏差大再用
+        // 无限容差重试一次。
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600),
+                    toleranceBefore: CMTime(seconds: 1, preferredTimescale: 600),
+                    toleranceAfter: CMTime(seconds: 1, preferredTimescale: 600)) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, self.seekGeneration == gen else { return }
+                let actual = self.player.currentTime().seconds
+                if finished, actual.isFinite, abs(actual - t) <= 3 {
+                    self.seekTarget = nil; self.seekDeadline = nil
+                    self.currentTime = actual
+                    self.updateLyricIndex()
+                    AppLog.info("播放", "seek 落地 \(Int(actual))s")
+                    return
+                }
+                AppLog.warn("播放", "seek 未落地 finished=\(finished) 实际=\(actual.isFinite ? Int(actual) : -1)s 目标=\(Int(t))s，无限容差重试")
+                self.seekDeadline = Date().addingTimeInterval(6)
+                self.player.seek(to: CMTime(seconds: t, preferredTimescale: 600),
+                                 toleranceBefore: .positiveInfinity,
+                                 toleranceAfter: .positiveInfinity) { [weak self] finished2 in
+                    Task { @MainActor in
+                        guard let self, self.seekGeneration == gen else { return }
+                        let actual2 = self.player.currentTime().seconds
+                        self.seekTarget = nil; self.seekDeadline = nil
+                        if actual2.isFinite, actual2 >= 0 {
+                            self.currentTime = actual2
+                            self.updateLyricIndex()
+                        }
+                        AppLog.info("播放", "seek 重试完成 finished=\(finished2) 实际=\(actual2.isFinite ? Int(actual2) : -1)s")
+                    }
+                }
+            }
+        }
     }
 
     /// 循环模式切换（顺序 → 全部循环 → 单曲循环；切完即写盘，重启保留）。
@@ -2309,6 +2363,14 @@ final class PlaybackStore: ObservableObject {
         guard let item = player.currentItem, item.status == .readyToPlay else { return }
         let seconds = time.seconds
         guard seconds.isFinite else { return }
+        // seek 未落地时 observer 仍报旧位置：不许把刚拖到的
+        // 进度拉回去（听歌计时也跳过，避免把跳跃算成收听）。
+        if let target = seekTarget, let deadline = seekDeadline {
+            if Date() < deadline, abs(seconds - target) > 3 {
+                return
+            }
+            seekTarget = nil; seekDeadline = nil
+        }
         noteListeningTick(seconds: seconds)
         // 同值/微变不写 @Published：0.25 秒 observer 在暂停边缘
         // 会重复报同一时间，每次写都触发整棵 SwiftUI 树重算。

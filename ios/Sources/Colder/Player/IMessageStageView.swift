@@ -6,7 +6,7 @@ import SwiftUI
 struct IMessageStageView: View {
     @ObservedObject var engine: PlaybackStore
 
-    private var currentIndex: Int { engine.currentLyricIndex }
+    private var currentIndex: Int { engine.displayLyricIndex }
     private var sentLines: [LyricLine] {
         guard currentIndex > 0 else { return [] }
         return Array(engine.lyrics.prefix(min(currentIndex, engine.lyrics.count)))
@@ -19,7 +19,7 @@ struct IMessageStageView: View {
     /// 输入框里已打出的字数：有逐字时间按逐字进度，没有按行时长线性。
     private var typedText: String {
         guard let line = currentLine, !line.text.isEmpty else { return "" }
-        let t = engine.currentTime
+        let t = engine.displayTime
         let chars = Array(line.text)
         if !line.words.isEmpty {
             var count = 0

@@ -152,7 +152,17 @@ final class AudioProxyLoader: NSObject, AVAssetResourceLoaderDelegate {
                     lock.unlock()
                 }
             }
-            dataRequest.respond(with: data)
+            // 上游忽略 Range 回 200 整包时必须按 offset 切片，
+            // 整包塞给分段请求会让 AVFoundation seek 错位/失败。
+            var payload = data
+            if http.statusCode == 200, offset > 0 {
+                payload = offset < Int64(data.count)
+                    ? data.subdata(in: Int(offset)..<data.count) : Data()
+            }
+            if length > 0, Int64(payload.count) > length {
+                payload = payload.subdata(in: 0..<Int(length))
+            }
+            dataRequest.respond(with: payload)
             loadingRequest.finishLoading()
         } catch {
             AppLog.warn("播放", "音频代理取流失败 source=\(job.source) host=\(job.originalURL.host ?? "") scheme=\(fetchURL.scheme ?? "-") 错误=\(error.localizedDescription)")

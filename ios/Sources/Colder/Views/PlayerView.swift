@@ -435,7 +435,7 @@ private struct PlayerContentView: View {
         }
         var out = Text("")
         for w in line.words {
-            let sung = engine.currentTime >= w.start
+            let sung = engine.displayTime >= w.start
             out = out + Text(w.text)
                 .font(.custom("Kun2017-Regular", size: size))
                 .foregroundColor(sung ? albumColor : Color.white.opacity(0.45))
@@ -490,7 +490,7 @@ private struct PlayerContentView: View {
     private func lyricBlock(compact: Bool, screenHeight: CGFloat,
                             areaTop: CGFloat) -> some View {
         let current = engine.lyrics.isEmpty ? -1
-            : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
+            : min(max(engine.displayLyricIndex, 0), engine.lyrics.count - 1)
         return Group {
             if !lyricsOn {
                 Color.clear.frame(height: compact ? 44 : 64)
@@ -863,14 +863,14 @@ private struct PlayerContentView: View {
     private var progressBlock: some View {
         VStack(spacing: 2) {
             SlimSlider(value: Binding(get: { sliderValue },
-                                      set: { scrubValue = $0 }),
-                       range: 0...max(engine.duration, 1), tint: albumColor,
+                                      set: { scrubValue = $0; engine.scrubPreviewTime = $0 }),
+                       range: 0...max(engine.effectiveDuration, 1), tint: albumColor,
                        onEditingChanged: { editing in
                            isScrubbing = editing
                            if editing { scrubValue = engine.currentTime }
                            else { engine.seek(to: scrubValue) }
                        })
-                .disabled(engine.duration <= 0)
+                .disabled(engine.effectiveDuration <= 0)
                 .accessibilityLabel("播放进度")
             HStack(spacing: 8) {
                 Text(formatTime(sliderValue))
@@ -883,7 +883,7 @@ private struct PlayerContentView: View {
                     }
                 }
                 Spacer()
-                Text(formatTime(engine.duration))
+                Text(formatTime(engine.effectiveDuration))
                     .frame(width: 52, alignment: .trailing)
             }
             .font(.custom("Kun2017-Regular", size: 13))
@@ -1041,14 +1041,14 @@ private struct PlayerContentView: View {
                             }
                         }
                         SlimSlider(value: Binding(get: { sliderValue },
-                                                  set: { scrubValue = $0 }),
-                                           range: 0...max(engine.duration, 1), tint: albumColor,
+                                                  set: { scrubValue = $0; engine.scrubPreviewTime = $0 }),
+                                           range: 0...max(engine.effectiveDuration, 1), tint: albumColor,
                                            onEditingChanged: { editing in
                                                isScrubbing = editing
                                                if editing { scrubValue = engine.currentTime }
                                                else { engine.seek(to: scrubValue) }
                                            })
-                                    .disabled(engine.duration <= 0)
+                                    .disabled(engine.effectiveDuration <= 0)
                                     .accessibilityLabel("播放进度")
                                     .padding(.top, 6)
                         landscapeControls
@@ -1068,7 +1068,7 @@ private struct PlayerContentView: View {
     /// 随屏高自适应（矮屏 5 行、iPad 高屏 7–9 行），下方箭头收回。
     private func landscapeLyrics(height: CGFloat) -> some View {
         let current = engine.lyrics.isEmpty ? -1
-            : min(max(engine.currentLyricIndex, 0), engine.lyrics.count - 1)
+            : min(max(engine.displayLyricIndex, 0), engine.lyrics.count - 1)
         return Group {
             if !lyricsOn {
                 Color.clear.frame(height: 52)
@@ -1260,8 +1260,12 @@ private struct SlimSlider: View {
     var tint: Color = .white
     var onEditingChanged: ((Bool) -> Void)? = nil
     @State private var dragging = false
+    /// 拖动中滑块位置以手指为准（本地状态），不依赖父视图
+    /// 状态回流，手指到哪滑块/时间立刻到哪。
+    @State private var dragFraction: Double?
 
     private var fraction: Double {
+        if let dragFraction { return dragFraction }
         let span = range.upperBound - range.lowerBound
         guard span > 0 else { return 0 }
         return min(1, max(0, (value - range.lowerBound) / span))
@@ -1280,26 +1284,34 @@ private struct SlimSlider: View {
                     .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
                     .offset(x: x - knob / 2)
             }
-            .frame(width: width, height: 26)
+            // 视觉细条不变，触摸区加高到 36：26 高太难抓，
+            // 手指稍偏就落到歌词/按钮上，表现为拖不动。
+            .frame(width: width, height: 36)
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { gesture in
                         if !dragging {
                             dragging = true
                             onEditingChanged?(true)
                         }
                         let f = min(1, max(0, gesture.location.x / max(width, 1)))
+                        dragFraction = f
                         value = range.lowerBound
                             + f * (range.upperBound - range.lowerBound)
                     }
-                    .onEnded { _ in
+                    .onEnded { gesture in
+                        // 松手按落点定值再 seek，不靠中间状态竞态。
+                        let f = min(1, max(0, gesture.location.x / max(width, 1)))
+                        value = range.lowerBound
+                            + f * (range.upperBound - range.lowerBound)
                         dragging = false
+                        dragFraction = nil
                         onEditingChanged?(false)
                     }
             )
         }
-        .frame(height: 26)
+        .frame(height: 36)
     }
 }
 

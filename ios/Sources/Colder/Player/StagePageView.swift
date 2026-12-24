@@ -432,7 +432,7 @@ struct StagePageView: View {
                             .foregroundStyle(.white.opacity(0.85))
                             .monospacedDigit()
                         progressScrubber()
-                        Text(formatTime(engine.duration))
+                        Text(formatTime(engine.effectiveDuration))
                             .font(.custom("Kun2017-Regular", size: 11))
                             .foregroundStyle(.white.opacity(0.85))
                             .monospacedDigit()
@@ -470,7 +470,7 @@ struct StagePageView: View {
     private func progressScrubber() -> some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            let ratio = engine.duration > 0 ? sliderValue / max(engine.duration, 1) : 0
+            let ratio = engine.effectiveDuration > 0 ? sliderValue / max(engine.effectiveDuration, 1) : 0
             let clamped = min(1, max(0, ratio))
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.35)).frame(height: 3)
@@ -480,31 +480,36 @@ struct StagePageView: View {
                     .frame(width: 10, height: 10)
                     .offset(x: max(0, min(width - 10, width * clamped - 5)))
             }
-            .frame(height: 16)
+            .frame(height: 24)
             .contentShape(Rectangle())
-            .gesture(
+            .highPriorityGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        guard engine.duration > 0 else { return }
+                        guard engine.effectiveDuration > 0 else { return }
                         if !isDraggingProgress {
                             isDraggingProgress = true
                             dragProgress = engine.currentTime
+                            wakeHUD()
                         }
+                        // 实时预览：滑块/时间/歌词立刻跟手指，
+                        // 不每帧 wakeHUD（会反复重建 HUD 任务打断手势）。
                         let r = min(1, max(0, value.location.x / max(width, 1)))
-                        dragProgress = r * engine.duration
-                        wakeHUD()
+                        dragProgress = r * engine.effectiveDuration
+                        engine.scrubPreviewTime = dragProgress
                     }
-                    .onEnded { _ in
+                    .onEnded { value in
                         guard isDraggingProgress else { return }
+                        let r = min(1, max(0, value.location.x / max(width, 1)))
+                        dragProgress = r * engine.effectiveDuration
                         isDraggingProgress = false
                         engine.seek(to: dragProgress)
                         wakeHUD()
                     }
             )
-            .disabled(engine.duration <= 0)
+            .disabled(engine.effectiveDuration <= 0)
             .accessibilityLabel("播放进度")
         }
-        .frame(height: 16)
+        .frame(height: 24)
     }
 
     // MARK: - 左下角歌词小行 + 歌手
@@ -539,9 +544,9 @@ struct StagePageView: View {
     }
 
     private var currentLyricText: String {
-        if engine.currentLyricIndex >= 0,
-           engine.lyrics.indices.contains(engine.currentLyricIndex) {
-            let text = engine.lyrics[engine.currentLyricIndex].text
+        if engine.displayLyricIndex >= 0,
+           engine.lyrics.indices.contains(engine.displayLyricIndex) {
+            let text = engine.lyrics[engine.displayLyricIndex].text
             if !text.isEmpty { return text }
         }
         return engine.currentTrack?.title ?? "未播放"
