@@ -75,14 +75,6 @@ struct RootView: View {
             }
         }
         .background(Color(.systemBackground))
-        .overlay {
-            if state.showSplash {
-                SplashView()
-                    .environmentObject(state)
-                    .transition(.opacity)
-                    .zIndex(10)
-            }
-        }
         .fullScreenCover(isPresented: $state.showPlayer) {
             PlayerView()
                 .environmentObject(state)

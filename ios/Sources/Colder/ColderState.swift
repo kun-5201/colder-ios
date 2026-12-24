@@ -25,8 +25,6 @@ final class ColderState: ObservableObject {
     @Published var wallpaperIndex = UserDefaults.standard.integer(forKey: "colder.wallpaperIndex.v2")
     @Published var wallpapers: [WallpaperVideo] = []
     @Published var showPlayer = false
-    /// 开幕动画是否显示（启动 true，约 2.5 秒或点按后淡出）。
-    @Published var showSplash = true
 
     let player = PlaybackStore()
     let auth = AuthStore()
