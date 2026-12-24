@@ -121,6 +121,7 @@ final class ColderCredentialBridge: ColderCredentialProvider {
         if let c: DJAuth.Credential = ColderKeychain.load(DJAuth.Credential.self, for: .dj), !c.token.isEmpty {
             auth.setAccount(.init(platform: .dj, nickname: c.nickname, avatarURL: URL(string: c.avatarURL), vipLabel: nil))
             restored.append(Platform.dj.displayName)
+            Task { @MainActor in await DJAuth.syncProfile(auth: auth) }
         }
         if AppleMusicAuth.shared.isLoggedIn {
             auth.setAccount(.init(platform: .apple, nickname: "Apple Music",

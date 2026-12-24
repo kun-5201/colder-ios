@@ -69,7 +69,32 @@ final class DJAuth {
             platform: .dj, nickname: credential.nickname,
             avatarURL: URL(string: avatar), vipLabel: nil)
         auth.setAccount(account)
+        Task { @MainActor in await syncProfile(auth: auth) }
         return account
+    }
+
+    /// 画像同步（用户 2026-12-24 报头像昵称不同步）：登录后/启动恢复后
+    /// 后台调 /api/User/Info?userId= 同步昵称头像；有值才覆盖，
+    /// avatar 为 null 不清已有头像；失败只记日志不踢登录态。
+    static func syncProfile(auth: AuthStore) async {
+        guard let c: Credential = ColderKeychain.load(Credential.self, for: .dj),
+              !c.token.isEmpty else { return }
+        do {
+            let obj = try await DJClient.call(
+                path: "/api/User/Info", params: [("userId", c.uid)])
+            let result = cdDict(obj, "result")
+            let nickname = cdStr(result, "nickname")
+            let avatar = DJClient.imageURL(cdStr(result, "avatar"))?.absoluteString ?? ""
+            var updated = c
+            if !nickname.isEmpty { updated.nickname = nickname }
+            if !avatar.isEmpty { updated.avatarURL = avatar }
+            _ = ColderKeychain.save(updated, for: .dj)
+            auth.setAccount(.init(platform: .dj, nickname: updated.nickname,
+                                  avatarURL: URL(string: updated.avatarURL), vipLabel: nil))
+            AppLog.info("登录-DJ串烧", "画像同步完成 有昵称=\(!nickname.isEmpty) 有头像=\(!avatar.isEmpty)")
+        } catch {
+            AppLog.warn("登录-DJ串烧", "画像同步失败（不踢登录态）：\(AppLog.scrub(error.localizedDescription))")
+        }
     }
 
     func logout(auth: AuthStore) {
