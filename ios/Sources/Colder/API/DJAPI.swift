@@ -571,7 +571,8 @@ final class DJAPIService: PlatformService {
             path: "/api/Sheet/List",
             params: [("pz", "200"), ("userId", uid), ("pi", "1")])
         let playlists = cdArr(obj, "result").compactMap { djPlaylist($0, fallbackOwner: uid) }
-        AppLog.info("DJ串烧", "我的歌单 \(playlists.count) 个")
+        let liked = playlists.first { $0.sid == "sheet:-1" }
+        AppLog.info("DJ串烧", "我的歌单 \(playlists.count) 个 我喜欢首数=\(liked?.trackCount ?? -1) owner长度=\(liked?.ownerId.count ?? 0) 凭证uid长度=\(uid.count)")
         return playlists
     }
 
@@ -589,26 +590,48 @@ final class DJAPIService: PlatformService {
 
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
         if playlist.sid == "sysrec" { return try await systemRecommend() }
-        if playlist.sid == "sheet:-1" {
+        if playlist.sid == "sheet:-1" || playlist.name.contains("我喜欢") {
             // 「我喜欢的歌曲」是虚拟歌单（Sheet/List id=-1），
             // Sheet/MusicList sheetId=-1 实测恒 0 首；官方走
-            // Music/ListByLove?pi=&pz=&userId=（逆官方包调用点）。
-            let uid = ColderCredentials.fields(for: .dj)["uid"] ?? ""
-            guard !uid.isEmpty, uid != "0" else { return [] }
-            var tracks: [Track] = []
-            var seen = Set<String>()
-            for page in 1...20 {
-                let obj = try await DJClient.call(
-                    path: "/api/Music/ListByLove",
-                    params: [("pi", "\(page)"), ("pz", "200"), ("userId", uid)])
-                let rows = cdArr(obj, "result")
-                let batch = rows.compactMap { djTrack($0) }
-                    .filter { seen.insert($0.id).inserted }
-                tracks += batch
-                if rows.count < 200 { break }
+            // Music/ListByLove?pi=&pz=&userId=。2026-12-25 真机
+            // v1.0.90 仍空：接口匿名实测带正确 userId 能回歌
+            // （result 数组、行含 songurl/totalcount），问题在
+            // userId 取法——登录回包 id 与歌单行 userid 可能不是
+            // 同一个值。候选依次试歌单行 ownerId、凭证 uid，
+            // 每候选先带登录态、空了再匿名打一次（匿名实测可回），
+            // 全程记行数/totalcount 便于日志定位，不记 uid 值。
+            let credUid = ColderCredentials.fields(for: .dj)["uid"] ?? ""
+            var candidates: [String] = []
+            for c in [playlist.ownerId, credUid]
+            where !c.isEmpty && c != "0" && !candidates.contains(c) {
+                candidates.append(c)
             }
-            AppLog.info("DJ串烧", "歌单《\(playlist.name)》ListByLove \(tracks.count) 首")
-            return tracks
+            guard !candidates.isEmpty else {
+                AppLog.warn("DJ串烧", "歌单《\(playlist.name)》无可用 userId（未登录？）")
+                return []
+            }
+            for (idx, uid) in candidates.enumerated() {
+                for anonymous in [false, true] {
+                    var tracks: [Track] = []
+                    var seen = Set<String>()
+                    var total = 0
+                    for page in 1...20 {
+                        let obj = try await DJClient.call(
+                            path: "/api/Music/ListByLove",
+                            params: [("pi", "\(page)"), ("pz", "200"), ("userId", uid)],
+                            anonymous: anonymous)
+                        let rows = cdArr(obj, "result")
+                        if let first = rows.first { total = cdInt(first, "totalcount") }
+                        let batch = rows.compactMap { djTrack($0) }
+                            .filter { seen.insert($0.id).inserted }
+                        tracks += batch
+                        if rows.count < 200 { break }
+                    }
+                    AppLog.info("DJ串烧", "歌单《\(playlist.name)》ListByLove 候选\(idx + 1)/\(candidates.count) uid长度=\(uid.count) 匿名=\(anonymous) \(tracks.count) 首 totalcount=\(total)")
+                    if !tracks.isEmpty { return tracks }
+                }
+            }
+            return []
         }
         if playlist.sid.hasPrefix("sheet:") {
             let sheetId = String(playlist.sid.dropFirst(6))
