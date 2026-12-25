@@ -504,15 +504,29 @@ final class DJAPIService: PlatformService {
 
     /// DJ 喜欢同步（POST /api/Music/Love，须登录；未登录服务端
     /// 回「请先登录后再操作」如实抛错，不假装同步）。
+    /// body 照官方包 newloveMusicWithSongID:flag:AndBlock: 调用点
+    /// + 2026-12-24 抓包实证五字段：MusicId/Device=3/DeviceId/
+    /// Flag/NetWork=0，Flag=1 喜欢、-1 取消（官方各调用点
+    /// 未喜欢传 1、已喜欢传 -1）。旧版发 MusicId/IsLove 服务端
+    /// retcode=1 但不落库——真机日志 ListByLove 恒 0 首、
+    /// Sheet/List 我喜欢 musiccounts=0 就是这个原因
+    /// （2026-12-25 日志定位）。
     func setLiked(track: Track, liked: Bool) async throws {
+        try await loveMusic(sid: track.sid, liked: liked)
+        AppLog.info("DJ串烧", "喜欢同步 《\(track.title)》liked=\(liked) Flag=\(liked ? 1 : -1)")
+    }
+
+    private func loveMusic(sid: String, liked: Bool) async throws {
         let fields = ColderCredentials.fields(for: .dj)
         guard !(fields["token"] ?? "").isEmpty else {
             throw colderError("DJ串烧未登录，喜欢同步不了，先登录")
         }
-        let body = "{\"MusicId\":\(Int(track.sid) ?? 0),\"IsLove\":\(liked)}"
+        guard let mid = Int(sid) else {
+            throw colderError("DJ串烧歌曲 id 无效，喜欢同步不了")
+        }
+        let body = "{\"MusicId\":\(mid),\"Device\":3,\"DeviceId\":\"\(DJClient.deviceId)\",\"Flag\":\(liked ? 1 : -1),\"NetWork\":0}"
         _ = try await DJClient.call(path: "/api/Music/Love",
                                     method: "POST", bodyText: body)
-        AppLog.info("DJ串烧", "喜欢同步 《\(track.title)》liked=\(liked)")
     }
 
     /// DJ 听歌时长上报（抓包实证 POST /api/Music/CountPlay，
@@ -588,18 +602,46 @@ final class DJAPIService: PlatformService {
         return tracks
     }
 
+    /// ListByLove 分页拉满：候选 userId 依次试，每候选先带
+    /// 登录态、空了再匿名打一次（匿名实测可回，pz=200 官方同款）。
+    private func likedTracks(candidates: [String], name: String) async throws -> [Track] {
+        for (idx, uid) in candidates.enumerated() {
+            for anonymous in [false, true] {
+                var tracks: [Track] = []
+                var seen = Set<String>()
+                var total = 0
+                for page in 1...20 {
+                    let obj = try await DJClient.call(
+                        path: "/api/Music/ListByLove",
+                        params: [("pi", "\(page)"), ("pz", "200"), ("userId", uid)],
+                        anonymous: anonymous)
+                    let rows = cdArr(obj, "result")
+                    if let first = rows.first { total = cdInt(first, "totalcount") }
+                    let batch = rows.compactMap { djTrack($0) }
+                        .filter { seen.insert($0.id).inserted }
+                    tracks += batch
+                    if rows.count < 200 { break }
+                }
+                AppLog.info("DJ串烧", "歌单《\(name)》ListByLove 候选\(idx + 1)/\(candidates.count) uid长度=\(uid.count) 匿名=\(anonymous) \(tracks.count) 首 totalcount=\(total)")
+                if !tracks.isEmpty { return tracks }
+            }
+        }
+        return []
+    }
+
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] {
         if playlist.sid == "sysrec" { return try await systemRecommend() }
         if playlist.sid == "sheet:-1" || playlist.name.contains("我喜欢") {
             // 「我喜欢的歌曲」是虚拟歌单（Sheet/List id=-1），
             // Sheet/MusicList sheetId=-1 实测恒 0 首；官方走
-            // Music/ListByLove?pi=&pz=&userId=。2026-12-25 真机
-            // v1.0.90 仍空：接口匿名实测带正确 userId 能回歌
-            // （result 数组、行含 songurl/totalcount），问题在
-            // userId 取法——登录回包 id 与歌单行 userid 可能不是
-            // 同一个值。候选依次试歌单行 ownerId、凭证 uid，
-            // 每候选先带登录态、空了再匿名打一次（匿名实测可回），
-            // 全程记行数/totalcount 便于日志定位，不记 uid 值。
+            // Music/ListByLove?pi=&pz=&userId=（官方
+            // getLovedMusicListWithUserid:pi:AndBlock: 调用点
+            // 实证 pi/pz=200/userId）。2026-12-25 真机 v1.0.91
+            // 日志仍 0 首、候选只有 1 个（owner 与凭证 uid
+            // 同值）、我喜欢 musiccounts=0：真因不在 userId，
+            // 是旧版喜欢同步 body 字段错从未落库（见 setLiked）。
+            // 候选依次试歌单行 ownerId、凭证 uid，全程记
+            // 行数/totalcount 便于日志定位，不记 uid 值。
             let credUid = ColderCredentials.fields(for: .dj)["uid"] ?? ""
             var candidates: [String] = []
             for c in [playlist.ownerId, credUid]
@@ -610,28 +652,28 @@ final class DJAPIService: PlatformService {
                 AppLog.warn("DJ串烧", "歌单《\(playlist.name)》无可用 userId（未登录？）")
                 return []
             }
-            for (idx, uid) in candidates.enumerated() {
-                for anonymous in [false, true] {
-                    var tracks: [Track] = []
-                    var seen = Set<String>()
-                    var total = 0
-                    for page in 1...20 {
-                        let obj = try await DJClient.call(
-                            path: "/api/Music/ListByLove",
-                            params: [("pi", "\(page)"), ("pz", "200"), ("userId", uid)],
-                            anonymous: anonymous)
-                        let rows = cdArr(obj, "result")
-                        if let first = rows.first { total = cdInt(first, "totalcount") }
-                        let batch = rows.compactMap { djTrack($0) }
-                            .filter { seen.insert($0.id).inserted }
-                        tracks += batch
-                        if rows.count < 200 { break }
-                    }
-                    AppLog.info("DJ串烧", "歌单《\(playlist.name)》ListByLove 候选\(idx + 1)/\(candidates.count) uid长度=\(uid.count) 匿名=\(anonymous) \(tracks.count) 首 totalcount=\(total)")
-                    if !tracks.isEmpty { return tracks }
+            let fetched = try await likedTracks(candidates: candidates, name: playlist.name)
+            if !fetched.isEmpty { return fetched }
+            // 服务端 0 首但本地有已喜欢的 DJ 歌：旧版喜欢同步
+            // body 字段错（IsLove）从未落库，本地 likedIDs 里
+            // 的 dj: 条目逐首按官方 Flag=1 补同步，再重拉一次。
+            // 只补本地明确喜欢的，不编数据；补完仍空如实回空。
+            let localIds = (UserDefaults.standard.string(forKey: "colder.player.liked") ?? "")
+                .split(separator: ",").map(String.init)
+                .filter { $0.hasPrefix("dj:") }
+                .map { String($0.dropFirst(3)) }
+                .filter { Int($0) != nil }
+            guard !localIds.isEmpty else { return [] }
+            var ok = 0
+            for sid in localIds {
+                do { try await loveMusic(sid: sid, liked: true); ok += 1 }
+                catch {
+                    AppLog.warn("DJ串烧", "我喜欢补同步失败 sid长度=\(sid.count)：\(AppLog.scrub(error.localizedDescription))")
                 }
             }
-            return []
+            AppLog.info("DJ串烧", "我喜欢补同步 本地\(localIds.count)首 成功\(ok)首（旧版喜欢未落库）")
+            guard ok > 0 else { return [] }
+            return try await likedTracks(candidates: candidates, name: playlist.name)
         }
         if playlist.sid.hasPrefix("sheet:") {
             let sheetId = String(playlist.sid.dropFirst(6))
