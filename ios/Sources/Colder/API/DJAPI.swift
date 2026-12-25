@@ -511,9 +511,57 @@ final class DJAPIService: PlatformService {
     /// retcode=1 但不落库——真机日志 ListByLove 恒 0 首、
     /// Sheet/List 我喜欢 musiccounts=0 就是这个原因
     /// （2026-12-25 日志定位）。
+    /// 喜欢操作串行链：快速连点时并发请求可能乱序落服务端
+    /// （2026-12-25 真机 3 秒连点 13 次、liked 来回切，最终
+    /// 状态被迟到的取消覆盖、我喜欢仍空）。所有 Love 操作
+    /// 排队顺序执行，最后一次点击的状态即服务端最终状态。
+    private static var loveChain: Task<Void, Never>?
+    private static let loveChainLock = NSLock()
+
     func setLiked(track: Track, liked: Bool) async throws {
-        try await loveMusic(sid: track.sid, liked: liked)
-        AppLog.info("DJ串烧", "喜欢同步 《\(track.title)》liked=\(liked) Flag=\(liked ? 1 : -1)")
+        let work: () async throws -> Void = { [weak self] in
+            guard let self else { return }
+            try await self.loveAndVerify(sid: track.sid, liked: liked)
+            AppLog.info("DJ串烧", "喜欢同步 《\(track.title)》liked=\(liked) Flag=\(liked ? 1 : -1) 已验落库")
+        }
+        DJAPIService.loveChainLock.lock()
+        let prev = DJAPIService.loveChain
+        let task = Task { () -> Result<Void, Error> in
+            _ = await prev?.value
+            do { try await work(); return .success(()) }
+            catch { return .failure(error) }
+        }
+        DJAPIService.loveChain = Task { _ = await task.value }
+        DJAPIService.loveChainLock.unlock()
+        try await task.value.get()
+    }
+
+    /// 同步后立刻 ListByLove 验落库：喜欢须能查到、取消须
+    /// 查不到；对不上重试一次 Love 再验，仍对不上如实抛错
+    /// （界面回滚），不再报假成功。验查失败（网络）不判死，
+    /// 只记日志——Love 本身已回 retmsg 成功。
+    private func loveAndVerify(sid: String, liked: Bool) async throws {
+        try await loveMusic(sid: sid, liked: liked)
+        let uid = ColderCredentials.fields(for: .dj)["uid"] ?? ""
+        guard !uid.isEmpty, uid != "0" else { return }
+        for attempt in 1...2 {
+            guard let tracks = try? await likedTracks(candidates: [uid],
+                                                      name: "我喜欢的歌曲")
+            else {
+                AppLog.warn("DJ串烧", "喜欢验落库 ListByLove 失败 sid长度=\(sid.count)，以 Love 回包为准")
+                return
+            }
+            let present = tracks.contains { $0.sid == sid }
+            AppLog.info("DJ串烧", "喜欢验落库 第\(attempt)次 liked=\(liked) 歌单\(tracks.count)首 含本首=\(present)")
+            if present == liked { return }
+            if attempt == 1 {
+                try await Task.sleep(nanoseconds: 600_000_000)
+                try await loveMusic(sid: sid, liked: liked)
+            }
+        }
+        throw colderError(liked
+            ? "DJ串烧喜欢同步后歌单仍无此歌，请重试"
+            : "DJ串烧取消喜欢后歌单仍有此歌，请重试")
     }
 
     private func loveMusic(sid: String, liked: Bool) async throws {
@@ -525,8 +573,18 @@ final class DJAPIService: PlatformService {
             throw colderError("DJ串烧歌曲 id 无效，喜欢同步不了")
         }
         let body = "{\"MusicId\":\(mid),\"Device\":3,\"DeviceId\":\"\(DJClient.deviceId)\",\"Flag\":\(liked ? 1 : -1),\"NetWork\":0}"
-        _ = try await DJClient.call(path: "/api/Music/Love",
-                                    method: "POST", bodyText: body)
+        let obj = try await DJClient.call(path: "/api/Music/Love",
+                                          method: "POST", bodyText: body)
+        // retmsg 区分语义（抓包实证 Flag=-1 回「取消喜欢成功」）：
+        // 与期望相反说明 Flag 语义对不上，如实抛错不假装成功。
+        let msg = cdStr(obj, "retmsg")
+        AppLog.info("DJ串烧", "Love回包 Flag=\(liked ? 1 : -1) retmsg=\(AppLog.scrub(msg))")
+        if liked && msg.contains("取消") {
+            throw colderError("DJ串烧喜欢同步回包异常：\(msg)")
+        }
+        if !liked && msg.contains("喜欢成功") && !msg.contains("取消") {
+            throw colderError("DJ串烧取消喜欢回包异常：\(msg)")
+        }
     }
 
     /// DJ 听歌时长上报（抓包实证 POST /api/Music/CountPlay，
@@ -653,27 +711,30 @@ final class DJAPIService: PlatformService {
                 return []
             }
             let fetched = try await likedTracks(candidates: candidates, name: playlist.name)
-            if !fetched.isEmpty { return fetched }
-            // 服务端 0 首但本地有已喜欢的 DJ 歌：旧版喜欢同步
-            // body 字段错（IsLove）从未落库，本地 likedIDs 里
-            // 的 dj: 条目逐首按官方 Flag=1 补同步，再重拉一次。
-            // 只补本地明确喜欢的，不编数据；补完仍空如实回空。
+            // 本地已喜欢但服务端歌单缺失的逐首补同步（旧版
+            // IsLove 未落库、连点乱序被取消覆盖等），不只在
+            // 服务端 0 首时补；只补本地明确喜欢的，不编数据。
             let localIds = (UserDefaults.standard.string(forKey: "colder.player.liked") ?? "")
                 .split(separator: ",").map(String.init)
                 .filter { $0.hasPrefix("dj:") }
                 .map { String($0.dropFirst(3)) }
                 .filter { Int($0) != nil }
-            guard !localIds.isEmpty else { return [] }
+            let fetchedIds = Set(fetched.map(\.sid))
+            let missing = localIds.filter { !fetchedIds.contains($0) }
+            AppLog.info("DJ串烧", "我喜欢 服务端\(fetched.count)首 本地喜欢\(localIds.count)首 缺失\(missing.count)首")
+            guard !missing.isEmpty else { return fetched }
             var ok = 0
-            for sid in localIds {
+            for sid in missing {
                 do { try await loveMusic(sid: sid, liked: true); ok += 1 }
                 catch {
                     AppLog.warn("DJ串烧", "我喜欢补同步失败 sid长度=\(sid.count)：\(AppLog.scrub(error.localizedDescription))")
                 }
             }
-            AppLog.info("DJ串烧", "我喜欢补同步 本地\(localIds.count)首 成功\(ok)首（旧版喜欢未落库）")
-            guard ok > 0 else { return [] }
-            return try await likedTracks(candidates: candidates, name: playlist.name)
+            AppLog.info("DJ串烧", "我喜欢补同步 缺失\(missing.count)首 成功\(ok)首")
+            guard ok > 0 else { return fetched }
+            try await Task.sleep(nanoseconds: 600_000_000)
+            let refetched = try await likedTracks(candidates: candidates, name: playlist.name)
+            return refetched.isEmpty ? fetched : refetched
         }
         if playlist.sid.hasPrefix("sheet:") {
             let sheetId = String(playlist.sid.dropFirst(6))
