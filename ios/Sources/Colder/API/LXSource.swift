@@ -242,13 +242,46 @@ enum LXSourceStore {
     }
 
     /// 脚本头注释里的 @name / @version / @author / @description / @homepage（只看前 4KB）。
+    /// 只认注释行（`* @name 值` 或 `// @name 值`）：旧版在全文找第一个
+    /// `@name`，代码字符串/压缩行里的 @name 会把整行 JS 当源名存进
+    /// 清单，列表页整屏露代码（v1.0.95 修，用户截图）。
     static func headerValue(_ script: String, _ key: String) -> String? {
         let head = String(script.prefix(4096))
-        guard let at = head.range(of: "@\(key)") else { return nil }
-        let rest = head[at.upperBound...]
-        let line = rest.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
-        let v = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        return v.isEmpty ? nil : v
+        for rawLine in head.split(separator: "\n", omittingEmptySubsequences: false) {
+            var line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("*") { line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            else if line.hasPrefix("//") { line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+            else { continue }
+            guard line.hasPrefix("@\(key)") else { continue }
+            let rest = line.dropFirst(key.count + 1)
+            guard rest.first?.isWhitespace == true else { continue }
+            let v = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !v.isEmpty { return v }
+        }
+        return nil
+    }
+
+    /// 展示字段清洗：过长或带代码特征的值一律不用（回落空/通用名），
+    /// 列表只显示源名/版本/作者，绝不露脚本原文。
+    static func cleanDisplayField(_ raw: String, maxLength: Int) -> String {
+        let v = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard v.count <= maxLength else { return "" }
+        let codeMarkers = ["{", "}", ";", "=>", "function", "const ", "var ", "return ", "JSON.", "startsWith"]
+        if codeMarkers.contains(where: { v.contains($0) }) { return "" }
+        return v
+    }
+
+    /// 已落盘清单里被代码污染的字段就地清洗（旧版导入的坏条目
+    /// 不用删源重导，打开列表即恢复正常显示）。
+    static func sanitized(_ meta: LXSourceMeta) -> LXSourceMeta {
+        var m = meta
+        let name = cleanDisplayField(displayName(m.name), maxLength: 40)
+        m.name = name.isEmpty ? "自定义源" : name
+        m.version = cleanDisplayField(m.version, maxLength: 40)
+        m.author = cleanDisplayField(m.author, maxLength: 40)
+        m.description = cleanDisplayField(m.description, maxLength: 120)
+        m.homepage = cleanDisplayField(m.homepage, maxLength: 200)
+        return m
     }
 
     static func displayName(_ raw: String) -> String {
@@ -264,7 +297,7 @@ enum LXSourceStore {
               let entries = try? JSONDecoder().decode([LXSourceMeta].self, from: data) else {
             return []
         }
-        return entries
+        return entries.map(sanitized)
     }
 
     static func saveManifest(_ entries: [LXSourceMeta]) {
@@ -615,7 +648,9 @@ final class LXSourceRegistry {
     /// 'musicUrl' 拆成 \x 转义或远程下发，字面量根本不存在；跑起来 +
     /// inited 上报才是真正的校验。
     private func validate(script: String, displayName: String? = nil) throws -> (name: String, description: String, version: String, author: String, homepage: String, platforms: [String], instance: LXScriptInstance) {
-        let label = displayName ?? LXSourceStore.headerValue(script, "name") ?? "自定义源"
+        let rawLabel = displayName ?? LXSourceStore.headerValue(script, "name") ?? "自定义源"
+        let cleanedLabel = LXSourceStore.cleanDisplayField(rawLabel, maxLength: 40)
+        let label = cleanedLabel.isEmpty ? "自定义源" : cleanedLabel
         func fail(_ reason: String) -> Error {
             colderError("\(label)：\(reason)")
         }
@@ -657,11 +692,11 @@ final class LXSourceRegistry {
         }
         let alias: [String: String] = ["kuwo": "kw", "netease": "wy", "qq": "tx", "migu": "mg", "kugou": "kg", "bodian": "bd", "qishui": "qs"]
         let platforms = Array(Set(rawPlatforms.map { alias[$0] ?? $0 })).sorted()
-        let name = LXSourceStore.headerValue(script, "name").map(LXSourceStore.displayName)
-        let description = LXSourceStore.headerValue(script, "description") ?? ""
-        let version = LXSourceStore.headerValue(script, "version") ?? ""
-        let author = LXSourceStore.headerValue(script, "author") ?? ""
-        let homepage = LXSourceStore.headerValue(script, "homepage") ?? ""
+        let name = LXSourceStore.headerValue(script, "name").map { LXSourceStore.cleanDisplayField(LXSourceStore.displayName($0), maxLength: 40) }.flatMap { $0.isEmpty ? nil : $0 }
+        let description = LXSourceStore.cleanDisplayField(LXSourceStore.headerValue(script, "description") ?? "", maxLength: 120)
+        let version = LXSourceStore.cleanDisplayField(LXSourceStore.headerValue(script, "version") ?? "", maxLength: 40)
+        let author = LXSourceStore.cleanDisplayField(LXSourceStore.headerValue(script, "author") ?? "", maxLength: 40)
+        let homepage = LXSourceStore.cleanDisplayField(LXSourceStore.headerValue(script, "homepage") ?? "", maxLength: 200)
         return (name ?? "自定义源", description, version, author, homepage, platforms, instance)
     }
 

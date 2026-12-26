@@ -41,7 +41,7 @@ struct LXSourceManageView: View {
                     }
                 }
                 if let message {
-                    Text(message).font(.caption).foregroundStyle(.secondary)
+                    Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(3).truncationMode(.tail)
                 }
             } header: {
                 Text("添加自定义源")
@@ -59,13 +59,19 @@ struct LXSourceManageView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(meta.isBuiltin ? "\(meta.name)（内置）" : meta.name)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                             Text(detailLine(meta))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                             if !meta.platforms.isEmpty {
                                 Text("覆盖：" + meta.platforms.map(platformLabel).joined(separator: "、"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
                         }
                         Spacer()
