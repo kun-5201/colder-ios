@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Compression
 
 /// 落雪自定义源管理页（“我”页 → 落雪自定义源）。
 /// 内置 pdone 全部 17 个免费源作默认列表（URL 现拉导入、启动自动
@@ -30,7 +31,7 @@ struct LXSourceManageView: View {
                     updateTargetId = nil
                     showFileImporter = true
                 } label: {
-                    Label("从文件导入 .js", systemImage: "doc.badge.plus")
+                    Label("从文件导入 .js / .zip（可多选，一次全导入）", systemImage: "doc.badge.plus")
                 }
                 .disabled(isImporting)
                 if isImporting {
@@ -115,7 +116,7 @@ struct LXSourceManageView: View {
         .fileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: Self.scriptContentTypes,
-            allowsMultipleSelection: false
+            allowsMultipleSelection: true
         ) { result in
             handleFilePick(result)
         }
@@ -124,7 +125,7 @@ struct LXSourceManageView: View {
     /// .js / 文本文件。微信/文件 App 里 .js 常被标成纯文本或源码类型，
     /// 一并放行；选错文件由导入校验如实报错，不静默吞。
     private static var scriptContentTypes: [UTType] {
-        var types: [UTType] = [.javaScript, .plainText, .text, .sourceCode]
+        var types: [UTType] = [.javaScript, .plainText, .text, .sourceCode, .zip]
         if let js = UTType(filenameExtension: "js") { types.append(js) }
         if let txt = UTType(filenameExtension: "txt") { types.append(txt) }
         return types
@@ -191,71 +192,183 @@ struct LXSourceManageView: View {
             if let cocoa = error as? CocoaError, cocoa.code == .userCancelled { return }
             message = "选文件失败：\(error.localizedDescription)"
         case .success(let urls):
-            guard let url = urls.first else {
+            guard !urls.isEmpty else {
                 message = "没选到文件"
                 return
             }
-            importLocalFile(url: url, replacingId: targetId)
+            importLocalFiles(urls: urls, replacingId: targetId)
         }
     }
 
-    private func importLocalFile(url: URL, replacingId: String?) {
+    /// 批量导入（用户 2026-12-26 定音源一次全导入）：可多选 .js，
+    /// 也可直接选 .zip（包内全部 .js 逐个导入，同名原地更新）。
+    /// 脚本只存本机，不打进 App 包。逐个校验，失败的如实计数，
+    /// 不因一个坏源中断其余。
+    private func importLocalFiles(urls: [URL], replacingId: String?) {
         isImporting = true
         message = nil
         Task {
-            do {
-                // security-scoped 读取 + UTF-8/GB18030 解码（复用下载同款解码）。
-                let script: String = try await Task.detached(priority: .userInitiated) {
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    // iCloud/文件 App 里的 .js 可能还没下载到本地：
-                    // 先触发下载，再用文件协调读，拿到完整内容再校验。
-                    try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-                    let data: Data
-                    do {
-                        var coordError: NSError?
-                        var readData: Data?
-                        var readError: Error?
-                        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { readURL in
-                            do { readData = try Data(contentsOf: readURL) } catch { readError = error }
+            var scripts: [String] = []
+            var readFailures: [String] = []
+            for url in urls {
+                do {
+                    let data = try await Self.readPickedFile(url)
+                    if url.pathExtension.lowercased() == "zip" {
+                        let extracted = try Self.extractJSScripts(fromZip: data)
+                        if extracted.isEmpty {
+                            readFailures.append("\(url.lastPathComponent)：包内没有 .js")
                         }
-                        if let readData {
-                            data = readData
-                        } else if let readError {
-                            throw readError
-                        } else if let coordError {
-                            throw coordError
-                        } else {
-                            data = try Data(contentsOf: url)
+                        scripts.append(contentsOf: extracted)
+                    } else {
+                        guard data.count <= LXSourceStore.maxScriptBytes * 2 else {
+                            throw colderError("文件过大（源脚本上限 1MB）")
                         }
-                    } catch {
-                        throw colderError("文件读取失败：\(error.localizedDescription)")
+                        guard let decoded = LXSourceStore.decodeScriptData(data) else {
+                            throw colderError("文件解码失败（不是 UTF-8/GB18030 文本）")
+                        }
+                        scripts.append(decoded)
                     }
-                    guard data.count <= LXSourceStore.maxScriptBytes * 2 else {
-                        throw colderError("文件过大（源脚本上限 1MB）")
-                    }
-                    guard let decoded = LXSourceStore.decodeScriptData(data) else {
-                        throw colderError("文件解码失败（不是 UTF-8/GB18030 文本，确认选的是 .js 源脚本）")
-                    }
-                    return decoded
-                }.value
-                // 校验要跑脚本（最长等 inited 5 秒），放后台不卡界面。
-                let outcome: (meta: LXSourceMeta, replaced: Bool) = try await Task.detached(priority: .userInitiated) {
-                    try LXSourceRegistry.shared.importScriptFile(script, replacingId: replacingId)
-                }.value
-                let meta = outcome.meta
-                let versionText = meta.version.isEmpty ? "" : " v\(meta.version)"
-                message = outcome.replaced
-                    ? "已更新本地源：\(meta.name)\(versionText)（覆盖 \(meta.platforms.joined(separator: "、"))，重启保留）"
-                    : "已从文件导入：\(meta.name)\(versionText)（覆盖 \(meta.platforms.joined(separator: "、"))，重启保留）"
-                reload()
-            } catch {
-                message = replacingId == nil
-                    ? "本地导入失败：\(error.localizedDescription)"
-                    : "更新失败，旧版保留：\(error.localizedDescription)"
+                } catch {
+                    readFailures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                }
+            }
+            var okNames: [String] = []
+            var failures = readFailures
+            for (i, script) in scripts.enumerated() {
+                do {
+                    let outcome: (meta: LXSourceMeta, replaced: Bool) =
+                        try await Task.detached(priority: .userInitiated) {
+                            try LXSourceRegistry.shared.importScriptFile(
+                                script, replacingId: scripts.count == 1 ? replacingId : nil)
+                        }.value
+                    okNames.append(outcome.meta.name)
+                } catch {
+                    failures.append("第 \(i + 1) 个源：\(error.localizedDescription)")
+                }
+                message = "正在导入… \(i + 1)/\(scripts.count)"
                 reload()
             }
+            if scripts.count == 1, failures.isEmpty, let name = okNames.first {
+                message = replacingId == nil
+                    ? "已从文件导入：\(name)（重启保留）"
+                    : "已更新本地源：\(name)（重启保留）"
+            } else {
+                var parts = ["导入完成：成功 \(okNames.count) 个"]
+                if !failures.isEmpty {
+                    parts.append("失败 \(failures.count) 个（\(failures.prefix(3).joined(separator: "；"))\(failures.count > 3 ? "…" : "")）")
+                }
+                message = parts.joined(separator: "，")
+            }
+            AppLog.info("LX源", "批量导入 成功=\(okNames.count) 失败=\(failures.count) 文件数=\(urls.count)")
+            reload()
             isImporting = false
         }
+    }
+
+    /// security-scoped + 文件协调读（iCloud 未下载先触发下载）。
+    private static func readPickedFile(_ url: URL) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            var coordError: NSError?
+            var readData: Data?
+            var readError: Error?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { readURL in
+                do { readData = try Data(contentsOf: readURL) } catch { readError = error }
+            }
+            if let readData { return readData }
+            if let readError { throw colderError("文件读取失败：\(readError.localizedDescription)") }
+            if let coordError { throw colderError("文件读取失败：\(coordError.localizedDescription)") }
+            return try Data(contentsOf: url)
+        }.value
+    }
+
+    /// 最小 zip 解包：只取 .js 条目（stored/deflate），单条上限
+    /// 1MB、总条数上限 100，防 zip 炸弹。文件名编码不影响内容，
+    /// 源名以脚本 @name 为准。
+    private static func extractJSScripts(fromZip data: Data) throws -> [String] {
+        func u16(_ off: Int) -> Int {
+            Int(data[off]) | Int(data[off + 1]) << 8
+        }
+        func u32(_ off: Int) -> Int {
+            Int(data[off]) | Int(data[off + 1]) << 8
+                | Int(data[off + 2]) << 16 | Int(data[off + 3]) << 24
+        }
+        // 找 End of Central Directory（签名 PK\x05\x06，尾部回扫）。
+        guard data.count > 22 else { throw colderError("zip 文件太小") }
+        var eocd = -1
+        var i = data.count - 22
+        while i >= max(0, data.count - 22 - 65536) {
+            if data[i] == 0x50, data[i + 1] == 0x4B, data[i + 2] == 0x05, data[i + 3] == 0x06 {
+                eocd = i; break
+            }
+            i -= 1
+        }
+        guard eocd >= 0 else { throw colderError("不是有效的 zip 文件") }
+        let total = u16(eocd + 10)
+        var off = u32(eocd + 16)
+        var scripts: [String] = []
+        for _ in 0..<min(total, 200) {
+            guard off + 46 <= data.count,
+                  data[off] == 0x50, data[off + 1] == 0x4B,
+                  data[off + 2] == 0x01, data[off + 3] == 0x02 else { break }
+            let method = u16(off + 10)
+            let compSize = u32(off + 20)
+            let rawSize = u32(off + 24)
+            let nameLen = u16(off + 28)
+            let extraLen = u16(off + 30)
+            let commentLen = u16(off + 32)
+            let localOff = u32(off + 42)
+            let nameStart = off + 46
+            guard nameStart + nameLen <= data.count else { break }
+            let name = String(decoding: data[nameStart..<(nameStart + nameLen)], as: UTF8.self)
+            off = nameStart + nameLen + extraLen + commentLen
+            guard name.lowercased().hasSuffix(".js"),
+                  !name.contains("__MACOSX"),
+                  rawSize > 0, rawSize <= LXSourceStore.maxScriptBytes,
+                  scripts.count < 100 else { continue }
+            // 本地头：PK\x03\x04 + 26 字节定长 + 文件名 + extra。
+            guard localOff + 30 <= data.count,
+                  data[localOff] == 0x50, data[localOff + 1] == 0x4B,
+                  data[localOff + 2] == 0x03, data[localOff + 3] == 0x04 else { continue }
+            let lNameLen = u16(localOff + 26)
+            let lExtraLen = u16(localOff + 28)
+            let dataStart = localOff + 30 + lNameLen + lExtraLen
+            guard dataStart + compSize <= data.count else { continue }
+            let comp = data[dataStart..<(dataStart + compSize)]
+            let raw: Data?
+            switch method {
+            case 0:
+                raw = Data(comp)
+            case 8:
+                raw = inflateRawDeflate(Data(comp), expectedSize: rawSize)
+            default:
+                raw = nil
+            }
+            if let raw, let script = LXSourceStore.decodeScriptData(raw) {
+                scripts.append(script)
+            }
+        }
+        return scripts
+    }
+
+    /// raw deflate 解压：补 zlib 头尾后走 Compression 框架。
+    private static func inflateRawDeflate(_ comp: Data, expectedSize: Int) -> Data? {
+        var zlib = Data([0x78, 0x9C])
+        zlib.append(comp)
+        // Adler-32 占位尾：解压端校验失败也已产出全部字节，
+        // 以产出长度为准，不依赖校验结果。
+        zlib.append(Data([0, 0, 0, 1]))
+        var dst = [UInt8](repeating: 0, count: expectedSize)
+        let produced = zlib.withUnsafeBytes { src -> Int in
+            guard let base = src.baseAddress else { return 0 }
+            return compression_decode_buffer(
+                &dst, expectedSize,
+                base.assumingMemoryBound(to: UInt8.self), zlib.count,
+                nil, COMPRESSION_ZLIB)
+        }
+        guard produced == expectedSize else { return nil }
+        return Data(dst)
     }
 }

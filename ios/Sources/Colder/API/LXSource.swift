@@ -155,7 +155,7 @@ struct LXSourceMeta: Codable, Identifiable {
 }
 
 enum LXSourceStore {
-    static let maxSources = 40
+    static let maxSources = 80
     static let maxScriptBytes = 1_048_576
 
     static var directory: URL {
